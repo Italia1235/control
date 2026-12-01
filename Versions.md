@@ -2,6 +2,24 @@
 
 Before upgrading, wait until running operations finish. After upgrading, reconnect your MCP client so it reloads the tool catalog.
 
+## 1.2.5 — 2026-12-01
+
+### Screen schemes
+
+- New `create_screen_scheme`: creates an unconnected Screen Scheme with a DEFAULT screen and optional CREATE/EDIT/VIEW screens. It does not change any existing schemes or project links. To connect it, use `set_issue_type_screen_scheme_mappings`. The tool reports `CREATED` only when Jira read-back matches the preview. No undo.
+
+### Fields
+
+- `plan_field_screens` can show where a field sits relative to `anchorFieldId` and suggest its target placement on each screen. Use `projects` and `exclude` to narrow the plan by project and issue type. Requests without these inputs are unchanged.
+- `add_field_to_screens` with `ensurePlacement` and `placement` adds or moves one field immediately after an anchor across up to 200 screens in one preview and confirmation. If the anchor is absent, use `FIRST` or `LAST` as the fallback. Correctly placed fields are left alone. A layout change on any planned screen invalidates the preview. No undo.
+
+### Workflows
+
+- `configure_workflow` can add Jira's native Only Reporter (`only_reporter`), Only Assignee (`only_assignee`), and Hide transition from user (`hide_transition`) conditions. They do not require ScriptRunner.
+- `configure_workflow` can add ScriptRunner 9.46.0's User(s) condition (`users`, by Jira user key) and User in field(s) condition (`user_in_fields`, by user/group field ID). Both support inversion. The preview warns that inverted conditions do not block anonymous users if Jira permissions otherwise allow them to execute the transition. `get_workflow_conditions` reads all five new condition types.
+- `configure_workflow` can add Jira's native post-functions using `addPostFunctions`: set a fixed priority, summary, description, or environment, assign to the reporter, or assign to the current user. Control places them in request order before the history, reindex or event function, without removing, replacing or reordering existing functions. Only plain local and global transitions support these additions.
+- New `get_workflow_postfunctions` reads the post-functions of every transition in the active or draft workflow, with their kind and position. It lists other functions, including ScriptRunner ones, by class name.
+
 ## 1.2.4 — 2026-11-15
 
 Includes the changes of 1.2.3 (2026-11-13).

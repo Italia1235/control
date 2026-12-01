@@ -36,7 +36,7 @@
   },
   {
     "name": "configure_workflow",
-    "description": "Configure ONE workflow with ONE domain preview, ONE confirmation and ONE start_operation. Exactly one target: create (new graph with a unique key per transition) or existing {workflow,version:ACTIVE|DRAFT,expectedRevision from get_workflow,changes?}. existing.changes optionally contains 1–100 structural edits: ADD_STATUS (exactly one existing statusId or newStatus:{name,category,description?}; category mandatory even for reuse), REPLACE_STATUS, UPDATE_TRANSITION, ADD_TRANSITION, REMOVE_TRANSITION, SET_INITIAL_STATUS, UPDATE_METADATA, REMOVE_STATUS. newStatus reuses a single trimmed CI-exact match with actual Jira properties unchanged, warns on category mismatch, refuses multiple matches with AMBIGUOUS_STATUS (choose statusId), or creates a GLOBAL status. Show CREATE/REUSE, actual categories/descriptions and global effects in the same consequences table. Never split off status creation or use another workflow as a workaround. Duplicate resolved statuses and statuses already represented in the original descriptor are refused, even with REMOVE/REPLACE in this plan. Omission preserves rules/screens-only behavior; null, [] and null entries are errors. Read get_workflow immediately before existing; use its revision and native stepId/actionId. ADD_TRANSITION may have a unique case-sensitive transitionKey without surrounding spaces, up to 255 characters. transitionRules uses exactly one surviving read actionId or this request's ADD_TRANSITION transitionKey for existing, or create.transitions[].key for create. Never guess newly allocated actionIds. Transition keys, step clientKey and newScreens.key are independent. Combine structural edits, supported validators, AND conditions and existing/new screens in this SAME preview. newScreens declares key, not screenKey; use transitionRules.screen:{action:SET,screenKey:<key>} to assign it. Reference every new screen key. SET/CLEAR screen in changes and transitionRules for the same target conflicts even when equal; KEEP/omission does not. Structural screens accept SET/CLEAR; transitionRules accepts KEEP or SET/CLEAR. create supports existing/new statuses, initialStatus, local/fromAny transitions and resolution; read get_resolutions for SET IDs. Missing rules blocks and empty rule arrays preserve current state: rules only ADD, never replace/remove/reorder. required_fields adds only missing recognized unconditional coverage. Validate final screens and all recognized final validators on added transitions, explicit screen SET/CLEAR targets (even no-op), and targets with nonempty requested validators/conditions (even already present). Deleted/unrelated transitions and rename/source/target/resolution/metadata-only changes do not widen that screen-validation scope. comment_required requires a usable final screen with view=fieldscreen; required_fields missing a screen field and unrecognized validators produce warnings. Read rules with get_workflow_validators/get_workflow_conditions. required_fields, comment_required and project_role require installed/enabled ScriptRunner 9.46.0; group and structural-only edits do not. group is Jira's User in group condition; project_role is ScriptRunner's Project role(s) condition and means ANY listed role in the issue project; invert means none. This tool only ADDS conditions that NARROW access. New conditions append directly to AND; OR/unknown root is refused. Existing unrelated data stays. SET writes screen metadata and view=fieldscreen together. newScreens creates standalone screens with one Field Tab and existing orderable field IDs in order; duplicate names warn and ambiguous existing names need IDs. Show final restrictions, consumers, warnings, created objects and targetVersion in ONE consequences table; ask ONE yes. Conditions narrow access for ALL consumers, including currently unused workflows. Group counts include inactive users and are observations, not stable access guarantees. ACTIVE without draft saves DRAFT; ACTIVE with draft is DRAFT_EXISTS; explicit DRAFT edits it; inactive saves main. No publication, assignment or issue migration; publish_workflow_draft and assign_workflow remain separate. Initial locked replan/fingerprint detects PREVIEW_STALE before writes; later dependency drift stops subsequent native steps with truthful FAILED/PARTIAL/UNKNOWN receipts, not an atomicity guarantee. Forward-only: no automatic rollback, no Undo through Audit and no mutation retries. Failure may leave created global statuses, screens or other objects; read every execution step's writeStatus and verification through get_operation. APPLIED alone is not verified success; APPLIED+UNAVAILABLE is PARTIAL. Success read-back returns transitionKey→actionId in transitions and clientKey→stepId/newScreens.key→screenId in objects; planned IDs are not persisted IDs on failure. Repeat start for this same configure plan recovers the same operation, never recreate by name. Preview: WOULD_CREATE, WOULD_CHANGE, UNCHANGED, EXISTS, FAILED; no plan for UNCHANGED. Apply: CREATED, UPDATED_INACTIVE, DRAFT_SAVED, PARTIAL, UNKNOWN, FAILED. Errors: VALIDATION_ERROR, UNKNOWN_WORKFLOW, UNKNOWN_STEP, UNKNOWN_TRANSITION, UNKNOWN_STATUS, AMBIGUOUS_STATUS, UNKNOWN_SCREEN, UNKNOWN_RESOLUTION, UNKNOWN_FIELD, UNKNOWN_GROUP, UNKNOWN_ROLE, AMBIGUOUS_ROLE, AMBIGUOUS_SCREEN, SCRIPTRUNNER_UNAVAILABLE, SCRIPTRUNNER_VERSION_UNSUPPORTED, UNSUPPORTED_DESCRIPTOR, TRANSITION_SCREEN_MISSING, DRAFT_EXISTS, VERSION_CONFLICT, SYSTEM_WORKFLOW, NAME_CONFLICT, MIGRATION_REQUIRED, PREVIEW_STALE, JIRA_ERROR. Preserve system/unsupported/round-trip, revision and occupancy protections. Limits: 100 changes/create transitions/transitionRules, 10 newScreens, 50 fields per screen/validator, 10 validators/conditions per transition, 20 roles per condition. Only lossless encoded JournalProgress receipt storage is limited to 32 KiB; expanded get_operation.execution may exceed it.",
+    "description": "Configure ONE workflow with ONE domain preview, ONE confirmation and ONE start_operation. Exactly one target: create (new graph with a unique key per transition) or existing {workflow,version:ACTIVE|DRAFT,expectedRevision from get_workflow,changes?}. existing.changes optionally contains 1–100 structural edits: ADD_STATUS (exactly one existing statusId or newStatus:{name,category,description?}; category mandatory even for reuse), REPLACE_STATUS, UPDATE_TRANSITION, ADD_TRANSITION, REMOVE_TRANSITION, SET_INITIAL_STATUS, UPDATE_METADATA, REMOVE_STATUS. newStatus reuses a single trimmed CI-exact match with actual Jira properties unchanged, warns on category mismatch, refuses multiple matches with AMBIGUOUS_STATUS (choose statusId), or creates a GLOBAL status. Show CREATE/REUSE, actual categories/descriptions and global effects in the same consequences table. Never split off status creation or use another workflow as a workaround. Duplicate resolved statuses and statuses already represented in the original descriptor are refused, even with REMOVE/REPLACE in this plan. Omission preserves rules/screens-only behavior; null, [] and null entries are errors. Read get_workflow immediately before existing; use its revision and native stepId/actionId. ADD_TRANSITION may have a unique case-sensitive transitionKey without surrounding spaces, up to 255 characters. transitionRules uses exactly one surviving read actionId or this request's ADD_TRANSITION transitionKey for existing, or create.transitions[].key for create. Never guess newly allocated actionIds. Transition keys, step clientKey and newScreens.key are independent. Combine structural edits, supported validators, AND conditions and existing/new screens in this SAME preview. newScreens declares key, not screenKey; use transitionRules.screen:{action:SET,screenKey:<key>} to assign it. Reference every new screen key. SET/CLEAR screen in changes and transitionRules for the same target conflicts even when equal; KEEP/omission does not. Structural screens accept SET/CLEAR; transitionRules accepts KEEP or SET/CLEAR. create supports existing/new statuses, initialStatus, local/fromAny transitions and resolution; read get_resolutions for SET IDs. Missing rules blocks and empty rule arrays preserve current state: rules only ADD, never replace/remove/reorder. required_fields adds only missing recognized unconditional coverage. Validate final screens and all recognized final validators on added transitions, explicit screen SET/CLEAR targets (even no-op), and targets with nonempty requested validators/conditions (even already present). Deleted/unrelated transitions and rename/source/target/resolution/metadata-only changes do not widen that screen-validation scope. comment_required requires a usable final screen with view=fieldscreen; required_fields missing a screen field and unrecognized validators produce warnings. Read rules with get_workflow_validators/get_workflow_conditions. required_fields, comment_required and project_role require installed/enabled ScriptRunner 9.46.0; group and structural-only edits do not. group is Jira's User in group condition; project_role is ScriptRunner's Project role(s) condition and means ANY listed role in the issue project; invert means none. This tool only ADDS conditions that NARROW access. New conditions append directly to AND; OR/unknown root is refused. Existing unrelated data stays. SET writes screen metadata and view=fieldscreen together. newScreens creates standalone screens with one Field Tab and existing orderable field IDs in order; duplicate names warn and ambiguous existing names need IDs. Show final restrictions, consumers, warnings, created objects and targetVersion in ONE consequences table; ask ONE yes. Conditions narrow access for ALL consumers, including currently unused workflows. Group counts include inactive users and are observations, not stable access guarantees. ACTIVE without draft saves DRAFT; ACTIVE with draft is DRAFT_EXISTS; explicit DRAFT edits it; inactive saves main. No publication, assignment or issue migration; publish_workflow_draft and assign_workflow remain separate. Initial locked replan/fingerprint detects PREVIEW_STALE before writes; later dependency drift stops subsequent native steps with truthful FAILED/PARTIAL/UNKNOWN receipts, not an atomicity guarantee. Forward-only: no automatic rollback, no Undo through Audit and no mutation retries. Failure may leave created global statuses, screens or other objects; read every execution step's writeStatus and verification through get_operation. APPLIED alone is not verified success; APPLIED+UNAVAILABLE is PARTIAL. Success read-back returns transitionKey→actionId in transitions and clientKey→stepId/newScreens.key→screenId in objects; planned IDs are not persisted IDs on failure. Repeat start for this same configure plan recovers the same operation, never recreate by name. Preview: WOULD_CREATE, WOULD_CHANGE, UNCHANGED, EXISTS, FAILED; no plan for UNCHANGED. Apply: CREATED, UPDATED_INACTIVE, DRAFT_SAVED, PARTIAL, UNKNOWN, FAILED. Errors: VALIDATION_ERROR, UNKNOWN_WORKFLOW, UNKNOWN_STEP, UNKNOWN_TRANSITION, UNKNOWN_STATUS, AMBIGUOUS_STATUS, UNKNOWN_SCREEN, UNKNOWN_RESOLUTION, UNKNOWN_FIELD, UNKNOWN_GROUP, UNKNOWN_ROLE, AMBIGUOUS_ROLE, AMBIGUOUS_SCREEN, SCRIPTRUNNER_UNAVAILABLE, SCRIPTRUNNER_VERSION_UNSUPPORTED, UNSUPPORTED_DESCRIPTOR, TRANSITION_SCREEN_MISSING, DRAFT_EXISTS, VERSION_CONFLICT, SYSTEM_WORKFLOW, NAME_CONFLICT, MIGRATION_REQUIRED, PREVIEW_STALE, JIRA_ERROR. Preserve system/unsupported/round-trip, revision and occupancy protections. Limits: 100 changes/create transitions/transitionRules, 10 newScreens, 50 fields per screen/validator, 10 validators/conditions/post-functions per transition, 20 roles per condition. Post-functions: transitionRules[].addPostFunctions adds Jira's native Update Issue Field (update_issue_field with parameters {fieldId, value}: fieldId is priority, summary, description or environment; value is text, for priority the id of an existing priority; the field is overwritten on every execution of the transition; resolution, assignee, reporter, custom fields, clearing a field and ${...} substitutions are not supported: resolution has its own transition rule and the assignee is set by the assign templates), Assign to Reporter (assign_to_reporter) and Assign to Current User (assign_to_current_user); both assign templates take parameters omitted or {}. Functions are inserted in request order into the unconditional result right before GenerateChangeHistoryFunction, so the change reaches the issue history. Only a plain local or global transition with one unconditional result takes them; the initial Create, COMMON, duplicated and conditional-result transitions return UNSUPPORTED_DESCRIPTOR. A function already there is not duplicated (UNCHANGED); the same field with another value, or assign_to_reporter together with assign_to_current_user, is VALIDATION_ERROR; a function of the same kind in an unrecognized form is UNSUPPORTED_DESCRIPTOR. Nothing is removed, replaced or reordered. Read them with get_workflow_postfunctions before and after; a draft of a shared active workflow is published only by publish_workflow_draft. Only lossless encoded JournalProgress receipt storage is limited to 32 KiB; expanded get_operation.execution may exceed it.",
     "annotations": {
       "title": "Настройка рабочего процесса",
       "readOnlyHint": false,
@@ -355,10 +355,10 @@
         },
         "transitionRules": {
           "type": "array",
-          "description": "Rules per transition: screen, validators, conditions. Every entry addresses exactly one transitionKey (create.transitions[].key or existing.changes ADD_TRANSITION.transitionKey) or actionId (a surviving transition read with get_workflow, existing only), never both or neither. Duplicate targets and unknown references are errors.",
+          "description": "Rules per transition: screen, validators, conditions, post-functions. Every entry addresses exactly one transitionKey (create.transitions[].key or existing.changes ADD_TRANSITION.transitionKey) or actionId (a surviving transition read with get_workflow, existing only), never both or neither. Duplicate targets and unknown references are errors.",
           "items": {
             "type": "object",
-            "description": "One rule for ONE transition. Exactly one transitionKey or actionId is required. A create key names create.transitions; an existing key names this request's ADD_TRANSITION, never a step clientKey. screen, addValidators and addConditions are optional.",
+            "description": "One rule for ONE transition. Exactly one transitionKey or actionId is required. A create key names create.transitions; an existing key names this request's ADD_TRANSITION, never a step clientKey. screen, addValidators, addConditions and addPostFunctions are optional.",
             "properties": {
               "transitionKey": {
                 "type": "string",
@@ -448,7 +448,7 @@
               },
               "addConditions": {
                 "type": "object",
-                "description": "Conditions that restrict who can execute the transition; all of them must hold (operator AND).",
+                "description": "Conditions that restrict who can execute the transition; all of them must hold (operator AND). If both only_reporter and only_assignee are added to the same transition, the user must be both the issue reporter and its current assignee.",
                 "properties": {
                   "operator": {
                     "type": "string",
@@ -460,7 +460,7 @@
                   "rules": {
                     "type": "array",
                     "maxItems": 10,
-                    "description": "Conditions to add. Each item is {template, parameters}: group requires parameters.group; project_role requires parameters.roles and may set invert.",
+                    "description": "Conditions to add. Each item is {template, parameters}. Choose the template and send only its documented parameters. Do not add hide_transition, users or user_in_fields to the initial Create action.",
                     "items": {
                       "type": "object",
                       "properties": {
@@ -468,13 +468,18 @@
                           "type": "string",
                           "enum": [
                             "group",
-                            "project_role"
+                            "project_role",
+                            "only_reporter",
+                            "only_assignee",
+                            "hide_transition",
+                            "users",
+                            "user_in_fields"
                           ],
-                          "description": "group: parameters with group is required. project_role: parameters with roles is required, invert is optional."
+                          "description": "Native Jira: group checks group membership, only_reporter checks the reporter, only_assignee checks the current assignee, and hide_transition (Hide transition from user) blocks normal execution for everyone; workflow functions can still trigger it. ScriptRunner 9.46.0: project_role checks any listed role in the issue project, users (User(s) condition) checks the specified Jira user keys, and user_in_fields (User in field(s) condition) checks whether the user matches at least one selected issue user/group field or belongs to a group selected in one."
                         },
                         "parameters": {
                           "type": "object",
-                          "description": "Only the keys of the chosen template: group needs {\"group\":\"<existing Jira group>\"}; project_role needs {\"roles\":[...]} and may add \"invert\":true. Keys of the other template are rejected.",
+                          "description": "group requires group; project_role requires roles; users requires userKeys; user_in_fields requires fieldIds. The last three membership templates may set invert. only_reporter, only_assignee and hide_transition require {}. The shared schema lists all supported keys; the server rejects keys belonging to another template before preview.",
                           "properties": {
                             "group": {
                               "type": "string",
@@ -498,7 +503,23 @@
                             },
                             "invert": {
                               "type": "boolean",
-                              "description": "Only for template project_role: true means the user has NONE of the listed roles."
+                              "description": "Only for project_role, users and user_in_fields: true means no listed role, user key or field may match. Anonymous users can pass inverted ScriptRunner user conditions if Jira permissions otherwise allow the transition."
+                            },
+                            "userKeys": {
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 20,
+                              "uniqueItems": true,
+                              "description": "Only for users: existing Jira user keys, not usernames or display names. An unknown key returns UNKNOWN_USER.",
+                              "items": {"type": "string", "minLength": 1}
+                            },
+                            "fieldIds": {
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 20,
+                              "uniqueItems": true,
+                              "description": "Only for user_in_fields: assignee, reporter, watches, or a customfield_N ID for a User Picker, Group Picker (single/multiple), or JSM Request Participants field. The condition checks issue values, not whether the field is on a screen.",
+                              "items": {"type": "string", "minLength": 1}
                             }
                           },
                           "additionalProperties": false
@@ -517,6 +538,50 @@
                   "rules"
                 ],
                 "additionalProperties": false
+              },
+              "addPostFunctions": {
+                "type": "array",
+                "maxItems": 10,
+                "description": "Native Jira post-functions to ADD to the transition, in request order, right before the history function. Each item is {template, parameters}. update_issue_field needs parameters {fieldId, value} and overwrites the field on every execution of the transition. assign_to_reporter and assign_to_current_user take parameters omitted or {}; they exclude each other. Not for the initial Create, COMMON, duplicated or conditional-result transitions. Nothing is removed or replaced. Read the result with get_workflow_postfunctions.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "template": {
+                      "type": "string",
+                      "enum": [
+                        "update_issue_field",
+                        "assign_to_reporter",
+                        "assign_to_current_user"
+                      ],
+                      "description": "update_issue_field: set one of the fields priority, summary, description, environment to a fixed text. assign_to_reporter: assign the issue to its reporter. assign_to_current_user: assign the issue to the user who executes the transition."
+                    },
+                    "parameters": {
+                      "type": "object",
+                      "description": "Only for update_issue_field: both fieldId and value are required there. For assign_to_reporter and assign_to_current_user omit parameters or send {}; any key is rejected.",
+                      "properties": {
+                        "fieldId": {
+                          "type": "string",
+                          "enum": [
+                            "priority",
+                            "summary",
+                            "description",
+                            "environment"
+                          ],
+                          "description": "The field to set. resolution has its own transition rule; assignee and reporter are set by the assign templates; custom fields are not supported."
+                        },
+                        "value": {
+                          "type": "string",
+                          "description": "The value, written as is. priority: the id of an existing Jira priority. summary: nonblank single line up to 255 characters. description and environment: nonblank text. Substitutions like ${...} are not supported; clearing a field is not supported."
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "template"
+                  ],
+                  "additionalProperties": false
+                }
               }
             },
             "additionalProperties": false
@@ -940,9 +1005,42 @@
   },
   {
     "name": "get_workflow_conditions",
-    "description": "Read the conditions of every transition of ONE version of an existing workflow, as a tree in descriptor order, and whether ScriptRunner for Jira can be configured: scriptRunner {installed, enabled, version, supported, reason}. Per transition: actionId, name and root: null when the transition has no conditions, otherwise the root node. A node has position (from 1 inside its parent; the root is 1) and kind. COMPOUND is a group of conditions: operator AND or OR (a root without type is AND) and children[]. GROUP is a Jira 'User in group' condition (UserInGroupCondition) in its exact form: group. PROJECT_ROLE is a ScriptRunner 'Project role(s) condition' in its exact form: roleIds[], roles[{id,name}] (name is null when Jira has no such role any more) and inverted (true: the condition allows users who are NOT members of the roles). OTHER is every other condition, including a group or project role condition in any other form (extra or missing arguments, negated): only its type and className/cannedScript, never its arguments. The keys that do not apply to a kind are null. Reading works without ScriptRunner. Returns the same revision as get_workflow: pass it as expectedRevision of configure_workflow. Use it right before configure_workflow to find the actionId and what the transition already requires; a transition can also be restricted by a permission condition or a validator, which this tool does not change.",
+    "description": "Read the conditions of every transition of ONE version of an existing workflow, as a tree in descriptor order, and whether ScriptRunner for Jira can be configured: scriptRunner {installed, enabled, version, supported, reason}. Per transition: actionId, name and root: null when the transition has no conditions, otherwise the root node. A node has position (from 1 inside its parent; the root is 1) and kind. COMPOUND is a group of conditions: operator AND or OR (a root without type is AND) and children[]. GROUP is Jira 'User in group': group. PROJECT_ROLE is ScriptRunner 'Project role(s) condition': roleIds[], roles[{id,name}] (name is null when Jira has no such role any more), and inverted. USERS is ScriptRunner 'User(s) condition': userKeys[] and inverted. USER_IN_FIELDS is ScriptRunner 'User in field(s) condition': fieldIds[] and inverted. ONLY_REPORTER, ONLY_ASSIGNEE and HIDE_TRANSITION are built-in Jira conditions with no kind-specific fields. OTHER includes known conditions in unsupported forms (extra or missing arguments, negated): only type and className/cannedScript, never raw arguments. Reading works without ScriptRunner. Returns the same revision as get_workflow: pass it as expectedRevision of configure_workflow. Use it before configure_workflow to find the actionId and what the transition already requires. A transition can also be restricted by a permission condition or a validator.",
     "annotations": {
       "title": "Чтение условий переходов рабочего процесса",
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Exact workflow name, from get_project_workflows."
+        },
+        "version": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "DRAFT"
+          ],
+          "description": "ACTIVE or DRAFT. Required."
+        }
+      },
+      "required": [
+        "workflow",
+        "version"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_workflow_postfunctions",
+    "description": "Read the post-functions of every transition of ONE version of an existing workflow, in descriptor order, with the revision that configure_workflow takes as existing.expectedRevision. Per transition: actionId, name, kind of the transition (INITIAL, LOCAL, GLOBAL or COMMON), hasConditionalResults and postFunctions[] of the unconditional result only: position (from 1), kind, className, and fieldId/value (null unless UPDATE_ISSUE_FIELD). kind: UPDATE_ISSUE_FIELD is Jira's Update Issue Field, also the writer of the transition resolution (fieldId resolution); ASSIGN_TO_REPORTER and ASSIGN_TO_CURRENT_USER are Jira's assign functions; STANDARD is one of Jira's own functions (create issue, update status, create comment, change history, reindex, fire event); OTHER is everything else, including ScriptRunner, or a supported function in an unrecognized form, shown by className only, never with its arguments. Pre-functions and functions of conditional results are not read: a transition with hasConditionalResults true cannot take post-functions from configure_workflow. Read it before adding post-functions with configure_workflow addPostFunctions and again after the change is applied. version ACTIVE or DRAFT; a missing draft is an error, never replaced by the active version.",
+    "annotations": {
+      "title": "Чтение постфункций переходов рабочего процесса",
       "readOnlyHint": true,
       "openWorldHint": false
     },

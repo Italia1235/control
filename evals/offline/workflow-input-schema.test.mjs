@@ -475,6 +475,22 @@ test('AND conditions accept group and project-role templates with canonical name
     parameters === undefined ? {template: 'group'} : {template: 'group', parameters}));
 });
 
+test('built-in issue-user conditions accept empty parameters', () => {
+  for (const template of ['only_reporter', 'only_assignee', 'hide_transition']) {
+    accepts(conditionPreview({template, parameters: {}}));
+    rejects(conditionPreview({template}));
+  }
+});
+
+test('ScriptRunner user conditions accept user keys and field IDs as unique string lists', () => {
+  for (const [template, key, id] of [['users', 'userKeys', 'JIRAUSER10000'], ['user_in_fields', 'fieldIds', 'assignee']]) {
+    accepts(conditionPreview({template, parameters: {[key]: [id], invert: true}}));
+    for (const ids of [[], [id, id], [10000], [''], Array.from({length: 21}, (_, i) => `${i}`)]) {
+      rejects(conditionPreview({template, parameters: {[key]: ids}}));
+    }
+  }
+});
+
 test('condition rule trees and parameters are closed and only support additive AND', () => {
   for (const [key, value] of [['className', 'com.acme.Condition'], ['args', {a: 'b'}], ['script', 'return true'],
     ['functionId', 'x'], ['FIELD_FUNCTION_ID', 'x'], ['operator', 'OR'], ['type', 'OR'], ['condition', {}]]) {
@@ -549,4 +565,45 @@ test('schema limits accept each boundary and reject every one-over-limit request
   accepts({...preview(), newScreens: screens});
   rejects({...preview(), newScreens: [...screens, {...screens[0], key: 'overflow'}]});
   rejects({...preview(), newScreens: [{...screens[0], fieldIds: [...screens[0].fieldIds, 'customfield_99999']}]});
+});
+
+// LOCAL-022 (AC-10): post-function additions are a closed, template-specific block; the reader is read-only.
+const postFunctionPreview = (...postFunctions) => existingPreview({addPostFunctions: postFunctions});
+const updateField = (fieldId = 'priority', value = '3') => ({template: 'update_issue_field', parameters: {fieldId, value}});
+
+test('addPostFunctions accepts the three templates and nothing else', () => {
+  accepts(postFunctionPreview(updateField(), {template: 'assign_to_reporter'}, {template: 'assign_to_current_user', parameters: {}}));
+  for (const fieldId of ['priority', 'summary', 'description', 'environment']) accepts(postFunctionPreview(updateField(fieldId, 'text')));
+  for (const fieldId of ['resolution', 'assignee', 'reporter', 'customfield_10000', '']) rejects(postFunctionPreview(updateField(fieldId)));
+  for (const invalid of [
+    {template: 'create_comment'}, {template: ''}, {parameters: {}}, {template: 'assign_to_reporter', script: 'x'},
+    {template: 'update_issue_field', parameters: {fieldId: 'priority', extra: 1}},
+    {template: 'update_issue_field', parameters: {fieldId: 'priority', value: 3}}, {template: 'update_issue_field', parameters: {fieldId: 'priority', value: null}},
+    {template: 'update_issue_field', parameters: null}, null, 'assign_to_reporter',
+  ]) rejects(postFunctionPreview(invalid));
+  // Parameters of the assign templates and the parameters of update_issue_field are server rules (PostFunctionConfigureTest), as for conditions.
+  for (const value of [null, {}, 'assign_to_reporter']) rejects(existingPreview({addPostFunctions: value}));
+  accepts(existingPreview({addPostFunctions: [], addValidators: [{template: 'comment_required'}]}));
+  const ten = Array.from({length: 10}, (_, i) => updateField('summary', `S${i}`));
+  accepts(existingPreview({addPostFunctions: ten}));
+  rejects(existingPreview({addPostFunctions: [...ten, ten[0]]}));
+});
+
+test('get_workflow_postfunctions is a read-only reader with the schema of the other two readers', () => {
+  const reader = validatorTool('get_workflow_postfunctions');
+  assert.equal(reader.annotations.readOnlyHint, true);
+  assert.deepEqual(reader.input_schema, validatorTool('get_workflow_conditions').input_schema);
+  schemaAccepts('get_workflow_postfunctions', {workflow: 'Delivery', version: 'ACTIVE'});
+  schemaAccepts('get_workflow_postfunctions', {workflow: 'Delivery', version: 'DRAFT'});
+  for (const args of [{workflow: 'Delivery'}, {version: 'ACTIVE'}, {workflow: '', version: 'ACTIVE'},
+    {workflow: 'Delivery', version: 'BOTH'}, {workflow: 'Delivery', version: 'ACTIVE', unknown: true}]) schemaRejects('get_workflow_postfunctions', args);
+  assert.ok(workflowTools.find(tool => tool.name === 'configure_workflow').description.includes('get_workflow_postfunctions'));
+});
+
+test('the descriptions of the other readers and of get_workflow are unchanged', async () => {
+  const {createHash} = await import('node:crypto');
+  const sha = name => createHash('sha256').update(validatorTool(name).description, 'utf8').digest('hex');
+  assert.equal(sha('get_workflow'), 'f6f84230df59b597de7607f656cde1f8b479e462267f4cccb2110cab083e1179');
+  assert.equal(sha('get_workflow_validators'), 'eedfb74805302fa34d0e31aec53521aabf6b9585266ec2724169557d3a981ccf');
+  assert.equal(sha('get_workflow_conditions'), '7423cf3f16a872b095785b4a0b26a606e6fd310f45589a2ccf220127d217ced7');
 });

@@ -132,7 +132,7 @@ public class ConfigureWorkflowContractTest {
     @Test
     public void transitionRuleAddressingAndScreenAreDescribedByProperties() throws Exception {
         JsonNode rule = schema().path("properties").path("transitionRules").path("items");
-        assertEquals(strings("transitionKey", "actionId", "screen", "addValidators", "addConditions"),
+        assertEquals(strings("transitionKey", "actionId", "screen", "addValidators", "addConditions", "addPostFunctions"),
                 names(rule.path("properties")));
         String key = rule.path("properties").path("transitionKey").path("description").asText();
         assertTrue(key, key.contains("create") && key.contains("actionId") && key.contains("ADD_TRANSITION"));
@@ -179,9 +179,10 @@ public class ConfigureWorkflowContractTest {
         assertEquals(strings("AND"), strings(conditions.path("properties").path("operator").path("enum")));
         JsonNode item = conditions.path("properties").path("rules").path("items");
         assertEquals(strings("template", "parameters"), strings(item.path("required")));
-        assertEquals(strings("group", "project_role"), strings(item.path("properties").path("template").path("enum")));
+        assertEquals(strings("group", "project_role", "only_reporter", "only_assignee", "hide_transition", "users", "user_in_fields"),
+                strings(item.path("properties").path("template").path("enum")));
         JsonNode parameters = item.path("properties").path("parameters");
-        assertEquals(strings("group", "roles", "invert"), names(parameters.path("properties")));
+        assertEquals(strings("group", "roles", "invert", "userKeys", "fieldIds"), names(parameters.path("properties")));
         String text = parameters.path("description").asText();
         assertTrue(text, text.contains("group") && text.contains("project_role") && text.contains("roles"));
         assertEquals(strings("string", "integer"),

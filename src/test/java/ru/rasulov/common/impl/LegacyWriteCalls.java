@@ -52,6 +52,11 @@ public final class LegacyWriteCalls {
             }
 
             @Override
+            public ScreenPlan planScreens(String fieldId, ru.rasulov.customfields.api.dto.screen.ScreenPlanRequest request) {
+                return delegate.planScreens(fieldId, request);
+            }
+
+            @Override
             public AddToScreensResponse addToScreens(AddToScreensRequest request) {
                 return screens(request, delegate::addToScreens);
             }

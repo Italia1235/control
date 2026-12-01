@@ -11,7 +11,7 @@ import javax.inject.Named;
 import java.util.List;
 
 /**
- * Whether the installed ScriptRunner has a captured format for validators or project-role conditions. Looked up
+ * Whether the installed ScriptRunner has a supported descriptor format for workflow validators or conditions. Looked up
  * through {@link PluginAccessor} by plugin key only: no ScriptRunner class is linked or imported.
  */
 @Named
@@ -20,7 +20,7 @@ public class ScriptRunnerGate {
     public static final String PLUGIN_KEY = "com.onresolve.jira.groovy.groovyrunner";
     /** Add a version only after capturing the validator samples on a stand. */
     public static final List<String> VERIFIED_VALIDATOR_VERSIONS = List.of("9.46.0");
-    /** Independent of validators: project-role samples must be captured separately. */
+    /** Independently verified for condition templates. */
     public static final List<String> VERIFIED_CONDITION_VERSIONS = List.of("9.46.0");
 
     private final PluginAccessor plugins;
@@ -35,7 +35,7 @@ public class ScriptRunnerGate {
     }
 
     public ScriptRunnerStatus conditionStatus() {
-        return status(VERIFIED_CONDITION_VERSIONS, "Project role(s) condition");
+        return status(VERIFIED_CONDITION_VERSIONS, "Project role(s) condition, User(s) condition or User in field(s) condition");
     }
 
     private ScriptRunnerStatus status(List<String> verifiedVersions, String format) {

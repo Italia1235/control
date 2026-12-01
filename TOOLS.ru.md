@@ -2,7 +2,7 @@
 
 [English](TOOLS.md) | Русский
 
-Контракт каждого из 47 MCP-инструментов: входы, результаты, коды ошибок и границы. Цикл «превью → подтверждение → применение» описан в [README](README.ru.md#как-работают-изменения), правила поведения модели — в [`rules.md`](src/main/resources/llm/rules.md), внутреннее устройство — в [howitworks](howitworks/) (на английском). Здесь они не повторяются.
+Контракт каждого из 49 MCP-инструментов: входы, результаты, коды ошибок и границы. Цикл «превью → подтверждение → применение» описан в [README](README.ru.md#как-работают-изменения), правила поведения модели — в [`rules.md`](src/main/resources/llm/rules.md), внутреннее устройство — в [howitworks](howitworks/) (на английском). Здесь они не повторяются.
 
 ## Общие правила
 
@@ -213,11 +213,15 @@
 - Без `place` поле встаёт последним на выбранной (или первой) вкладке, как при `LAST`.
 - `BEFORE`/`AFTER` требуют `anchor` — точный `fieldId` на целевой вкладке из `get_screen_contents` (не имя; число превращается в `customfield_N`). `anchor` с `FIRST`/`LAST`, его отсутствие у `BEFORE`/`AFTER`, а также `UP`/`DOWN` — `VALIDATION_ERROR`.
 - Несколько полей с одним `AFTER`/`FIRST` встают подряд в порядке `fieldIds`.
-- Якоря нет на вкладке — `FAILED`/`UNKNOWN_ANCHOR` только для этого экрана. Поле уже на экране (на любой вкладке) — `ALREADY_PRESENT`, не перемещается.
+- В обычном режиме отсутствие якоря на вкладке даёт `FAILED`/`UNKNOWN_ANCHOR` для этого экрана; поле уже на любой вкладке даёт `ALREADY_PRESENT` и не перемещается.
 - Позиции вкладки с пропусками сначала перенумеровываются 0..n-1 без смены порядка. После записи экран перечитывается: новое поле на месте, остальные в прежнем порядке с прежним `shownWhenEmpty`. Новая строка получает `shownWhenEmpty:false`.
 - Изменение раскладки выбранных экранов после превью — `PREVIEW_STALE`.
 
 **Сбои.** Уже обработанные экраны не откатываются. Неподтверждённая запись (в том числе расхождение при перечитывании) — `UNKNOWN`/`JIRA_ERROR` для экрана: поле могло добавиться. Сбой до записи — `FAILED`/`JIRA_ERROR` только для этого экрана; оставшиеся пары — `NOT_ATTEMPTED`. В Audit общий статус: `ADDED` рядом с `ALREADY_PRESENT` — `MIXED`; успех рядом с `UNKNOWN`/`FAILED`/`NOT_ATTEMPTED` — `PARTIAL`; без успехов — `UNKNOWN` или `FAILED`.
+
+**Расстановка по якорю.** Передайте `ensurePlacement:true`, ровно одно поле, до 200 элементов `screens` только с `{screenId}` и `placement:{anchor,fallback:"FIRST"|"LAST"}`. Поле добавляется или переносится сразу после якоря на его вкладке. Без якоря — в начало или конец первой вкладки.
+
+Превью возвращает `WOULD_ADD`, `WOULD_MOVE`, `ALREADY_OK` или `FAILED` по экранам; `from`/`to` описывают текущее и целевое положение там, где они применимы. Успешные результаты применения: `ADDED`, `MOVED` или `ALREADY_OK`. Если записывать нечего, плана нет. Любая правка раскладки на экране плана, включая `ALREADY_OK`, делает план устаревшим. `MOVED` подтверждается перечитыванием; неподтверждённый результат — `UNKNOWN`, без слепого повтора. Отката нет. В обычном режиме лимиты прежние: 100 экранов и 500 пар поле × экран.
 
 ### `set_field_required`
 
@@ -311,6 +315,10 @@ Id схемы — `result.scheme.id` (и `result.report.created`, `kind: FIELD_C
 
 Подбирает экраны CREATE/EDIT/VIEW по фактическим контекстам кастомного поля (проекты и типы задач). Показывает вкладки, наличие поля, совместное использование и оценку: `RECOMMENDED`, `CAUTION`, `NOT_RECOMMENDED`, `ALREADY_PRESENT`. Ничего не меняет. `total` и `summary` первой страницы описывают всех кандидатов; `nextCursor` дочитывают только ради экранов текущего превью `add_field_to_screens`.
 
+- `anchorFieldId` — id кастомного или системного поля, например `summary`; не совпадает с целевым полем. Ответ дополняется `fieldPlacement`, `anchorPlacement`, `placementStatus`, `targetPlacement`, `targetTabName` и `summary.placement`. Цель — сразу после якоря, без якоря — первая позиция первой вкладки. Если поле уже на месте или у экрана нет вкладок, цели нет.
+- `projects` (до 100 уникальных ключей) оставляет их пары «проект × тип задачи». `exclude` (до 100 элементов `{project,issueTypes}`, до 50 точных имён или id типов на проект) исключает пары и без `projects`. Экран остаётся, если его использует хотя бы одна оставшаяся пара; совместное использование и рекомендации по-прежнему учитывают всех потребителей. `usedByExcluded` отмечает использование исключённой парой, `filter` показывает проекты без контекста и число исключённых экранов.
+- `total` и `summary` относятся ко всей отфильтрованной по проектам выборке. До 200 экранов на страницу; для `nextCursor` сохраняйте параметры. Если параметры или план изменились, начните без курсора.
+
 ### `create_screen`
 
 Создаёт отдельный экран с полями, без привязки к проекту и схеме. Одна вкладка `Field Tab`. Существующие системные и кастомные поля переиспользуются; отсутствующие кастомные поля создаются в глобальном контексте после явного выбора типа (`MISSING_TYPE` — выберите тип из `list_custom_field_types`). Если созданное поле не совпало с планом при перечитывании (`CONTEXT_MISMATCH`), экран не создаётся, а ошибка называет id, имя и расхождение поля.
@@ -350,6 +358,14 @@ Id схемы — `result.scheme.id` (и `result.report.created`, `kind: FIELD_C
 - `PROTECTED_FIELD` — `summary` на экране CREATE: строка `FAILED`, остальные планируются. Прочие коды: `UNKNOWN_FIELD` (весь вызов), `UNKNOWN_SCREEN` (строки экрана), `VALIDATION_ERROR`, `JIRA_ERROR`.
 - Экраны независимы; индекс строки сверяется по `fieldId` перед каждым удалением. Итог: `REMOVED`, `PARTIAL`, `FAILED`, `UNKNOWN`; по паре — `REMOVED`, `FAILED`, `NOT_ATTEMPTED`, `UNKNOWN`. `actual[]` — перечитанный порядок вкладок (`layoutItemId`, `fieldId`, `position`, `shownWhenEmpty`).
 - Вернуть поле: `edit_screen_layout.add` на прежнюю вкладку с `place:AFTER` и `anchor` = сосед `before` из ответа (или `FIRST`). Вернувшаяся строка получает `shownWhenEmpty:false`.
+
+### `create_screen_scheme`
+
+Создаёт одну отдельную Screen Scheme без назначения в Issue Type Screen Scheme или проект. Существующие схемы, экраны и задачи не меняются.
+
+- Превью: `{"dryRun":true,"name":"Delivery Screens","screens":{"DEFAULT":"10200","CREATE":"10201"}}`. `DEFAULT` обязателен; `CREATE`, `EDIT`, `VIEW` и `description` необязательны. Экран выбирается по id или точному имени без учёта регистра; при неоднозначности нужен id. Имя схемы сохраняется как задано после удаления крайних пробелов.
+- `WOULD_CREATE` показывает четыре эффективные строки (`EXPLICIT` либо `VIA_DEFAULT`) и `NOT_ASSIGNED`. `NAME_TAKEN`, `DEFAULT_ROW_REQUIRED`, `SCREEN_NOT_FOUND`, `SCREEN_AMBIGUOUS` и ошибки валидации/чтения не выдают план.
+- Применение через `start_operation`. `CREATED` требует совпадения строк при перечитывании Jira и отсутствия связей с Issue Type Screen Scheme. При `UNKNOWN` прочитайте текущее состояние, не повторяйте план. Отката нет. Для подключения используйте `set_issue_type_screen_scheme_mappings`.
 
 ### `clone_project_screens`
 
@@ -475,9 +491,15 @@ XML и аргументы сторонних функций не возвращ�
 - `COMPOUND` — `operator` `AND`/`OR`, `children[]`; корень без типа — `AND`;
 - `GROUP` — `UserInGroupCondition` Jira: `group`;
 - `PROJECT_ROLE` — «Project role(s) condition» ScriptRunner: `roleIds[]`, `roles[{id, name}]` (`name:null` — роли нет), `inverted`;
+- `ONLY_REPORTER`, `ONLY_ASSIGNEE`, `HIDE_TRANSITION` — штатные условия Jira без параметров;
+- `USERS` — ключи пользователей Jira (`userKeys`) в ScriptRunner; `USER_IN_FIELDS` — id пользовательских или групповых полей (`fieldIds`). Оба возвращают `inverted`.
 - `OTHER` — всё прочее, включая эти условия в иной форме: `type`, `className`, `cannedScript`.
 
-Ключи, не относящиеся к виду узла, равны `null`. Совместимость ScriptRunner для условий проверяется отдельно от validators: сейчас подтверждена только версия 9.46.0, и `scriptRunner.supported` здесь относится к «Project role(s) condition». Чтение работает без ScriptRunner.
+Чтение работает без ScriptRunner. Для добавления условий ScriptRunner нужна проверенная версия 9.46.0; совместимость условий проверяется отдельно от validators.
+
+### `get_workflow_postfunctions`
+
+Только чтение: `{"workflow":"<точное имя>","version":"ACTIVE"|"DRAFT"}`. Возвращает `revision` и все переходы (`actionId`, `name`, `kind`, `hasConditionalResults`) с `postFunctions[]` безусловного результата в порядке дескриптора. У каждой функции есть `position` (с 1), `kind` и `className`; у `UPDATE_ISSUE_FIELD` — также `fieldId` и `value`, в том числе у штатной записи Resolution. Другие виды: `ASSIGN_TO_REPORTER`, `ASSIGN_TO_CURRENT_USER`, `STANDARD`, `OTHER`. Условные результаты не анализируются. Функции ScriptRunner видны как `OTHER` по имени класса.
 
 ### `configure_workflow`
 
@@ -486,7 +508,7 @@ XML и аргументы сторонних функций не возвращ�
 - `create:{name, description?, statuses, initialStatus, transitions}` — новый workflow из текста или изображения графа; у каждого перехода уникальный `key`.
 - `existing:{workflow, version:"ACTIVE"|"DRAFT", expectedRevision, changes?}` — существующий workflow; `expectedRevision` — из `get_workflow`. `changes` — строгий массив 1–100; `null`, `[]`, null-элементы и неизвестные поля отклоняются.
 
-Общие блоки: `newScreens:[{key, name, description?, fieldIds}]` и `transitionRules:[{transitionKey | actionId, screen?, addValidators?, addConditions?}]`, один блок на переход. Схема закрытая: неизвестные свойства, `null` вместо блоков и произвольные script/class/args не принимаются. Отсутствие или пустые `newScreens`/`transitionRules` ничего не меняют; если не меняется ничего — `UNCHANGED`.
+Общие блоки: `newScreens:[{key, name, description?, fieldIds}]` и `transitionRules:[{transitionKey | actionId, screen?, addValidators?, addConditions?, addPostFunctions?}]`, один блок на переход. Схема закрытая: неизвестные свойства, `null` вместо блоков и произвольные script/class/args не принимаются. Отсутствие или пустые `newScreens`/`transitionRules` ничего не меняют; если не меняется ничего — `UNCHANGED`.
 
 ```json
 {
@@ -545,8 +567,12 @@ XML и аргументы сторонних функций не возвращ�
 **Conditions.** Нет корня — создаётся AND; к AND новые листья добавляются в конец. Корень OR или неизвестный — отказ. Нужно выполнить **все** условия.
 - `group` — член существующей группы Jira, без ScriptRunner. Пустая сейчас группа — предупреждение: этому условию никто не удовлетворит.
 - `project_role` — член **любой** из ролей (до 20 id или точных имён; неоднозначное — `AMBIGUOUS_ROLE`) в проекте задачи; `invert:true` — ни одной.
-- Validators и `project_role` требуют включённый ScriptRunner проверенной версии (9.46.0).
+- `only_reporter` и `only_assignee` разрешают переход автору или текущему исполнителю соответственно; `hide_transition` скрывает переход и запрещает обычное выполнение всем. Все три — штатные условия Jira с пустыми параметрами.
+- `users` проверяет совпадение с одним из ключей пользователей Jira (`userKeys`), `user_in_fields` — совпадение хотя бы с одним из указанных полей пользователя или группы (`fieldIds`). Оба принимают `invert:true`; сама инверсия не блокирует анонимных пользователей. Эти два условия и `hide_transition` недоступны на начальном Create.
+- Validators и три условия ScriptRunner (`project_role`, `users`, `user_in_fields`) требуют включённый ScriptRunner проверенной версии (9.46.0).
 - Условия сужают доступ для **всех** проектов workflow.
+
+**Постфункции.** `addPostFunctions` добавляет до 10 штатных функций Jira на обычный локальный или глобальный переход. `update_issue_field` принимает `parameters:{fieldId,value}`: существующий id приоритета для `priority` или фиксированный текст для `summary`, `description`, `environment`. `assign_to_reporter` / `assign_to_current_user` не требуют параметров. Функции идут в порядке запроса перед первой функцией истории, переиндексации или события (либо в конце, если их нет). Совпавшая функция не дублируется. Другое значение для того же поля или две разные функции назначения вместе — отказ. Нет произвольных скриптов, подстановок, удаления, замены или перестановки. Начальный Create, общие, дублированные переходы и переходы с условными результатами эти добавления не поддерживают. Публикация черновика — отдельная операция.
 
 **Экраны.** `transitionRules[].screen:{action:"SET", screenId | screenName | screenKey}` ставит ссылку и view `fieldscreen` вместе; `"KEEP"` ничего не проверяет. Неоднозначное имя — `AMBIGUOUS_SCREEN`. Новый экран объявляется в `newScreens` (одна вкладка `Field Tab` с существующими orderable-полями по порядку) и используется через `screenKey`; общий ключ на нескольких переходах — один экран. Повторы, неизвестное поле или ключ, неиспользуемый экран — отказ. Одноимённый существующий экран не переиспользуется (предупреждение).
 

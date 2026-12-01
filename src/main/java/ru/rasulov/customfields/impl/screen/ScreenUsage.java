@@ -17,15 +17,23 @@ final class ScreenUsage {
     private final Set<ScreenOperation> operations = EnumSet.noneOf(ScreenOperation.class);
     private final Map<Long, Project> projects = new LinkedHashMap<Long, Project>();
     private final Map<String, IssueType> issueTypes = new LinkedHashMap<String, IssueType>();
+    private boolean selected;
+    private boolean usedByExcluded;
 
     ScreenUsage(FieldScreen screen) {
         this.screen = screen;
     }
 
-    void add(ScreenOperation operation, Project project, IssueType issueType) {
+    /** @param passed whether the pair of project and issue type passed the filter of the plan */
+    void add(ScreenOperation operation, Project project, IssueType issueType, boolean passed) {
         operations.add(operation);
         projects.put(project.getId(), project);
         issueTypes.put(issueType.getId(), issueType);
+        if (passed) {
+            selected = true;
+        } else {
+            usedByExcluded = true;
+        }
     }
 
     FieldScreen screen() {
@@ -44,5 +52,15 @@ final class ScreenUsage {
     /** By issue type id, in the order found. */
     Map<String, IssueType> issueTypes() {
         return issueTypes;
+    }
+
+    /** At least one pair that uses the screen passed the filter. */
+    boolean selected() {
+        return selected;
+    }
+
+    /** At least one pair of the field's contexts that uses the screen did not pass the filter. */
+    boolean usedByExcluded() {
+        return usedByExcluded;
     }
 }

@@ -421,6 +421,76 @@
     }
   },
   {
+    "name": "create_screen_scheme",
+    "description": "Create ONE new Screen Scheme (rows operation -> screen) with the exact name the user dictated, in ONE preview, ONE confirmation and ONE start_operation. The scheme is connected to nothing: it is not assigned to any Issue Type Screen Scheme or project, and no existing scheme, Issue Type Screen Scheme, screen, project or issue changes. Use it only to make a NEW named scheme. To edit the rows of an EXISTING scheme use set_screen_scheme_operations; to connect a scheme to issue types use set_issue_type_screen_scheme_mappings (a row of an Issue Type Screen Scheme); set_project_operation_screens assigns screens to a project and does not take a ready Screen Scheme. Preview {dryRun:true,name,screens}, optional description; screens maps DEFAULT (required) and optionally CREATE/EDIT/VIEW to an existing screen id or exact name (create a missing screen first with create_screen). An operation without its own row uses the DEFAULT screen: the preview shows it as VIA_DEFAULT, a stored row as EXPLICIT (a CREATE row equal to DEFAULT is still stored). The preview WOULD_CREATE carries the warning NOT_ASSIGNED: say plainly that the scheme will be connected to nothing until it is connected. Errors without a plan: VALIDATION_ERROR, NAME_TAKEN (a scheme with exactly this name exists; its id is returned, never add a suffix by yourself; a name that differs only in case is allowed), DEFAULT_ROW_REQUIRED, SCREEN_NOT_FOUND, SCREEN_AMBIGUOUS (use the id). Apply only through start_operation with the planId; PREVIEW_STALE (a scheme with this name appeared, a screen was deleted or renamed) needs a new preview and a new yes. get_operation: CREATED only when the scheme read back from Jira equals the preview and no Issue Type Screen Scheme uses it. An incomplete scheme is deleted by the tool only when it is confirmed unconnected, then FAILED. UNKNOWN means the scheme (screenSchemeId, name) may remain in Jira or its state could not be read: report it as it is, do not repeat the plan and check the scheme in the Jira admin. There is no undo: a created scheme is renamed or deleted in the Jira admin. Changes made at the same moment through the Jira admin or other plugins are not excluded by the tool's lock.",
+    "annotations": {
+      "title": "Создание Screen Scheme",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "dryRun": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "description": "Required. true creates a preview and planId; apply only through start_operation."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Name of the new Screen Scheme, saved exactly as dictated (trimmed). Preview only."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 255,
+          "description": "Optional description of the Screen Scheme. Preview only."
+        },
+        "screens": {
+          "type": "object",
+          "description": "Operation -> existing screen (numeric id or exact name). DEFAULT is required; an operation left out uses the DEFAULT screen.",
+          "properties": {
+            "DEFAULT": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Screen of every operation without its own row."
+            },
+            "CREATE": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional screen of the create-issue operation."
+            },
+            "EDIT": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional screen of the edit-issue operation."
+            },
+            "VIEW": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional screen of the view-issue operation."
+            }
+          },
+          "required": [
+            "DEFAULT"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "dryRun",
+        "name",
+        "screens"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "create_screen",
     "description": "Create ONE new standalone screen, not assigned to a project/scheme/workflow. No project/projectKey or project required-field check. One fixed tab: Field Tab; its name cannot be set. Preview: {dryRun:true,name,fields}, optional description; fields are ordered {name,...} objects. Reuse exact Jira orderable names/IDs; system IDs include summary/description. Russian labels Тема/Описание match only current Jira display names, not built-in translations. On FAILED inspect fields[].errorCode/message/suggestions before retrying; never create a translated system field. A missing custom field needs typeKey from list_custom_field_types and is created globally (all projects/types): show this impact. Choose an obvious type from name/context and show it; if ambiguous, ask once with a catalog-backed default before selecting. Show preview, tab and effects; get confirmation. Apply only via start_operation with {toolName, arguments:{dryRun:false, planId}}; never directly. Creation does not authorize assignment: project CREATE/EDIT/VIEW needs get_project_screens then its own set_project_operation_screens preview/confirmation with explicit all/selected issue types; offer unrequested assignment, never apply automatically. For workflow transition rules and a screen together, use one configure_workflow preview with newScreens plus screenKey; do not create or assign the screen in a separate operation. Standalone creation here does not assign a workflow transition.",
     "annotations": {

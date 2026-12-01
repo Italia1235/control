@@ -50,7 +50,8 @@ public class ScreenToolsContractTest {
                 org.mockito.Mockito.mock(ScreenLayoutEditor.class),
                 org.mockito.Mockito.mock(IssueTypeScreenSchemeMappingEditor.class),
                 org.mockito.Mockito.mock(ScreenSchemeOperationEditor.class),
-                org.mockito.Mockito.mock(IssueTypeScreenSchemeAssigner.class)).tools().get("get_screen_contents");
+                org.mockito.Mockito.mock(IssueTypeScreenSchemeAssigner.class),
+                org.mockito.Mockito.mock(ScreenSchemeCreator.class)).tools().get("get_screen_contents");
         for (String args : Arrays.asList("{\"screenId\":1,\"extra\":true}", "{}", "{\"screenId\":0}",
                 "{\"screenId\":1.5}", "{\"screenId\":\"1\"}", "{\"screenId\":1,\"cursor\":1}",
                 "{\"screenId\":1,\"cursor\":\"\"}", "{\"screenId\":1,\"cursor\":null}")) {
@@ -291,6 +292,72 @@ public class ScreenToolsContractTest {
         assertTrue("the line is inside MULTI-STEP REQUESTS", rules.indexOf("assign_issue_type_screen_scheme") > section);
     }
 
+    @Test
+    public void screenSchemeCreationSchemaMatchesRequestAndTheDescriptionSeparatesTheRelatedTools() throws Exception {
+        JsonNode tool = tool("create_screen_scheme");
+        JsonNode schema = tool.get("input_schema");
+        Set<String> preview = properties(ru.rasulov.screens.api.dto.CreateScreenSchemeRequest.class);
+        assertTrue("planId is applied only through start_operation, not in the public preview schema", preview.remove("planId"));
+        assertEquals(preview, names(schema.get("properties")));
+        assertEquals(new TreeSet<String>(Arrays.asList("dryRun", "name", "screens")), values(schema.get("required")));
+        assertTrue(schema.get("additionalProperties").isBoolean() && !schema.get("additionalProperties").booleanValue());
+        assertTrue(schema.get("properties").get("dryRun").get("enum").get(0).booleanValue());
+        assertEquals(1, schema.get("properties").get("dryRun").get("enum").size());
+        JsonNode name = schema.get("properties").get("name");
+        assertEquals(1, name.get("minLength").intValue());
+        assertEquals(255, name.get("maxLength").intValue());
+        assertEquals(255, schema.get("properties").get("description").get("maxLength").intValue());
+        JsonNode screens = schema.get("properties").get("screens");
+        assertEquals(new TreeSet<String>(Arrays.asList("DEFAULT", "CREATE", "EDIT", "VIEW")), names(screens.get("properties")));
+        assertEquals(Arrays.asList("DEFAULT"), new ArrayList<String>(values(screens.get("required"))));
+        assertTrue(screens.get("additionalProperties").isBoolean() && !screens.get("additionalProperties").booleanValue());
+        for (String operation : Arrays.asList("DEFAULT", "CREATE", "EDIT", "VIEW")) {
+            assertEquals(operation, 1, screens.get("properties").get(operation).get("minLength").intValue());
+        }
+        assertFalse(tool.get("annotations").get("readOnlyHint").booleanValue());
+        String description = tool.get("description").textValue();
+        for (String token : Arrays.asList("set_screen_scheme_operations", "set_issue_type_screen_scheme_mappings",
+                "set_project_operation_screens", "create_screen", "NOT_ASSIGNED", "VIA_DEFAULT", "NAME_TAKEN",
+                "DEFAULT_ROW_REQUIRED", "PREVIEW_STALE", "start_operation", "UNKNOWN", "no undo", "other plugins")) {
+            assertTrue(token, description.contains(token));
+        }
+        assertTrue("it says that set_project_operation_screens assigns screens, not ready schemes",
+                description.contains("does not take a ready Screen Scheme"));
+        for (JsonNode other : allTools()) {
+            if ("create_screen_scheme".equals(other.get("name").textValue())) continue;
+            assertFalse("the description of " + other.get("name").textValue() + " is unchanged",
+                    other.get("description").textValue().contains("create_screen_scheme"));
+        }
+    }
+
+    @Test
+    public void rulesMentionTheScreenSchemeCreationToolInExactlyOneLineOfMultiStepRequests() throws Exception {
+        String rules;
+        try (InputStream in = ScreenToolsContractTest.class.getResourceAsStream("/llm/rules.md")) {
+            assertNotNull(in);
+            rules = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        int section = rules.indexOf("MULTI-STEP REQUESTS");
+        assertTrue(section >= 0);
+        int mentions = 0;
+        for (String line : rules.split("\\R")) {
+            if (!line.contains("create_screen_scheme")) continue;
+            mentions++;
+            assertTrue("the line sends the connection to the ITSS rows tool",
+                    line.contains("set_issue_type_screen_scheme_mappings"));
+        }
+        assertEquals(1, mentions);
+        assertTrue("the line is inside MULTI-STEP REQUESTS", rules.indexOf("create_screen_scheme") > section);
+    }
+
+    private static List<JsonNode> allTools() throws Exception {
+        InputStream in = ScreenToolsContractTest.class.getResourceAsStream("/llm/screens-tools.json");
+        assertNotNull(in);
+        List<JsonNode> result = new ArrayList<JsonNode>();
+        try { for (JsonNode tool : MAPPER.readTree(in)) result.add(tool); }
+        finally { in.close(); }
+        return result;
+    }
 
     private static Set<String> values(JsonNode array) {
         Set<String> result = new TreeSet<String>();

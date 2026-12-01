@@ -50,8 +50,20 @@ public final class Limits {
     /** Screens a screen plan lists; more are counted in {@code total} and the plan says it was cut. */
     public static final int MAX_SCREENS_IN_PLAN = 200;
 
+    /** Project keys in the {@code projects} filter of one {@code plan_field_screens} call. */
+    public static final int MAX_PLAN_PROJECTS = 100;
+
+    /** Elements of the {@code exclude} filter of one {@code plan_field_screens} call. */
+    public static final int MAX_PLAN_EXCLUSIONS = 100;
+
+    /** Issue types in one element of the {@code exclude} filter. */
+    public static final int MAX_PLAN_EXCLUDED_TYPES = 50;
+
     /** Screens one {@code add_field_to_screens} call changes. */
     public static final int MAX_SCREENS_PER_CALL = 100;
+
+    /** Screens one {@code add_field_to_screens} call changes in {@code ensurePlacement} mode (one field, so as many additions). */
+    public static final int MAX_PLACEMENT_SCREENS_PER_CALL = 200;
 
     /** Field-on-screen additions one {@code add_field_to_screens} call makes: fields times screens. */
     public static final int MAX_SCREEN_ADDITIONS_PER_CALL = 500;

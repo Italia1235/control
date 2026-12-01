@@ -77,6 +77,14 @@ public class ToolCatalogTest {
     }
 
     @Test
+    public void screenSchemeCreationToolIsPublishedAsADomainMutationWithATitle() {
+        assertTrue(catalog.isPublished("create_screen_scheme"));
+        assertTrue(catalog.isDomainMutation("create_screen_scheme"));
+        assertFalse("the tool has a client-facing title, not its bare name",
+                "create_screen_scheme".equals(catalog.title("create_screen_scheme")));
+    }
+
+    @Test
     public void operationStartDoesNotRequireClientSessionOrGroup() {
         for (JsonNode tool : catalog.mcpTools()) {
             if (!"start_operation".equals(tool.path("name").asText())) continue;

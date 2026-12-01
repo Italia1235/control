@@ -15,6 +15,7 @@ import ru.rasulov.workflow.api.StatusUpdater;
 import ru.rasulov.workflow.api.WorkflowAssigner;
 import ru.rasulov.workflow.api.WorkflowCloner;
 import ru.rasulov.workflow.api.WorkflowConditionReader;
+import ru.rasulov.workflow.api.WorkflowPostFunctionReader;
 import ru.rasulov.workflow.api.WorkflowConfigurer;
 import ru.rasulov.workflow.api.WorkflowCopier;
 import ru.rasulov.workflow.api.WorkflowDraftPublisher;
@@ -56,7 +57,7 @@ public class ListStatusesNamesToolTest {
         listStatuses = new WorkflowTools(mock(WorkflowConfigurer.class), new WorkflowStatusReaderImpl(guard, catalog),
                 mock(WorkflowAssigner.class), mock(WorkflowCloner.class), mock(WorkflowDraftPublisher.class),
                 mock(WorkflowReader.class), mock(WorkflowRenamer.class), mock(StatusUpdater.class),
-                mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class))
+                mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class))
                 .tools().get("list_statuses");
     }
 

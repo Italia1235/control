@@ -161,12 +161,7 @@ public class ScreenLayoutPlanner {
     }
 
     public static String normalize(String input) {
-        if (input == null) return null;
-        String id = input.trim();
-        if (!id.isEmpty() && id.chars().allMatch(c -> c >= '0' && c <= '9')) return "customfield_" + id;
-        if (id.regionMatches(true, 0, "customfield_", 0, "customfield_".length()))
-            return "customfield_" + id.substring("customfield_".length());
-        return id;
+        return ru.rasulov.common.impl.screen.ScreenFieldIds.normalize(input);
     }
 
     public List<TabLayoutDiff> diff(ScreenLayout before, ScreenLayout after) {

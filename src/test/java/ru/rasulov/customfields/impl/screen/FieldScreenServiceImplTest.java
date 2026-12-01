@@ -20,7 +20,9 @@ import ru.rasulov.customfields.api.Limits;
 import ru.rasulov.common.api.dto.field.context.ContextSummary;
 import ru.rasulov.customfields.api.dto.screen.AddToScreensRequest;
 import ru.rasulov.customfields.api.dto.screen.AddToScreensResponse;
+import ru.rasulov.customfields.api.dto.screen.ScreenExclusion;
 import ru.rasulov.customfields.api.dto.screen.ScreenPlan;
+import ru.rasulov.customfields.api.dto.screen.ScreenPlanRequest;
 import ru.rasulov.customfields.api.dto.screen.ScreenErrorCode;
 import ru.rasulov.customfields.api.dto.screen.ScreenStatus;
 import ru.rasulov.customfields.api.dto.screen.FieldScreensResult;
@@ -840,5 +842,142 @@ public class FieldScreenServiceImplTest {
         } catch (AccessException e) {
             assertEquals(anonymous, e.isAnonymous());
         }
+    }
+
+    // --- LOCAL-020: the anchor and the filter of a plan ----------------------------------------------------------
+
+    private static final String ANCHOR = "customfield_10501";
+
+    private static ScreenPlanRequest request(String anchor, List<String> projects, List<ScreenExclusion> exclude) {
+        return new ScreenPlanRequest(null, null, anchor, projects, exclude);
+    }
+
+    private void anchorField() {
+        customField(ANCHOR, "Anchor");
+    }
+
+    @Test
+    public void theAdministratorIsCheckedBeforeTheAnchorIsLookedAt() {
+        when(authenticationContext.getLoggedInUser()).thenReturn(null);
+        try {
+            service.planScreens(FIELD, request("nonsense", null, null));
+            fail("expected AccessException");
+        } catch (AccessException e) {
+            assertTrue(e.isAnonymous());
+        }
+        when(authenticationContext.getLoggedInUser()).thenReturn(admin);
+        when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(false);
+        try {
+            service.planScreens(FIELD, request("nonsense", null, null));
+            fail("expected AccessException");
+        } catch (AccessException e) {
+            assertFalse(e.isAnonymous());
+        }
+        verifyNoInteractions(planner);
+    }
+
+    @Test
+    public void anAnchorThatIsEmptyUnknownNotOrderableOrTheFieldItselfIsRefusedWithoutAPlan() {
+        when(fieldManager.isOrderableField("votes")).thenReturn(false);
+        for (String anchor : new String[] {"", "   ", "customfield_99999", "99999", "nosuchfield", "votes", FIELD,
+                "10500", " 10500 ", "CUSTOMFIELD_10500"}) {
+            try {
+                service.planScreens(FIELD, request(anchor, null, null));
+                fail("must be refused: '" + anchor + "'");
+            } catch (InvalidRequestException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("anchorFieldId"));
+            }
+        }
+        verifyNoInteractions(planner);
+    }
+
+    @Test
+    public void aValidAnchorIsNormalizedAndHandedToThePlannerWithTheRestOfTheRequest() {
+        anchorField();
+        OrderableField summary = mock(OrderableField.class);
+        when(fieldManager.isOrderableField("summary")).thenReturn(true);
+        when(fieldManager.getOrderableField("summary")).thenReturn(summary);
+        ScreenPlan plan = emptyPlan();
+        org.mockito.ArgumentCaptor<ScreenPlanRequest> sent = org.mockito.ArgumentCaptor.forClass(ScreenPlanRequest.class);
+        when(planner.plan(any(CustomField.class), any(List.class), any(ScreenPlanRequest.class))).thenReturn(plan);
+
+        for (String given : new String[] {ANCHOR, "10501", " 10501 ", "CustomField_10501", "summary"}) {
+            assertSame(plan, service.planScreens(FIELD, new ScreenPlanRequest("c", ru.rasulov.customfields.api.dto.screen.Recommendation.RECOMMENDED,
+                    given, Arrays.asList("A"), Arrays.asList(new ScreenExclusion("A", Arrays.asList("Bug"))))));
+        }
+
+        verify(planner, org.mockito.Mockito.times(5)).plan(any(CustomField.class), any(List.class), sent.capture());
+        List<String> anchors = new ArrayList<String>();
+        for (ScreenPlanRequest each : sent.getAllValues()) {
+            anchors.add(each.getAnchorFieldId());
+            assertEquals("c", each.getCursor());
+            assertEquals(ru.rasulov.customfields.api.dto.screen.Recommendation.RECOMMENDED, each.getRecommendation());
+            assertEquals(Arrays.asList("A"), each.getProjects());
+            assertEquals("Bug", each.getExclude().get(0).getIssueTypes().get(0));
+        }
+        assertEquals(Arrays.asList(ANCHOR, ANCHOR, ANCHOR, ANCHOR, "summary"), anchors);
+    }
+
+    @Test
+    public void aRequestWithoutAnchorAndFilterGoesToThePlannerWithoutAnAnchor() {
+        ScreenPlan plan = emptyPlan();
+        when(planner.plan(any(CustomField.class), any(List.class), any(ScreenPlanRequest.class))).thenReturn(plan);
+
+        assertSame(plan, service.planScreens(FIELD, request(null, null, null)));
+
+        org.mockito.ArgumentCaptor<ScreenPlanRequest> sent = org.mockito.ArgumentCaptor.forClass(ScreenPlanRequest.class);
+        verify(planner).plan(any(CustomField.class), any(List.class), sent.capture());
+        assertFalse(sent.getValue().isAnchored());
+        assertFalse(sent.getValue().isFiltered());
+    }
+
+    @Test
+    public void aFilterOfTheWrongShapeIsRefusedWithoutAPlan() {
+        List<String> tooManyProjects = new ArrayList<String>();
+        for (int i = 0; i <= Limits.MAX_PLAN_PROJECTS; i++) tooManyProjects.add("P" + i);
+        List<ScreenExclusion> tooManyExclusions = new ArrayList<ScreenExclusion>();
+        for (int i = 0; i <= Limits.MAX_PLAN_EXCLUSIONS; i++) tooManyExclusions.add(new ScreenExclusion("P" + i, Arrays.asList("Bug")));
+        List<String> tooManyTypes = new ArrayList<String>();
+        for (int i = 0; i <= Limits.MAX_PLAN_EXCLUDED_TYPES; i++) tooManyTypes.add("T" + i);
+        assertShapeRefused(request(null, Collections.<String>emptyList(), null), "projects");
+        assertShapeRefused(request(null, Arrays.asList("A", "B", "A"), null), "'A'");
+        assertShapeRefused(request(null, tooManyProjects, null), "projects");
+        assertShapeRefused(request(null, Arrays.asList("A", " "), null), "projects");
+        assertShapeRefused(request(null, Arrays.asList("A", ""), null), "projects");
+        assertShapeRefused(request(null, null, Collections.<ScreenExclusion>emptyList()), "exclude");
+        assertShapeRefused(request(null, null, tooManyExclusions), "exclude");
+        assertShapeRefused(request(null, null, Arrays.asList(new ScreenExclusion("A", Collections.<String>emptyList()))), "issueTypes");
+        assertShapeRefused(request(null, null, Arrays.asList(new ScreenExclusion("A", null))), "issueTypes");
+        assertShapeRefused(request(null, null, Arrays.asList(new ScreenExclusion("A", tooManyTypes))), "issueTypes");
+        assertShapeRefused(request(null, null, Arrays.asList(new ScreenExclusion("A", Arrays.asList("Bug", " ")))), "issueTypes");
+        assertShapeRefused(request(null, null, Arrays.asList(new ScreenExclusion(" ", Arrays.asList("Bug")))), "project");
+        assertShapeRefused(request(null, null, Arrays.asList(new ScreenExclusion(null, Arrays.asList("Bug")))), "project");
+        assertShapeRefused(request(null, null, Arrays.asList((ScreenExclusion) null)), "exclude");
+        verifyNoInteractions(planner);
+    }
+
+    private void assertShapeRefused(ScreenPlanRequest request, String mention) {
+        try {
+            service.planScreens(FIELD, request);
+            fail("must be refused: " + mention);
+        } catch (InvalidRequestException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(mention));
+        }
+    }
+
+    @Test
+    public void aFilterAtTheLimitsIsAccepted() {
+        List<String> projects = new ArrayList<String>();
+        for (int i = 0; i < Limits.MAX_PLAN_PROJECTS; i++) projects.add("P" + i);
+        List<ScreenExclusion> exclusions = new ArrayList<ScreenExclusion>();
+        for (int i = 0; i < Limits.MAX_PLAN_EXCLUSIONS; i++) {
+            List<String> types = new ArrayList<String>();
+            for (int t = 0; t < Limits.MAX_PLAN_EXCLUDED_TYPES; t++) types.add("T" + t);
+            exclusions.add(new ScreenExclusion("P" + i, types));
+        }
+        ScreenPlan plan = emptyPlan();
+        when(planner.plan(any(CustomField.class), any(List.class), any(ScreenPlanRequest.class))).thenReturn(plan);
+
+        assertSame(plan, service.planScreens(FIELD, request(null, projects, exclusions)));
     }
 }

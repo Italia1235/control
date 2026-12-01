@@ -311,7 +311,8 @@ async function verifyRun(scenario, { jira, mcp, trace, conversation, prepared, l
     classifyPresentation: ['workflow-configure-create', 'workflow-configure-existing', 'workflow-configure-stale', 'workflow-configure-new-statuses',
       'workflow-configure-existing-structure', 'workflow-configure-existing-draft',
       'workflow-configure-existing-new-status-inactive', 'itss-mappings-private', 'itss-mappings-shared-default',
-      'screen-scheme-ops-private', 'screen-scheme-ops-shared', 'itss-assign-shared'].includes(scenario.name),
+      'screen-scheme-ops-private', 'screen-scheme-ops-shared', 'itss-assign-shared', 'screen-field-placement-bulk',
+      'workflow-postfunctions-assign', 'workflow-postfunctions-field'].includes(scenario.name),
   });
   const confirmedSetup = (await scenarioSetup(scenario))?.confirmation === 'simulated-user'
     || scenario.name.startsWith('workflow-configure-existing-new-status-');
@@ -463,8 +464,9 @@ async function completeText({ systemPrompt, request, model, thinking }) {
 
 /**
  * The assistant is a real omp client: its own agent directory with mcp.json pointing at the plugin, an empty cwd and a
- * session kept in the run folder. --no-tools removes omp's built-in tools but keeps MCP, so the plugin's tools are the
- * model's only native functions and the server instructions reach it exactly as they reach an omp user.
+ * session kept in the run folder. --tools= (empty) enables no built-in tool but still loads MCP, so the plugin's tools are
+ * the model's only native functions and the server instructions reach it exactly as they reach an omp user. Not
+ * --no-tools: since omp 19.3 it also skips MCP, LSP and extensions.
  */
 async function assistantClient(jira, runDirectory) {
   const agentDirectory = await isolatedAgentDirectory();
@@ -500,8 +502,8 @@ function visibleTranscript(conversation) {
 
 async function assistantTurn(state, userText) {
   const client = state.assistant;
-  const args = ['-p', '--mode=json', '--no-tools', '--no-rules', '--no-title', '--approval-mode=yolo',
-    `--session-dir=${client.sessionDirectory}`];
+  const args = ['-p', '--mode=json', '--tools=', '--no-lsp', '--no-extensions', '--no-skills', '--no-rules', '--no-title',
+    '--approval-mode=yolo', `--session-dir=${client.sessionDirectory}`];
   if (state.turn > 1) args.push('--continue');
   if (state.models.assistant) args.push(`--model=${state.models.assistant}`);
   if (state.thinking) args.push(`--thinking=${state.thinking}`);
@@ -557,7 +559,7 @@ function conversationMarkdown(state, ending) {
   const header = [
     `# ${state.scenario.name} (run ${state.scenario.runId})`, '',
     `- Jira: ${state.jira.baseUrl} (control ${state.pluginVersion ?? '?'})`,
-    `- Ассистент: ${state.resolved.assistant ?? state.models.assistant ?? 'default'} (omp, MCP ${MCP_SERVER}, --no-tools)`,
+    `- Ассистент: ${state.resolved.assistant ?? state.models.assistant ?? 'default'} (omp, MCP ${MCP_SERVER}, --tools=)`,
     `- MCP instructions: ${state.instructionsLength} символов`,
     `- Пользователь: ${state.resolved.user ?? state.models.user ?? 'default'}`,
     `- Tool calls: ${state.trace.length}`,

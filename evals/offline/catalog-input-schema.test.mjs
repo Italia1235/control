@@ -63,6 +63,7 @@ const fixtures = {
     {action: 'REPLACE', operation: 'CREATE', screen: '10100'}, {action: 'REMOVE', operation: 'EDIT'},
     {action: 'ADD', operation: 'VIEW', screen: 'Details screen'},
   ]},
+  create_screen_scheme: {dryRun: true, name: 'HR Vacation', description: 'Vacation screens', screens: {DEFAULT: 'Default screen', CREATE: '10100', VIEW: 'View screen'}},
   create_screen: {dryRun: true, name: 'Delivery screen', description: 'Delivery details', fields: [
     {name: 'summary'}, {name: 'Delivery region', typeKey: 'cascadingselect', options: [{value: 'Europe', children: [{value: 'West'}]}]},
   ]},
@@ -91,6 +92,7 @@ const required = {
   set_issue_type_screen_scheme_mappings: ['dryRun', 'issueTypeScreenScheme', 'rows'],
   assign_issue_type_screen_scheme: ['dryRun', 'project', 'issueTypeScreenScheme'],
   set_screen_scheme_operations: ['dryRun', 'screenScheme', 'rows'],
+  create_screen_scheme: ['dryRun', 'name', 'screens'],
   create_screen: ['dryRun', 'name', 'fields'],
   create_project: ['action', 'templateKey', 'dryRun', 'name', 'key', 'lead'],
   set_project_issue_types: ['dryRun', 'project', 'issueTypes'],
@@ -172,6 +174,34 @@ test('Screen Scheme rows: ADD/REPLACE need screen, REMOVE forbids it, operation 
   rejects(name, {dryRun: true, rows: [{action: 'REMOVE', operation: 'EDIT'}]});
   rejects(name, {dryRun: true, screenScheme: '', rows: [{action: 'REMOVE', operation: 'EDIT'}]});
   rejects(name, {dryRun: true, screenScheme: 'Shared SS', mappings: [{action: 'REMOVE', operation: 'EDIT'}]});
+});
+
+const csRequest = (screens, extra = {}) => ({dryRun: true, name: 'HR Vacation', screens, ...extra});
+
+test('Screen Scheme creation: DEFAULT is required, the other three operations are optional, names and descriptions are bounded, the request is closed', () => {
+  const name = 'create_screen_scheme';
+  accepts(name, csRequest({DEFAULT: '10100'}));
+  accepts(name, csRequest({DEFAULT: 'Default screen', CREATE: '10101', EDIT: '10102', VIEW: 'View screen'}));
+  accepts(name, csRequest({DEFAULT: '10100'}, {description: 'Vacation screens'}));
+  accepts(name, {...csRequest({DEFAULT: '10100'}), name: 'n'.repeat(255)});
+  accepts(name, csRequest({DEFAULT: '10100'}, {description: 'd'.repeat(255)}));
+  rejects(name, csRequest({CREATE: '10101'}));
+  rejects(name, csRequest({}));
+  rejects(name, {dryRun: true, name: 'HR Vacation'});
+  rejects(name, {dryRun: true, screens: {DEFAULT: '10100'}});
+  rejects(name, {name: 'HR Vacation', screens: {DEFAULT: '10100'}});
+  rejects(name, csRequest({DEFAULT: '10100'}, {dryRun: false}));
+  rejects(name, {...csRequest({DEFAULT: '10100'}), name: ''});
+  rejects(name, {...csRequest({DEFAULT: '10100'}), name: 'n'.repeat(256)});
+  rejects(name, csRequest({DEFAULT: '10100'}, {description: 'd'.repeat(256)}));
+  rejects(name, csRequest({DEFAULT: ''}));
+  rejects(name, csRequest({DEFAULT: '10100', EDIT: ''}));
+  rejects(name, csRequest({DEFAULT: '10100', TRANSITION: '10101'}));
+  rejects(name, csRequest({DEFAULT: '10100', create: '10101'}));
+  rejects(name, csRequest({DEFAULT: 10100}));
+  rejects(name, csRequest({DEFAULT: '10100'}, {project: 'ABC'}));
+  rejects(name, csRequest({DEFAULT: '10100'}, {planId: 'p1'}));
+  rejects(name, csRequest({DEFAULT: '10100'}, {rows: []}));
 });
 
 const row = (extra = {}) => ({fields: ['Delivery region'], required: true, issueTypes: ['Bug'], ...extra});
@@ -279,7 +309,8 @@ test('previews retain nested required fields, closed shapes, enums and bounds', 
   rejects('create_screen', {...fixtures.create_screen, fields: [{name: 'Region', options: [{value: 'West', children: [{value: 'City', children: []}]}]}]});
   rejects('add_field_to_screens', {...fixtures.add_field_to_screens, screens: [{}]});
   rejects('add_field_to_screens', {...fixtures.add_field_to_screens, fieldIds: []});
-  rejects('add_field_to_screens', {...fixtures.add_field_to_screens, screens: Array.from({length: 101}, () => ({screenId: 10100}))});
+  // 101..200 pass the schema (ensurePlacement takes 200); the service refuses them without the mode
+  rejects('add_field_to_screens', {...fixtures.add_field_to_screens, screens: Array.from({length: 201}, () => ({screenId: 10100}))});
   rejects('remove_field_from_screens', {...fixtures.remove_field_from_screens, screens: [{screenId: 0}]});
   rejects('remove_field_from_screens', {...fixtures.remove_field_from_screens, screens: [{screenId: 1, tab: 'Main'}]});
   rejects('remove_field_from_screens', {...fixtures.remove_field_from_screens, fieldIds: ['labels', 'labels']});
@@ -315,6 +346,32 @@ test('addition previews accept positioned and legacy targets with closed flat sh
   rejects('add_field_to_screens', preview([null]));
   rejects('add_field_to_screens', preview([{screenId: 10100, placement: {place: 'FIRST'}}]));
   rejects('add_field_to_screens', {...fixtures.add_field_to_screens, place: 'FIRST'});
+});
+
+test('plan_field_screens takes a nonempty anchor, 1–100 unique project keys and 1–100 closed exclusions of 1–50 issue types', () => {
+  const tool = 'plan_field_screens';
+  const base = {fieldId: 'customfield_10100'};
+  accepts(tool, base);
+  accepts(tool, {...base, anchorFieldId: 'summary'});
+  accepts(tool, {...base, anchorFieldId: '10101', projects: ['A', 'B'], exclude: [{project: 'A', issueTypes: ['Epic', '10001']}],
+    cursor: 'next-page', recommendation: 'RECOMMENDED'});
+  accepts(tool, {...base, projects: Array.from({length: 100}, (_, index) => `P${index}`)});
+  accepts(tool, {...base, exclude: Array.from({length: 100}, (_, index) => ({project: `P${index}`,
+    issueTypes: Array.from({length: 50}, (_, type) => `T${type}`)}))});
+  for (const args of [
+    {...base, anchorFieldId: ''}, {...base, anchorFieldId: 10101}, {...base, anchorFieldId: null},
+    {...base, projects: []}, {...base, projects: ['A', 'A']}, {...base, projects: ['']}, {...base, projects: 'A'},
+    {...base, projects: Array.from({length: 101}, (_, index) => `P${index}`)},
+    {...base, exclude: []}, {...base, exclude: [{project: 'A'}]}, {...base, exclude: [{issueTypes: ['Epic']}]},
+    {...base, exclude: [{project: 'A', issueTypes: []}]}, {...base, exclude: [{project: '', issueTypes: ['Epic']}]},
+    {...base, exclude: [{project: 'A', issueTypes: ['']}]}, {...base, exclude: [{project: 'A', issueTypes: ['Epic'], extra: 1}]},
+    {...base, exclude: Array.from({length: 101}, (_, index) => ({project: `P${index}`, issueTypes: ['Epic']}))},
+    {...base, exclude: [{project: 'A', issueTypes: Array.from({length: 51}, (_, type) => `T${type}`)}]},
+    {...base, filter: {}},
+  ]) rejects(tool, args);
+  const schema = tools.find(entry => entry.name === tool).input_schema;
+  for (const keyword of ['anyOf', 'oneOf', 'allOf', 'not', 'if']) assert.equal(keyword in schema, false, keyword);
+  assert.equal(schema.additionalProperties, false);
 });
 
 test('layout previews retain flat closed moves and numeric boundaries', () => {
@@ -390,7 +447,8 @@ const reads = {
   list_issue_types: {query: 'Bug', limit: 20},
   list_custom_field_types: {},
   list_assets_schemas: {},
-  plan_field_screens: {fieldId: 'customfield_10100', cursor: 'next-page', recommendation: 'RECOMMENDED'},
+  plan_field_screens: {fieldId: 'customfield_10100', cursor: 'next-page', recommendation: 'RECOMMENDED', anchorFieldId: 'summary',
+    projects: ['ABC'], exclude: [{project: 'ABC', issueTypes: ['Epic']}]},
   get_project_screens: {project: 'ABC'},
   list_project_leads: {query: 'alex'},
   get_resolutions: {query: 'Delivered'},
@@ -432,4 +490,30 @@ test('start_operation accepts apply-only payloads with an optional complete owne
   // Match Java String.trim(), not a broader Unicode whitespace policy.
   accepts('start_operation', {...args, arguments: {...args.arguments, planId: '\u00a0'}, sessionId: '\u00a0', changeSetId: '\u00a0'});
   accepts('start_operation', {...args, arguments: {...args.arguments, planId: ' confirmed-plan '}, sessionId: ' session-1 ', changeSetId: ' group-1 '});
+});
+
+test('add_field_to_screens ensurePlacement: closed placement object, 200 screens in one call, no top-level combinators', () => {
+  const name = 'add_field_to_screens';
+  const base = {dryRun: true, fieldIds: ['customfield_10100'], ensurePlacement: true,
+    placement: {anchor: 'customfield_10101', fallback: 'FIRST'}, screens: [{screenId: 10100}]};
+  const screens = count => Array.from({length: count}, (_, i) => ({screenId: 10100 + i}));
+  accepts(name, base);
+  accepts(name, {...base, placement: {anchor: '10101', fallback: 'LAST'}});
+  accepts(name, {...base, placement: {anchor: 'summary', fallback: 'FIRST'}});
+  accepts(name, {...base, ensurePlacement: false});
+  accepts(name, {...base, screens: screens(200)});
+  rejects(name, {...base, screens: screens(201)});
+  rejects(name, {...base, screens: []});
+  rejects(name, {...base, placement: {anchor: 'customfield_10101'}});
+  rejects(name, {...base, placement: {fallback: 'FIRST'}});
+  rejects(name, {...base, placement: {anchor: '', fallback: 'FIRST'}});
+  rejects(name, {...base, placement: {anchor: 'customfield_10101', fallback: 'MIDDLE'}});
+  rejects(name, {...base, placement: {anchor: 'customfield_10101', fallback: 'first'}});
+  rejects(name, {...base, placement: {anchor: 'customfield_10101', fallback: 'FIRST', extra: true}});
+  rejects(name, {...base, placement: 'customfield_10101'});
+  rejects(name, {...base, ensurePlacement: 'yes'});
+  rejects(name, {...base, planId: 'confirmed-plan'});
+  const schema = tools.find(tool => tool.name === name).input_schema;
+  for (const keyword of ['anyOf', 'oneOf', 'allOf', 'not', 'if', 'then', 'else']) assert.equal(keyword in schema, false, keyword);
+  assert.equal(schema.additionalProperties, false);
 });

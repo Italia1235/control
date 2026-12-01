@@ -71,6 +71,19 @@ public class AuditResultLabelsTest {
     }
 
     @Test
+    public void screenSchemeCreationIsNamedInAuditUnderItsOwnTool() throws Exception {
+        Properties texts = new Properties();
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream(AppliesAdminServlet.I18N_RESOURCE)) {
+            texts.load(in);
+        }
+        assertEquals("Create Screen Scheme", texts.getProperty("control.applies.tool.create_screen_scheme"));
+        assertTrue(AppliesAdminServlet.textKeys().contains("control.applies.tool.create_screen_scheme"));
+        for (String result : new String[] {"CREATED", "FAILED", "UNKNOWN"}) {
+            assertTrue(result, AppliesAdminServlet.textKeys().contains("control.applies.result." + result));
+        }
+    }
+
+    @Test
     public void validatorConfigurationIsNamedInAuditUnderItsOwnTool() throws Exception {
         Properties texts = new Properties();
         try (InputStream in = getClass().getClassLoader().getResourceAsStream(AppliesAdminServlet.I18N_RESOURCE)) {

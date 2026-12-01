@@ -11,8 +11,10 @@ import ru.rasulov.screens.api.ProjectOperationScreenAssigner;
 import ru.rasulov.screens.api.IssueTypeScreenSchemeMappingEditor;
 import ru.rasulov.screens.api.IssueTypeScreenSchemeAssigner;
 import ru.rasulov.screens.api.ScreenSchemeOperationEditor;
+import ru.rasulov.screens.api.ScreenSchemeCreator;
 import ru.rasulov.screens.api.ScreenSchemeService;
 import ru.rasulov.screens.api.dto.CloneProjectScreensRequest;
+import ru.rasulov.screens.api.dto.CreateScreenSchemeRequest;
 import ru.rasulov.screens.api.dto.CreateScreenRequest;
 import ru.rasulov.screens.api.dto.AssignIssueTypeScreenSchemeRequest;
 import ru.rasulov.screens.api.dto.SetProjectOperationScreensRequest;
@@ -40,12 +42,13 @@ public class ScreenTools implements ToolProvider {
     private final IssueTypeScreenSchemeMappingEditor mappingEditor;
     private final ScreenSchemeOperationEditor operationEditor;
     private final IssueTypeScreenSchemeAssigner schemeAssigner;
+    private final ScreenSchemeCreator schemeCreator;
 
     @Inject
     public ScreenTools(ScreenSchemeService service, StandaloneScreenCreator creator, ProjectOperationScreenAssigner assigner,
                        ScreenContentsReader contentsReader, ScreenFieldRemover remover, ScreenLayoutEditor editor,
                        IssueTypeScreenSchemeMappingEditor mappingEditor, ScreenSchemeOperationEditor operationEditor,
-                       IssueTypeScreenSchemeAssigner schemeAssigner) {
+                       IssueTypeScreenSchemeAssigner schemeAssigner, ScreenSchemeCreator schemeCreator) {
         this.service = service;
         this.creator = creator;
         this.assigner = assigner;
@@ -55,6 +58,7 @@ public class ScreenTools implements ToolProvider {
         this.mappingEditor = mappingEditor;
         this.operationEditor = operationEditor;
         this.schemeAssigner = schemeAssigner;
+        this.schemeCreator = schemeCreator;
     }
 
     @Override
@@ -86,6 +90,8 @@ public class ScreenTools implements ToolProvider {
                 ToolArguments.parse(arguments, SetScreenSchemeOperationsRequest.class)));
         tools.put("assign_issue_type_screen_scheme", arguments -> schemeAssigner.assign(
                 ToolArguments.parse(arguments, AssignIssueTypeScreenSchemeRequest.class)));
+        tools.put("create_screen_scheme", arguments -> schemeCreator.create(
+                ToolArguments.parse(arguments, CreateScreenSchemeRequest.class)));
         tools.put("remove_field_from_screens", arguments -> remover.remove(
                 ToolArguments.parse(arguments, RemoveFieldFromScreensRequest.class)));
         tools.put("edit_screen_layout", arguments -> editor.edit(

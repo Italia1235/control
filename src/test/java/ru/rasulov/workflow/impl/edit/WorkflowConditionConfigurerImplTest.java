@@ -168,7 +168,7 @@ public class WorkflowConditionConfigurerImplTest {
                 new WorkflowConfigurationPlanner(manager, inspector, null, null, null, null, null,
                         mock(com.atlassian.jira.issue.fields.FieldManager.class),
                         mock(com.atlassian.jira.issue.fields.screen.FieldScreenManager.class), null, groups, roles,
-                        gate, mock(ValidatorFieldPlacement.class), new ActionPlanCodec(), mock(StepOccupancy.class)),
+                        gate, mock(ValidatorFieldPlacement.class), new ActionPlanCodec(), mock(StepOccupancy.class), null),
                 new WorkflowConfigurationWriter(manager, inspector, null, null, null,
                         mock(com.atlassian.jira.issue.fields.screen.FieldScreenManager.class),
                         delegator, journalFixture.journal),
@@ -605,8 +605,8 @@ public class WorkflowConditionConfigurerImplTest {
 
     @Test
     public void unknownSystemAndStaleTargetsAreRefusedWithoutAPlan() {
-        assertEquals("UNKNOWN_WORKFLOW", configurer.configure(new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing("Nope","ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), null)).getErrorCode());
-        assertEquals("VERSION_CONFLICT", configurer.configure(new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-99",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), null)).getErrorCode());
+        assertEquals("UNKNOWN_WORKFLOW", configurer.configure(new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing("Nope","ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null)).getErrorCode());
+        assertEquals("VERSION_CONFLICT", configurer.configure(new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-99",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null)).getErrorCode());
         system = true;
         assertEquals("SYSTEM_WORKFLOW", configurer.configure(group("ACTIVE", 11, "Team-B")).getErrorCode());
         system = false;
@@ -663,20 +663,20 @@ public class WorkflowConditionConfigurerImplTest {
         List<String> tooMany = new ArrayList<String>();
         for (int i = 0; i <= 20; i++) tooMany.add("1" + (1000 + i));
         List<ConfigureWorkflowRequest> bad = Arrays.asList(
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Collections.<String>emptyList(), null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, null, null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("Administrators", "10002"), null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", "10002"), null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", " "), null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", null), null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, tooMany, null)));
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Collections.<String>emptyList(), null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, null, null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("Administrators", "10002"), null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", "10002"), null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", " "), null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", null), null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, tooMany, null, null)));
         for (ConfigureWorkflowRequest request : bad) {
             ConfigureWorkflowResponse refused = configurer.configure(request);
             assertEquals(request.transitionRules().get(0).addConditions().rules().get(0).parameters().roles() + "", "VALIDATION_ERROR", refused.getErrorCode());
             assertNull(refused.getPlanId());
         }
         String maxOk = configurer.configure(rolesRequest(true, 11, "project_role",
-                new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", "10101", "10100", "10001"), null))).getErrorCode();
+                new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", "10101", "10100", "10001"), null, null))).getErrorCode();
         assertNull(maxOk);
     }
 
@@ -686,14 +686,14 @@ public class WorkflowConditionConfigurerImplTest {
                 rolesRequest(true, 11, "comment_required", null),
                 rolesRequest(true, 11, null, groupParams("Team-B")),
                 rolesRequest(true, 11, "group", null),
-                rolesRequest(true, 11, "group", new ConfigureWorkflowRequest.Parameters(null, "Team-B", Arrays.asList("10002"), null)),
-                rolesRequest(true, 11, "group", new ConfigureWorkflowRequest.Parameters(null, "Team-B", null, Boolean.TRUE)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, "Team-B", Arrays.asList("10002"), null)),
+                rolesRequest(true, 11, "group", new ConfigureWorkflowRequest.Parameters(null, "Team-B", Arrays.asList("10002"), null, null)),
+                rolesRequest(true, 11, "group", new ConfigureWorkflowRequest.Parameters(null, "Team-B", null, Boolean.TRUE, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, "Team-B", Arrays.asList("10002"), null, null)),
                 rolesRequest(true, 11, "project_role", groupParams("Team-B")),
-                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(" ","ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), null),
-                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"BOTH","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), null),
-                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE"," ",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), null),
-                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), null));
+                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(" ","ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null),
+                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"BOTH","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null),
+                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE"," ",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null),
+                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null));
         for (ConfigureWorkflowRequest request : bad) {
             ConfigureWorkflowResponse refused = configurer.configure(request);
             assertEquals(request.transitionRules().get(0).addConditions().rules().get(0).template() + " " + request.transitionRules().get(0).addConditions().rules().get(0).parameters(), "VALIDATION_ERROR",
@@ -708,12 +708,12 @@ public class WorkflowConditionConfigurerImplTest {
     @Test
     public void applyTakesOnlyThePlanAndAPreviewTakesNoPlanAndTheModeIsExplicit() {
         for (ConfigureWorkflowRequest invalid : Arrays.asList(
-                new ConfigureWorkflowRequest(false, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), "p"),
-                new ConfigureWorkflowRequest(false, null, new ConfigureWorkflowRequest.Existing(NAME,null,null,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition(null, null))))), "p"),
-                new ConfigureWorkflowRequest(false, null, new ConfigureWorkflowRequest.Existing(null,null,null,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition(null, null))))), null),
-                new ConfigureWorkflowRequest(false, null, new ConfigureWorkflowRequest.Existing(null,null,null,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition(null, null))))), " "),
-                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), "p"),
-                new ConfigureWorkflowRequest(null, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))))), null))) {
+                new ConfigureWorkflowRequest(false, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), "p"),
+                new ConfigureWorkflowRequest(false, null, new ConfigureWorkflowRequest.Existing(NAME,null,null,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition(null, null))),null)), "p"),
+                new ConfigureWorkflowRequest(false, null, new ConfigureWorkflowRequest.Existing(null,null,null,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition(null, null))),null)), null),
+                new ConfigureWorkflowRequest(false, null, new ConfigureWorkflowRequest.Existing(null,null,null,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition(null, null))),null)), " "),
+                new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), "p"),
+                new ConfigureWorkflowRequest(null, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null))) {
             try {
                 configurer.configure(invalid);
                 fail("expected a refusal");
@@ -934,20 +934,20 @@ public class WorkflowConditionConfigurerImplTest {
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private ConfigureWorkflowRequest group(String version, int actionId, String group) {
-        return new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,version,"rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams(group)))))), null);
+        return new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,version,"rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams(group)))),null)), null);
     }
 
     private ConfigureWorkflowRequest roles(String version, int actionId, boolean invert, String... roles) {
-        return new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,version,"rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList(roles), invert)))))), null);
+        return new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,version,"rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList(roles), invert, null)))),null)), null);
     }
 
     private ConfigureWorkflowRequest rolesRequest(boolean dryRun, int actionId, String template,
                                                     ConfigureWorkflowRequest.Parameters parameters) {
-        return new ConfigureWorkflowRequest(dryRun, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition(template, parameters))))), null);
+        return new ConfigureWorkflowRequest(dryRun, null, new ConfigureWorkflowRequest.Existing(NAME,"ACTIVE","rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition(template, parameters))),null)), null);
     }
 
     private static ConfigureWorkflowRequest.Parameters groupParams(String group) {
-        return new ConfigureWorkflowRequest.Parameters(null, group, null, null);
+        return new ConfigureWorkflowRequest.Parameters(null, group, null, null, null);
     }
 
     private static ConfigureWorkflowRequest apply(ConfigureWorkflowResponse preview) {

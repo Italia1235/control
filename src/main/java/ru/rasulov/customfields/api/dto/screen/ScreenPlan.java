@@ -21,6 +21,7 @@ public final class ScreenPlan {
     private final ScreenSummary summary;
     private final List<ScreenCandidate> screens;
     private final String nextCursor;
+    private final ScreenFilterInfo filter;
 
     public ScreenPlan(String fieldId, String fieldName, List<ContextSummary> contexts, int total, boolean truncated,
                       ScreenSummary summary, List<ScreenCandidate> screens) {
@@ -29,6 +30,11 @@ public final class ScreenPlan {
 
     public ScreenPlan(String fieldId, String fieldName, List<ContextSummary> contexts, int total, boolean truncated,
                       ScreenSummary summary, List<ScreenCandidate> screens, String nextCursor) {
+        this(fieldId, fieldName, contexts, total, truncated, summary, screens, nextCursor, null);
+    }
+
+    public ScreenPlan(String fieldId, String fieldName, List<ContextSummary> contexts, int total, boolean truncated,
+                      ScreenSummary summary, List<ScreenCandidate> screens, String nextCursor, ScreenFilterInfo filter) {
         this.fieldId = fieldId;
         this.fieldName = fieldName;
         this.contexts = Immutables.listOf(contexts);
@@ -37,6 +43,7 @@ public final class ScreenPlan {
         this.summary = summary;
         this.screens = Immutables.listOf(screens);
         this.nextCursor = nextCursor;
+        this.filter = filter;
     }
 
     @JsonProperty("fieldId")
@@ -55,7 +62,7 @@ public final class ScreenPlan {
         return contexts;
     }
 
-    /** All screens found; more than {@code screens.size()} means the list was cut, see {@code truncated}. */
+    /** Screens of the selection (all found ones without a filter); more than {@code screens.size()} means the list was cut, see {@code truncated}. */
     @JsonProperty("total")
     public int getTotal() {
         return total;
@@ -82,5 +89,12 @@ public final class ScreenPlan {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getNextCursor() {
         return nextCursor;
+    }
+
+    /** Present only when the plan has a project filter. */
+    @JsonProperty("filter")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ScreenFilterInfo getFilter() {
+        return filter;
     }
 }

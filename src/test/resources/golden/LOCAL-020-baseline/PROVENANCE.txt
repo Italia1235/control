@@ -1,0 +1,15 @@
+Golden answers of plan_field_screens (LOCAL-020, AC-1).
+
+Produced by running the BASELINE code (commit 6be525577c59aec2c3cb223364fc2a3cf9c3b7b9, before LOCAL-020) on the
+deterministic fixtures of ScreenPlannerTest (withoutAnchorOrFilter... and aPlanWithoutTheNewInputsPages...):
+a `git archive` snapshot of the baseline outside the project plus a throwaway test that built the same mock world
+and wrote the serialized answers. The bytes were never taken from the candidate.
+
+plain.json                      the whole answer of the two-screen fixture, serialized with the MCP server mapper
+paged-page1-recommended.json    first page (200 of 205 screens) with recommendation=RECOMMENDED, with its nextCursor
+paged-cursor-recommended.txt    the cursor the baseline issued for that page
+paged-page2.json                the second page, reached with the baseline cursor (it is the same for both cursors)
+paged-page1-unfiltered.json     first page without recommendation, with its nextCursor
+paged-cursor-unfiltered.txt     the cursor the baseline issued for that page
+
+The files hold no line break; do not reformat them.

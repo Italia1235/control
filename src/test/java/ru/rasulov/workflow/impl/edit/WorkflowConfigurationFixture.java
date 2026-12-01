@@ -54,6 +54,7 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
     public final ConstantsManager constants=mock(ConstantsManager.class);
     public final GroupManager groups=mock(GroupManager.class);
     public final ProjectRoleManager roles=mock(ProjectRoleManager.class);
+    public final com.atlassian.jira.user.util.UserManager users=mock(com.atlassian.jira.user.util.UserManager.class);
     public final OfBizDelegator delegator=mock(OfBizDelegator.class);
     public final StatusManager statusManager=mock(StatusManager.class);
     public final StatusCategoryManager categoryManager=mock(StatusCategoryManager.class);
@@ -121,11 +122,12 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
             status("1","Open","new");status("2","In Progress","indeterminate");status("3","Done","done");
             orderable("description","Description");orderable("assignee","Assignee");orderable("comment","Comment");
             Resolution resolution=mock(Resolution.class);when(resolution.getId()).thenReturn("1");when(resolution.getName()).thenReturn("Fixed");when(constants.getResolution("1")).thenReturn(resolution);
+            for(String[] level:new String[][]{{"3","Medium"},{"2","High"}}){com.atlassian.jira.issue.priority.Priority priority=mock(com.atlassian.jira.issue.priority.Priority.class);when(priority.getId()).thenReturn(level[0]);when(priority.getName()).thenReturn(level[1]);when(constants.getPriorityObject(level[0])).thenReturn(priority);}
             Group group=mock(Group.class);when(group.getName()).thenReturn("admins");when(groups.getGroup("admins")).thenReturn(group);when(groups.getUsersInGroupCount(group)).thenReturn(1);
             ProjectRole role=mock(ProjectRole.class);when(role.getId()).thenReturn(10000L);when(role.getName()).thenReturn("Developers");when(roles.getProjectRole(10000L)).thenReturn(role);when(roles.getProjectRoles()).thenReturn(List.of(role));
             catalog=new StatusCatalog(statusManager,statusService,categoryManager);
             ActionPlanCodec codec=new ActionPlanCodec();
-            planner=new WorkflowConfigurationPlanner(manager,inspector,new WorkflowRequestValidator(catalog,new TransitionScreenCatalog(screens),constants),new WorkflowDescriptorBuilder(),new ExistingWorkflowMatcher(),catalog,constants,fields,screens,new TransitionScreenCatalog(screens),groups,roles,gate,placement,codec,occupancy);
+            planner=new WorkflowConfigurationPlanner(manager,inspector,new WorkflowRequestValidator(catalog,new TransitionScreenCatalog(screens),constants),new WorkflowDescriptorBuilder(),new ExistingWorkflowMatcher(),catalog,constants,fields,screens,new TransitionScreenCatalog(screens),groups,roles,gate,placement,codec,occupancy,users);
             writer=new WorkflowConfigurationWriter(manager,inspector,statusService,catalog,screenFactory,screens,delegator,journalFixture.journal);
             configurer=new WorkflowConfigurerImpl(journalFixture.guard,journalFixture.locks,planner,writer,new PreviewPlanExecutor(journalFixture.plans,codec),journalFixture.journal);
             WorkflowDescriptor template=WorkflowUtil.convertXMLtoWorkflowDescriptor("<?xml version=\"1.0\"?><!DOCTYPE workflow PUBLIC \"-//OpenSymphony Group//DTD OSWorkflow 2.8//EN\" \"http://www.opensymphony.com/osworkflow/workflow_2_8.dtd\"><workflow><initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"/></results></action></initial-actions><steps><step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta></step></steps></workflow>");

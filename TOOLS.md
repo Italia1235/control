@@ -2,7 +2,7 @@
 
 English | [Русский](TOOLS.ru.md)
 
-The contract of each of the 47 MCP tools: inputs, results, error codes and limits. The "preview → confirmation → apply" cycle is described in the [README](README.md#how-changes-work), model behavior rules in [`rules.md`](src/main/resources/llm/rules.md), internals in [howitworks](howitworks/). They are not repeated here.
+The contract of each of the 49 MCP tools: inputs, results, error codes and limits. The "preview → confirmation → apply" cycle is described in the [README](README.md#how-changes-work), model behavior rules in [`rules.md`](src/main/resources/llm/rules.md), internals in [howitworks](howitworks/). They are not repeated here.
 
 ## General rules
 
@@ -213,11 +213,15 @@ A `screens[]` item: `screenId`, optional `tab`, `place` (`FIRST`, `LAST`, `BEFOR
 - Without `place` the field goes last on the chosen (or first) tab, as with `LAST`.
 - `BEFORE`/`AFTER` require `anchor` — the exact `fieldId` on the target tab from `get_screen_contents` (not the name; a number becomes `customfield_N`). `anchor` with `FIRST`/`LAST`, its absence with `BEFORE`/`AFTER`, and also `UP`/`DOWN` — `VALIDATION_ERROR`.
 - Several fields with one `AFTER`/`FIRST` go in a row in `fieldIds` order.
-- Anchor not on the tab — `FAILED`/`UNKNOWN_ANCHOR` for that screen only. Field already on the screen (on any tab) — `ALREADY_PRESENT`, not moved.
+- In plain add mode, an anchor not on the tab gives `FAILED`/`UNKNOWN_ANCHOR` for that screen; a field already on any tab gives `ALREADY_PRESENT` and is not moved.
 - Tab positions with gaps are first renumbered 0..n-1 without changing the order. After the write the screen is read back: the new field is in place, the others in the previous order with the previous `shownWhenEmpty`. The new row gets `shownWhenEmpty:false`.
 - A change of the chosen screens' layout after the preview — `PREVIEW_STALE`.
 
 **Failures.** Screens already processed are not rolled back. An unconfirmed write (including a mismatch on read back) — `UNKNOWN`/`JIRA_ERROR` for the screen: the field may have been added. A failure before the write — `FAILED`/`JIRA_ERROR` for that screen only; the remaining pairs — `NOT_ATTEMPTED`. Overall status in Audit: `ADDED` next to `ALREADY_PRESENT` — `MIXED`; success next to `UNKNOWN`/`FAILED`/`NOT_ATTEMPTED` — `PARTIAL`; no successes — `UNKNOWN` or `FAILED`.
+
+**Ensure placement.** Use `ensurePlacement:true`, exactly one field, up to 200 `screens` items containing only `{screenId}`, and `placement:{anchor,fallback:"FIRST"|"LAST"}`. Control adds or moves the field immediately after the anchor on its tab, or to the first/last position of the first tab when the anchor is absent.
+
+Preview returns `WOULD_ADD`, `WOULD_MOVE`, `ALREADY_OK` or `FAILED` per screen; `from`/`to` identify the existing and target position where applicable. Apply returns `ADDED`, `MOVED` or `ALREADY_OK` for successful rows. If nothing needs writing, no plan is issued. Any layout change on a planned screen, including `ALREADY_OK`, invalidates the plan. A move is read back before being reported as `MOVED`; if the outcome cannot be established it is `UNKNOWN`, never a blind retry. No undo. Without this mode the limits remain 100 screens and 500 field/screen pairs.
 
 ### `set_field_required`
 
@@ -311,6 +315,10 @@ Reads one screen: `{"screenId":123}`. Take the id from `get_project_screens`: sc
 
 Finds CREATE/EDIT/VIEW screens from the actual contexts of a custom field (projects and issue types). Shows tabs, field presence, sharing and a rating: `RECOMMENDED`, `CAUTION`, `NOT_RECOMMENDED`, `ALREADY_PRESENT`. Changes nothing. `total` and `summary` of the first page describe all candidates; read further `nextCursor` pages only for the screens of the current `add_field_to_screens` preview.
 
+- `anchorFieldId` accepts a custom field or a system field id such as `summary`, distinct from the target field. The response adds `fieldPlacement`, `anchorPlacement`, `placementStatus`, `targetPlacement`, `targetTabName`, and `summary.placement`. The target is after the anchor or first on the first tab if there is no anchor. Correct placements and screens without tabs have no target.
+- `projects` (up to 100 unique project keys) keeps only their project × issue type pairs. `exclude` (up to 100 `{project,issueTypes}` entries, up to 50 exact names or IDs per project) removes pairs even without `projects`. A screen remains if any selected pair uses it; sharing and recommendations still reflect actual usage. `usedByExcluded` flags use by an excluded pair, and `filter` reports projects without a matching context and the number of excluded screens.
+- `total` and `summary` cover the project-filtered selection. Pages contain up to 200 screens; keep the same parameters when following `nextCursor`. Restart if the parameters or the plan changed.
+
 ### `create_screen`
 
 Creates a standalone screen with fields, not attached to a project or scheme. One tab, `Field Tab`. Existing system and custom fields are reused; missing custom fields are created in a global context after an explicit type choice (`MISSING_TYPE` — pick a type from `list_custom_field_types`). If a created field does not match the plan on read back (`CONTEXT_MISMATCH`), the screen is not created, and the error names the field's id, name and mismatch.
@@ -350,6 +358,14 @@ Removes each named field from each selected screen: up to 50 fields, 100 screens
 - `PROTECTED_FIELD` — `summary` on a CREATE screen: that row is `FAILED`, the rest are planned. Other codes: `UNKNOWN_FIELD` (whole call), `UNKNOWN_SCREEN` (that screen's rows), `VALIDATION_ERROR`, `JIRA_ERROR`.
 - Screens are independent; the row index is checked against `fieldId` before each removal. Outcome: `REMOVED`, `PARTIAL`, `FAILED`, `UNKNOWN`; per pair — `REMOVED`, `FAILED`, `NOT_ATTEMPTED`, `UNKNOWN`. `actual[]` — the read-back tab order (`layoutItemId`, `fieldId`, `position`, `shownWhenEmpty`).
 - To put a field back: `edit_screen_layout.add` on the former tab with `place:AFTER` and `anchor` = the `before` neighbor from the response (or `FIRST`). The returned row gets `shownWhenEmpty:false`.
+
+### `create_screen_scheme`
+
+Creates one standalone Screen Scheme. It is not assigned to an Issue Type Screen Scheme or project. Existing schemes, screens and issues are not changed.
+
+- Preview: `{"dryRun":true,"name":"Delivery Screens","screens":{"DEFAULT":"10200","CREATE":"10201"}}`. `DEFAULT` is required; `CREATE`, `EDIT`, `VIEW` and `description` are optional. Screens are selected by ID or exact name (case-insensitive); an ambiguous name needs an ID. The scheme name is trimmed and saved as provided.
+- `WOULD_CREATE` gives the four effective rows (`EXPLICIT` or `VIA_DEFAULT`) and the `NOT_ASSIGNED` warning. `NAME_TAKEN`, `DEFAULT_ROW_REQUIRED`, `SCREEN_NOT_FOUND`, `SCREEN_AMBIGUOUS` and validation/read errors give no plan.
+- Apply through `start_operation`. `CREATED` requires matching rows read back from Jira and no Issue Type Screen Scheme links. For `UNKNOWN` read current Jira state and do not replay the plan. No undo. To link the new scheme later, use `set_issue_type_screen_scheme_mappings`.
 
 ### `clone_project_screens`
 
@@ -474,9 +490,15 @@ Reads the conditions of all transitions of one version: same input, `revision`, 
 - `COMPOUND` — `operator` `AND`/`OR`, `children[]`; a root without a type is `AND`;
 - `GROUP` — Jira `UserInGroupCondition`: `group`;
 - `PROJECT_ROLE` — ScriptRunner "Project role(s) condition": `roleIds[]`, `roles[{id, name}]` (`name:null` — the role does not exist), `inverted`;
+- `ONLY_REPORTER`, `ONLY_ASSIGNEE`, `HIDE_TRANSITION` — native Jira conditions without parameters;
+- `USERS` — ScriptRunner Jira user keys (`userKeys`); `USER_IN_FIELDS` — user/group field IDs (`fieldIds`). Both report `inverted`.
 - `OTHER` — everything else, including these conditions in another form: `type`, `className`, `cannedScript`.
 
-Keys unrelated to the node kind are `null`. ScriptRunner compatibility for conditions is checked separately from validators: currently only version 9.46.0 is confirmed, and `scriptRunner.supported` here refers to "Project role(s) condition". Reading works without ScriptRunner.
+Reading works without ScriptRunner. ScriptRunner conditions can be added only with the verified version (9.46.0); condition compatibility is checked separately from validators.
+
+### `get_workflow_postfunctions`
+
+Read-only: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. Returns `revision` and all transitions (`actionId`, `name`, transition `kind`, `hasConditionalResults`) with `postFunctions[]` in descriptor order for each unconditional result. Each function has `position` (from 1), `kind` and `className`; `UPDATE_ISSUE_FIELD` also has `fieldId` and `value` (including existing Resolution writers). The other kinds are `ASSIGN_TO_REPORTER`, `ASSIGN_TO_CURRENT_USER`, `STANDARD` and `OTHER`. Conditional results are not evaluated. ScriptRunner functions are reported as `OTHER` by class name.
 
 ### `configure_workflow`
 
@@ -485,7 +507,7 @@ One edit of **one** workflow: one preview of the full change, one confirmation, 
 - `create:{name, description?, statuses, initialStatus, transitions}` — a new workflow from text or a graph image; each transition has a unique `key`.
 - `existing:{workflow, version:"ACTIVE"|"DRAFT", expectedRevision, changes?}` — an existing workflow; `expectedRevision` comes from `get_workflow`. `changes` is a strict array of 1–100; `null`, `[]`, null elements and unknown fields are rejected.
 
-Shared blocks: `newScreens:[{key, name, description?, fieldIds}]` and `transitionRules:[{transitionKey | actionId, screen?, addValidators?, addConditions?}]`, one block per transition. The schema is closed: unknown properties, `null` instead of blocks, and arbitrary script/class/args are not accepted. Missing or empty `newScreens`/`transitionRules` change nothing; if nothing changes — `UNCHANGED`.
+Shared blocks: `newScreens:[{key, name, description?, fieldIds}]` and `transitionRules:[{transitionKey | actionId, screen?, addValidators?, addConditions?, addPostFunctions?}]`, one block per transition. The schema is closed: unknown properties, `null` instead of blocks, and arbitrary script/class/args are not accepted. Missing or empty `newScreens`/`transitionRules` change nothing; if nothing changes — `UNCHANGED`.
 
 ```json
 {
@@ -544,8 +566,12 @@ Along with this you can pass `newScreens` and `transitionRules` with `transition
 **Conditions.** No root — an AND is created; new leaves are appended to an AND. An OR or unknown root is refused. **All** conditions must be met.
 - `group` — member of an existing Jira group, no ScriptRunner. A currently empty group is a warning: nobody will satisfy this condition.
 - `project_role` — member of **any** of the roles (up to 20 ids or exact names; ambiguous — `AMBIGUOUS_ROLE`) in the issue's project; `invert:true` — none of them.
-- Validators and `project_role` require ScriptRunner enabled at the verified version (9.46.0).
+- `only_reporter` and `only_assignee` match the issue reporter and current assignee respectively; `hide_transition` hides the transition and stops normal execution for everyone. All three are native Jira conditions with empty parameters.
+- `users` matches any supplied Jira user key (`userKeys`); `user_in_fields` matches the current user against any of the user/group fields in `fieldIds`. Both accept `invert:true`; inversion does not block anonymous users on its own. Neither template nor `hide_transition` is allowed on the initial Create action.
+- Validators and the three ScriptRunner conditions (`project_role`, `users`, `user_in_fields`) require ScriptRunner enabled at the verified version (9.46.0).
 - Conditions narrow access for **all** projects of the workflow.
+
+**Post-functions.** `addPostFunctions` adds up to 10 native Jira functions per plain local/global transition. Use `update_issue_field` with `parameters:{fieldId,value}` (`priority` with an existing Jira priority ID, or `summary`, `description`, `environment` with fixed text), or `assign_to_reporter` / `assign_to_current_user` without parameters. The functions run in request order before the first history, reindex or event function (or at the end if none exists). The same function is not duplicated. Writing a different value to the same field or combining the two assignment functions is refused. No arbitrary scripts, interpolation, removal, replacement, or reordering. The initial Create, common, duplicate and conditional-result transitions do not support these additions. Publishing an active workflow's draft remains a separate operation.
 
 **Screens.** `transitionRules[].screen:{action:"SET", screenId | screenName | screenKey}` sets the reference and the `fieldscreen` view together; `"KEEP"` checks nothing. An ambiguous name gives `AMBIGUOUS_SCREEN`. A new screen is declared in `newScreens` (one `Field Tab` tab with existing orderable fields in order) and used via `screenKey`; a key shared by several transitions is one screen. Duplicates, an unknown field or key, an unused screen — refused. An existing screen with the same name is not reused (warning).
 

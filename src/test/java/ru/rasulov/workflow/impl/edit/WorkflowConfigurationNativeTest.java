@@ -28,11 +28,11 @@ public class WorkflowConfigurationNativeTest {
         return new ConfigureWorkflowRequest(true,f.createGraph(name),null,
                 List.of(new NewScreen("form","Workflow form",null,List.of("description","assignee"))),
                 List.of(new TransitionRule("start",null,new ScreenChoice("SET",null,null,"form"),
-                        List.of(new Validator("comment_required",null),new Validator("required_fields",new Parameters(List.of("description"),null,null,null))),
-                        new Conditions("AND",List.of(new Condition("group",new Parameters(null,"admins",null,null)),
-                                new Condition("project_role",new Parameters(null,null,List.of("Developers"),false)))))),null);
+                        List.of(new Validator("comment_required",null),new Validator("required_fields",new Parameters(List.of("description"),null,null,null, null))),
+                        new Conditions("AND",List.of(new Condition("group",new Parameters(null,"admins",null,null, null)),
+                                new Condition("project_role",new Parameters(null,null,List.of("Developers"),false, null)))),null)),null);
     }
-    static TransitionRule fields(int id,String... fields) { return new TransitionRule(null,id,null,List.of(new Validator("required_fields",new Parameters(Arrays.asList(fields),null,null,null))),null); }
+    static TransitionRule fields(int id,String... fields) { return new TransitionRule(null,id,null,List.of(new Validator("required_fields",new Parameters(Arrays.asList(fields),null,null,null, null))),null,null); }
     static void existingGraph(WorkflowConfigurationFixture f,String name,boolean active) {
         WorkflowConfigurationPlan plan=f.planner.plan(new ConfigureWorkflowRequest(true,f.createGraph(name),null,null,null,null),f.journalFixture.currentActor.get());
         assertEquals("WOULD_CREATE",plan.response.getStatus());f.putWorkflow(name,plan.descriptor,active);
@@ -96,7 +96,7 @@ public class WorkflowConfigurationNativeTest {
                     new TransitionDefinition("again","Again",null,true,"Open",null,null)));
             ScreenChoice choice=new ScreenChoice("SET",null,null,"one");
             ConfigureWorkflowRequest request=new ConfigureWorkflowRequest(true,graph,null,List.of(new NewScreen("one","Shared form","",List.of("description"))),List.of(
-                    new TransitionRule("start",null,choice,List.of(),null),new TransitionRule("again",null,choice,List.of(),null)),null);
+                    new TransitionRule("start",null,choice,List.of(),null,null),new TransitionRule("again",null,choice,List.of(),null,null)),null);
             ConfigureWorkflowResponse result=f.apply(f.preview(request));assertEquals(result.getMessage(),"CREATED",result.getStatus());assertEquals(1,f.screenStore.size());
             Map<Integer,DescriptorFacts.Located> actions=DescriptorFacts.locate(f.main.get("Shared"));
             assertEquals(DescriptorFacts.meta(actions.get(11).action()).get(DescriptorFacts.SCREEN_META),DescriptorFacts.meta(actions.get(21).action()).get(DescriptorFacts.SCREEN_META));
@@ -121,13 +121,13 @@ public class WorkflowConfigurationNativeTest {
         for(String bad:List.of("group","role","field","screen","plugin","version","comment"))try(WorkflowConfigurationFixture f=new WorkflowConfigurationFixture()) {
             ConfigureWorkflowRequest base=combined(f,"Invalid");TransitionRule good=base.transitionRules().get(0),last;
             switch(bad) {
-                case "group" -> last=new TransitionRule("start",null,good.screen(),good.addValidators(),new Conditions("AND",List.of(new Condition("group",new Parameters(null,"missing",null,null)))));
-                case "role" -> last=new TransitionRule("start",null,good.screen(),good.addValidators(),new Conditions("AND",List.of(new Condition("project_role",new Parameters(null,null,List.of("missing"),null)))));
-                case "field" -> last=new TransitionRule("start",null,good.screen(),List.of(new Validator("required_fields",new Parameters(List.of("missing"),null,null,null))),good.addConditions());
-                case "screen" -> last=new TransitionRule("start",null,new ScreenChoice("SET","999",null,null),good.addValidators(),good.addConditions());
+                case "group" -> last=new TransitionRule("start",null,good.screen(),good.addValidators(),new Conditions("AND",List.of(new Condition("group",new Parameters(null,"missing",null,null, null)))),null);
+                case "role" -> last=new TransitionRule("start",null,good.screen(),good.addValidators(),new Conditions("AND",List.of(new Condition("project_role",new Parameters(null,null,List.of("missing"),null, null)))),null);
+                case "field" -> last=new TransitionRule("start",null,good.screen(),List.of(new Validator("required_fields",new Parameters(List.of("missing"),null,null,null, null))),good.addConditions(),null);
+                case "screen" -> last=new TransitionRule("start",null,new ScreenChoice("SET","999",null,null),good.addValidators(),good.addConditions(),null);
                 case "plugin" -> {ScriptRunnerStatus missing=new ScriptRunnerStatus(false,false,null,false,"missing");when(f.gate.status()).thenReturn(missing);when(f.gate.conditionStatus()).thenReturn(missing);last=good;}
                 case "version" -> {ScriptRunnerStatus old=new ScriptRunnerStatus(true,true,"9.46.1",false,"unsupported");when(f.gate.status()).thenReturn(old);when(f.gate.conditionStatus()).thenReturn(old);last=good;}
-                default -> last=new TransitionRule("start",null,null,List.of(new Validator("comment_required",null)),null);
+                default -> last=new TransitionRule("start",null,null,List.of(new Validator("comment_required",null)),null,null);
             }
             ConfigureWorkflowRequest request=new ConfigureWorkflowRequest(true,base.create(),null,bad.equals("comment")?null:base.newScreens(),List.of(last),null);
             ConfigureWorkflowResponse result=f.preview(request);assertEquals(bad+": "+result.getMessage(),"FAILED",result.getStatus());assertNull(result.getPlanId());assertTrue(f.nativeCalls.isEmpty());assertTrue(f.screenStore.isEmpty());assertFalse(f.main.containsKey("Invalid"));
@@ -283,7 +283,7 @@ public class WorkflowConfigurationNativeTest {
     @Test public void individualBoundsAndReceiptCapacityAreValidatedWithoutWrites() {
         try(WorkflowConfigurationFixture f=new WorkflowConfigurationFixture()) {
             List<String> fifty=new ArrayList<>();for(int i=0;i<50;i++){String id="customfield_"+i;f.orderable(id,"Field "+i);fifty.add(id);}
-            ConfigureWorkflowRequest request=new ConfigureWorkflowRequest(true,f.createGraph("Fifty"),null,List.of(new NewScreen("form","Fifty",null,fifty)),List.of(new TransitionRule("start",null,new ScreenChoice("SET",null,null,"form"),List.of(new Validator("required_fields",new Parameters(fifty,null,null,null))),null)),null);
+            ConfigureWorkflowRequest request=new ConfigureWorkflowRequest(true,f.createGraph("Fifty"),null,List.of(new NewScreen("form","Fifty",null,fifty)),List.of(new TransitionRule("start",null,new ScreenChoice("SET",null,null,"form"),List.of(new Validator("required_fields",new Parameters(fifty,null,null,null, null))),null,null)),null);
             ConfigureWorkflowResponse boundary=f.preview(request);assertEquals(boundary.getMessage(),"WOULD_CREATE",boundary.getStatus());assertNotNull(boundary.getPlanId());
             List<String> over=new ArrayList<>(fifty);f.orderable("customfield_51","51");over.add("customfield_51");
             ConfigureWorkflowRequest excess=new ConfigureWorkflowRequest(true,request.create(),null,List.of(new NewScreen("form","Too many",null,over)),request.transitionRules(),null);
@@ -298,7 +298,7 @@ public class WorkflowConfigurationNativeTest {
             List<TransitionDefinition> transitions=new ArrayList<>();List<NewScreen> screens=new ArrayList<>();List<TransitionRule> rules=new ArrayList<>();
             for(int i=0;i<10;i++){
                 String key="s"+i;transitions.add(new TransitionDefinition(key,"Start "+i,"Open",false,"In Progress",null,null));
-                screens.add(new NewScreen(key,"Form "+i,null,fields));rules.add(new TransitionRule(key,null,new ScreenChoice("SET",null,null,key),null,null));
+                screens.add(new NewScreen(key,"Form "+i,null,fields));rules.add(new TransitionRule(key,null,new ScreenChoice("SET",null,null,key),null,null,null));
             }
             WorkflowDefinition graph=new WorkflowDefinition("Maximum","all boundaries",f.createGraph("Maximum").getStatuses(),"Open",transitions);
             ConfigureWorkflowResponse preview=f.preview(new ConfigureWorkflowRequest(true,graph,null,screens,rules,null));
@@ -324,7 +324,7 @@ public class WorkflowConfigurationNativeTest {
                 transitions.add(new TransitionDefinition(key,"Переход "+i,"Статус "+(i%30),false,"Статус "+((i%30+1+i/30)%30),null,null));
                 if(i<10){
                     String screenKey=("экран-ревью-"+i+"-").concat("я".repeat(100));
-                    screens.add(new NewScreen(screenKey,"Форма "+i,null,fields));rules.add(new TransitionRule(key,null,new ScreenChoice("SET",null,null,screenKey),null,null));
+                    screens.add(new NewScreen(screenKey,"Форма "+i,null,fields));rules.add(new TransitionRule(key,null,new ScreenChoice("SET",null,null,screenKey),null,null,null));
                 }
             }
             WorkflowDefinition graph=new WorkflowDefinition("Максимум","all maximums",statuses,"Статус 0",transitions);

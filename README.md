@@ -98,7 +98,7 @@ The Claude.ai and ChatGPT web connectors will not work: they need a public URL w
 
 ## What you can ask for
 
-Example requests; all 47 tools are listed in [TOOLS.md](TOOLS.md).
+Example requests; all 49 tools are listed in [TOOLS.md](TOOLS.md).
 
 | Area | Examples |
 | --- | --- |

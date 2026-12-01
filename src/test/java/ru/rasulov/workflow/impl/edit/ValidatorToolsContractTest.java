@@ -80,7 +80,7 @@ public class ValidatorToolsContractTest {
                 mock(WorkflowStatusReader.class), mock(WorkflowAssigner.class), mock(WorkflowCloner.class),
                 mock(WorkflowDraftPublisher.class), mock(WorkflowReader.class),
                 mock(WorkflowRenamer.class), mock(StatusUpdater.class), mock(WorkflowCopier.class),
-                reader, mock(WorkflowConditionReader.class))));
+                reader, mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class))));
         registry.find("get_workflow_validators").call(MAPPER.readTree("{\"workflow\":\"W\",\"version\":\"DRAFT\"}"));
         verify(reader).read("W", "DRAFT");
         registry.find("configure_workflow").call(MAPPER.readTree(REQUEST));

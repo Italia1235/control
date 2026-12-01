@@ -63,10 +63,11 @@ public class ConditionToolsContractTest {
         JsonNode item = conditions.path("properties").path("rules").path("items");
         assertFalse(item.get("additionalProperties").booleanValue());
         assertEquals(set("template", "parameters"), strings(item.get("required")));
-        assertEquals("[\"group\",\"project_role\"]", item.path("properties").path("template").path("enum").toString());
+        assertEquals("[\"group\",\"project_role\",\"only_reporter\",\"only_assignee\",\"hide_transition\",\"users\",\"user_in_fields\"]",
+                item.path("properties").path("template").path("enum").toString());
         JsonNode parameters = item.path("properties").path("parameters");
         assertFalse(parameters.get("additionalProperties").booleanValue());
-        assertEquals(set("group", "roles", "invert"), names(parameters.get("properties")));
+        assertEquals(set("group", "roles", "invert", "userKeys", "fieldIds"), names(parameters.get("properties")));
         String conditionText = parameters.path("description").textValue();
         assertTrue(conditionText, conditionText.contains("group") && conditionText.contains("project_role"));
         assertEquals(1, parameters.path("properties").path("group").path("minLength").intValue());
@@ -88,7 +89,7 @@ public class ConditionToolsContractTest {
                 mock(WorkflowStatusReader.class), mock(WorkflowAssigner.class), mock(WorkflowCloner.class),
                 mock(WorkflowDraftPublisher.class), mock(WorkflowReader.class),
                 mock(WorkflowRenamer.class), mock(StatusUpdater.class), mock(WorkflowCopier.class),
-                mock(WorkflowValidatorReader.class), reader)));
+                mock(WorkflowValidatorReader.class), reader, mock(WorkflowPostFunctionReader.class))));
         registry.find("get_workflow_conditions").call(MAPPER.readTree("{\"workflow\":\"W\",\"version\":\"DRAFT\"}"));
         verify(reader).read("W", "DRAFT");
         registry.find("configure_workflow").call(MAPPER.readTree(REQUEST));

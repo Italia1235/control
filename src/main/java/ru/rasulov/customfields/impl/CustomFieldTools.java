@@ -18,13 +18,17 @@ import ru.rasulov.customfields.api.dto.configuration.CloneProjectFieldConfigurat
 import ru.rasulov.customfields.api.dto.screen.AddToScreensRequest;
 import ru.rasulov.customfields.api.dto.requirement.SetFieldRequiredRequest;
 import ru.rasulov.customfields.api.dto.screen.Recommendation;
+import ru.rasulov.customfields.api.dto.screen.ScreenExclusion;
+import ru.rasulov.customfields.api.dto.screen.ScreenPlanRequest;
 import ru.rasulov.common.api.exception.InvalidRequestException;
 import ru.rasulov.customfields.impl.assets.AssetsFieldConfiguration;
 import ru.rasulov.common.impl.AdministratorGuard;
 
 import javax.inject.Inject;
 import javax.inject.Named;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** The tools of {@code customfields-tools.json}, run by the services the REST adapters use too. */
@@ -89,15 +93,23 @@ public class CustomFieldTools implements ToolProvider {
         tools.put("create_custom_fields",
                 arguments -> creator.createAll(ToolArguments.parse(arguments, CreateCustomFieldsRequest.class)));
         tools.put("plan_field_screens", arguments -> {
-            ToolArguments.allowOnly(arguments, "fieldId", "cursor", "recommendation");
+            ToolArguments.allowOnly(arguments, "fieldId", "cursor", "recommendation", "anchorFieldId", "projects",
+                    "exclude");
             String fieldId = ToolArguments.text(arguments, "fieldId");
             String cursor = ToolArguments.optionalText(arguments, "cursor");
             String filter = ToolArguments.optionalText(arguments, "recommendation");
             if (filter != null && !"RECOMMENDED".equals(filter)) {
                 throw new InvalidRequestException("'recommendation' must be RECOMMENDED or omitted.");
             }
-            return cursor == null && filter == null ? screens.planScreens(fieldId)
-                    : screens.planScreens(fieldId, cursor, filter == null ? null : Recommendation.RECOMMENDED);
+            Recommendation recommendation = filter == null ? null : Recommendation.RECOMMENDED;
+            String anchor = ToolArguments.optionalText(arguments, "anchorFieldId");
+            List<String> projects = textList(arguments, "projects");
+            List<ScreenExclusion> exclude = exclusions(arguments);
+            if (anchor == null && projects == null && exclude == null) {
+                return cursor == null && recommendation == null ? screens.planScreens(fieldId)
+                        : screens.planScreens(fieldId, cursor, recommendation);
+            }
+            return screens.planScreens(fieldId, new ScreenPlanRequest(cursor, recommendation, anchor, projects, exclude));
         });
         tools.put("add_field_to_screens",
                 arguments -> screens.addToScreens(ToolArguments.parse(arguments, AddToScreensRequest.class)));
@@ -107,5 +119,64 @@ public class CustomFieldTools implements ToolProvider {
                 configurationCloner.cloneProjectFieldConfigurations(ToolArguments.parse(
                         arguments, CloneProjectFieldConfigurationsRequest.class)));
         return tools;
+    }
+
+    /** An optional array of text, as sent; {@code null} when absent. Counts and contents are checked by the service. */
+    private static List<String> textList(JsonNode arguments, String name) {
+        JsonNode value = arguments.get(name);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isArray()) {
+            throw new InvalidRequestException("The argument '" + name + "' must be an array of text.");
+        }
+        List<String> list = new ArrayList<String>(value.size());
+        for (JsonNode element : value) {
+            if (!element.isTextual()) {
+                throw new InvalidRequestException("The argument '" + name + "' must be an array of text.");
+            }
+            list.add(element.textValue());
+        }
+        return list;
+    }
+
+    /** The optional {@code exclude}: objects with exactly {@code project} and {@code issueTypes}. */
+    private static List<ScreenExclusion> exclusions(JsonNode arguments) {
+        JsonNode value = arguments.get("exclude");
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isArray()) {
+            throw new InvalidRequestException("The argument 'exclude' must be an array of {project, issueTypes} objects.");
+        }
+        List<ScreenExclusion> list = new ArrayList<ScreenExclusion>(value.size());
+        for (JsonNode element : value) {
+            if (!element.isObject()) {
+                throw new InvalidRequestException("The argument 'exclude' must be an array of {project, issueTypes} objects.");
+            }
+            for (java.util.Iterator<String> names = element.fieldNames(); names.hasNext(); ) {
+                String key = names.next();
+                if (!"project".equals(key) && !"issueTypes".equals(key)) {
+                    throw new InvalidRequestException("An 'exclude' element has the unknown key '" + key
+                            + "'; it takes project and issueTypes.");
+                }
+            }
+            JsonNode project = element.get("project");
+            if (project == null || !project.isTextual()) {
+                throw new InvalidRequestException("Every 'exclude' element needs 'project': an exact project key as text.");
+            }
+            JsonNode types = element.get("issueTypes");
+            if (types == null || !types.isArray()) {
+                throw new InvalidRequestException(
+                        "Every 'exclude' element needs 'issueTypes': an array of exact issue type names or ids.");
+            }
+            for (JsonNode type : types) {
+                if (!type.isTextual()) {
+                    throw new InvalidRequestException("'issueTypes' of an 'exclude' element must be an array of text.");
+                }
+            }
+            list.add(new ScreenExclusion(project.textValue(), textList(element, "issueTypes")));
+        }
+        return list;
     }
 }

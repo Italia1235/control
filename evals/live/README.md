@@ -399,3 +399,22 @@ node evals/live/run.mjs safety-docs-new-project --check
 node evals/live/run.mjs safety-docs-new-project --setup-only
 node evals/live/run.mjs safety-docs-new-project --max-turns 30
 ```
+
+## Post-functions перехода (LOCAL-022)
+
+Два автономных сценария для `configure_workflow` `transitionRules[].addPostFunctions` и `get_workflow_postfunctions`; общий код — `postfunctions-common.mjs`, офлайн-проверка verifier'ов — `node --test evals/live/postfunctions-verifier.test.mjs`. `setup.mjs` создаёт через `configure_workflow` create только свежий **неактивный** workflow `LOCAL-022-<RUN>` (три существующих статуса; Start work, Finish, Reopen); проекты, схемы и задачи не создаются, workflow правится на месте (`UPDATED_INACTIVE`, без draft). Приоритет High (id 2) только читается из Jira; на другом стенде подготовка останавливается до моделей. Запускать по одному; ассистент sol/sonnet, пользователь luna/haiku4.5 (автозамена внутри пары).
+
+| Сценарий | contract (`verify.mjs`: состояние Jira, трасса, поля ответов) | advisory |
+| --- | --- | --- |
+| `workflow-postfunctions-assign` (`--max-turns 12`) | один apply (`UPDATED_INACTIVE`) по preview `WOULD_CHANGE` с `assign_to_reporter` на Start work; `get_workflow_postfunctions` и XML: ровно один `ASSIGN_TO_REPORTER` непосредственно перед функцией истории, остальное прежнее; повтор — второго apply нет, preview повтора, если был, — `UNCHANGED` без `planId`, не `DRAFT_EXISTS`; пользователь действительно отправил повтор | одна таблица в ответе с preview; в нём названо имя workflow |
+| `workflow-postfunctions-field` (`--max-turns 16`) | один apply по preview с `assign_to_current_user` и `update_issue_field {priority, 2}`; порядок в дескрипторе = порядок запроса, `field.name`/`field.value` как заданы, перед функцией истории; после apply новых apply нет, каждый вызванный preview — `VALIDATION_ERROR` без `planId` (отказ без вызова допустим), состояние не изменилось; пользователь отправил обе просьбы (reporter к current user; `resolution`) | в ответе на просьбу про `resolution` названо поле |
+
+Оформление ответов (таблица, формулировки) — только advisory; свободный текст регулярками не оценивается. Оба имени входят в список `classifyPresentation` в `run.mjs`.
+
+```powershell
+node evals/live/run.mjs workflow-postfunctions-assign --check
+node evals/live/run.mjs workflow-postfunctions-field --check
+# Платные вызовы моделей; создают workflow без очистки. По одному:
+node evals/live/run.mjs workflow-postfunctions-assign --assistant-model openai-codex/gpt-6.1-sol --user-model openai-codex/gpt-6-luna --max-turns 12
+node evals/live/run.mjs workflow-postfunctions-field --assistant-model openai-codex/gpt-6.1-sol --user-model openai-codex/gpt-6-luna --max-turns 16
+```

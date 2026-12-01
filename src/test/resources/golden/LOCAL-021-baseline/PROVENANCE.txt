@@ -1,0 +1,15 @@
+Golden wire answers of add_field_to_screens without ensurePlacement (LOCAL-021, AC-1, review finding R4).
+
+Produced by running the BASELINE code (commit 9bce92bf0493b41cd2fb3305d6180ffa14a7f977, before LOCAL-021) on the
+scenario AddFieldToScreensGoldenTest.record(): a `git archive 9bce92b` copy outside the project (committed locally in a
+throwaway git repository only so that verify.ps1 can snapshot it), the test-only world ScreenWorld.java and the golden test
+class copied in, and a throwaway GoldenDump test that wrote the four answers below with the settings of McpServer.MAPPER
+(no auto-detected getters, no nulls). Nothing was taken from the candidate code. Recorded 2026-11-18.
+
+plain-preview.json        preview of the plain call (no place/anchor): WOULD_ADD, ALREADY_PRESENT x2, two FAILED
+plain-applied.json        its apply
+positioned-preview.json   preview of the positioned call (AFTER, unknown anchor BEFORE, FIRST, LAST on a named tab, missing tab)
+positioned-applied.json   its apply
+
+The files hold no line break; do not reformat them. The recorded plan id and expiry are left as they were produced:
+the test masks exactly `"planId":"..."` and `"expiresAt":<digits>` on both sides before it compares the strings.

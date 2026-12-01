@@ -197,7 +197,7 @@ public class ChangeJournalDatabaseTest {
                     "set_screen_scheme_operations", "assign_issue_type_screen_scheme", "set_project_issue_types",
                     "publish_workflow_draft", "update_field_contexts", "remove_field_from_screens", "move_screen_fields", "edit_screen_layout",
                     "edit_workflow", "rename_workflow", "update_status", "configure_workflow_validators",
-                    "configure_workflow_conditions"}) {
+                    "configure_workflow_conditions", "create_screen_scheme"}) {
                 String id = fixture.journal.openOperation(tool, "alice", session, set);
                 fixture.journal.runOperation(id, () -> "changed");
                 forward.put(id, tool);

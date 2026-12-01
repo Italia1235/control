@@ -40,6 +40,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 /** Tool discovery and argument validation at the MCP provider boundary. */
 public class ToolProvidersTest {
@@ -62,6 +63,7 @@ public class ToolProvidersTest {
     private final ru.rasulov.screens.api.IssueTypeScreenSchemeMappingEditor mappingEditor = mock(ru.rasulov.screens.api.IssueTypeScreenSchemeMappingEditor.class);
     private final ru.rasulov.screens.api.ScreenSchemeOperationEditor operationEditor = mock(ru.rasulov.screens.api.ScreenSchemeOperationEditor.class);
     private final ru.rasulov.screens.api.IssueTypeScreenSchemeAssigner schemeAssigner = mock(ru.rasulov.screens.api.IssueTypeScreenSchemeAssigner.class);
+    private final ru.rasulov.screens.api.ScreenSchemeCreator schemeCreator = mock(ru.rasulov.screens.api.ScreenSchemeCreator.class);
     private final WorkflowConfigurer workflowConfigurer = mock(WorkflowConfigurer.class);
     private final WorkflowStatusReader workflowStatuses = mock(WorkflowStatusReader.class);
     private final WorkflowAssigner assigner = mock(WorkflowAssigner.class);
@@ -83,11 +85,11 @@ public class ToolProvidersTest {
                         mock(ru.rasulov.workflow.api.StatusUpdater.class),
                         mock(ru.rasulov.workflow.api.WorkflowCopier.class),
                         mock(ru.rasulov.workflow.api.WorkflowValidatorReader.class),
-                        mock(ru.rasulov.workflow.api.WorkflowConditionReader.class)),
+                        mock(ru.rasulov.workflow.api.WorkflowConditionReader.class), mock(ru.rasulov.workflow.api.WorkflowPostFunctionReader.class)),
                 new IssueTypeTools(issueTypes, issueTypeCreator),
                 new ScreenTools(screenSchemes, standaloneScreenCreator, operationAssigner,
                         mock(ru.rasulov.screens.api.ScreenContentsReader.class), fieldRemover, fieldMover, mappingEditor, operationEditor,
-                        schemeAssigner), new ProjectTools(projectCreator),
+                        schemeAssigner, schemeCreator), new ProjectTools(projectCreator),
                 new ResolutionTools(resolutions)));
     }
 
@@ -216,6 +218,24 @@ public class ToolProvidersTest {
                 && request.getScreens().get(1).getScreenId() == 6L
                 && request.getScreens().get(1).getPlace() == null
                 && request.getScreens().get(1).getAnchor() == null));
+    }
+
+    @Test
+    public void fieldAdditionRoutesTheEnsurePlacementModeAndRefusesAWrongShapeBeforeTheService() throws Exception {
+        call("add_field_to_screens", "{\"dryRun\":true,\"fieldIds\":[\"customfield_10100\"],\"ensurePlacement\":true,"
+                + "\"placement\":{\"anchor\":\"customfield_10101\",\"fallback\":\"LAST\"},"
+                + "\"screens\":[{\"screenId\":5},{\"screenId\":6}]}");
+        verify(screens).addToScreens(argThat(request -> request.placementMode()
+                && "customfield_10101".equals(request.getPlacement().getAnchor())
+                && "LAST".equals(request.getPlacement().getFallback())
+                && request.getScreens().size() == 2 && request.getScreens().get(1).getScreenId() == 6L));
+        String base = "{\"dryRun\":true,\"fieldIds\":[\"customfield_10100\"],\"screens\":[{\"screenId\":5}],";
+        // the schema enum is the model's guard; the service owns the text of the fallback, the parse owns the shape
+        assertTrue(refusal(registry.find("add_field_to_screens"), base
+                + "\"ensurePlacement\":true,\"placement\":{\"anchor\":\"a\",\"fallback\":\"FIRST\",\"bogus\":1}}")
+                .contains("bogus"));
+        refusal(registry.find("add_field_to_screens"), base + "\"ensurePlacement\":\"yes\"}");
+        verifyNoMoreInteractions(screens);
     }
 
     @Test
@@ -429,5 +449,102 @@ public class ToolProvidersTest {
             assertTrue(message, message.contains(extra));
         }
         verifyNoInteractions(schemeAssigner);
+    }
+
+    @Test
+    public void screenSchemeCreationRoutesItsArgumentsAndIsAnOperationOnlyThroughTheCatalog() throws Exception {
+        call("create_screen_scheme", "{\"dryRun\":true,\"name\":\"HR Vacation\",\"description\":\"Vacation\","
+                + "\"screens\":{\"DEFAULT\":\"Default screen\",\"CREATE\":\"10100\"}}");
+        verify(schemeCreator).create(argThat(request -> Boolean.TRUE.equals(request.isDryRun())
+                && "HR Vacation".equals(request.getName()) && "Vacation".equals(request.getDescription())
+                && request.getPlanId() == null && request.getScreens().size() == 2
+                && "Default screen".equals(request.getScreens().get("DEFAULT"))
+                && "10100".equals(request.getScreens().get("CREATE"))));
+        call("create_screen_scheme", "{\"dryRun\":false,\"planId\":\"confirmed-create-plan\"}");
+        verify(schemeCreator).create(argThat(request -> Boolean.FALSE.equals(request.isDryRun())
+                && "confirmed-create-plan".equals(request.getPlanId())
+                && request.getName() == null && request.getDescription() == null && request.getScreens() == null));
+        ToolCatalog catalog = new ToolCatalog(null);
+        assertTrue(catalog.isPublished("create_screen_scheme"));
+        assertTrue(catalog.isDomainMutation("create_screen_scheme"));
+    }
+
+    @Test
+    public void screenSchemeCreationRejectsUnknownPropertiesBeforeCallingTheService() throws Exception {
+        for (String extra : Arrays.asList("project", "bogus", "rows")) {
+            String message = refusal(registry.find("create_screen_scheme"),
+                    "{\"dryRun\":true,\"name\":\"HR\",\"screens\":{\"DEFAULT\":\"1\"},\"" + extra + "\":\"unexpected\"}");
+            assertTrue(message, message.contains(extra));
+        }
+        verifyNoInteractions(schemeCreator);
+    }
+
+    // --- LOCAL-020: plan_field_screens arguments ----------------------------------------------------------------
+
+    @Test
+    public void planFieldScreensTakesTheAnchorAndTheFilterAsOneRequest() throws Exception {
+        call("plan_field_screens", "{\"fieldId\":\"customfield_10100\",\"cursor\":\"c\",\"recommendation\":\"RECOMMENDED\","
+                + "\"anchorFieldId\":\"summary\",\"projects\":[\"A\",\"B\"],"
+                + "\"exclude\":[{\"project\":\"A\",\"issueTypes\":[\"Epic\",\"10001\"]},{\"project\":\"B\",\"issueTypes\":[\"Bug\"]}]}");
+
+        verify(screens).planScreens(org.mockito.ArgumentMatchers.eq("customfield_10100"),
+                argThat((ru.rasulov.customfields.api.dto.screen.ScreenPlanRequest request) ->
+                        "c".equals(request.getCursor())
+                                && request.getRecommendation() == ru.rasulov.customfields.api.dto.screen.Recommendation.RECOMMENDED
+                                && "summary".equals(request.getAnchorFieldId())
+                                && Arrays.asList("A", "B").equals(request.getProjects())
+                                && request.getExclude().size() == 2
+                                && "A".equals(request.getExclude().get(0).getProject())
+                                && Arrays.asList("Epic", "10001").equals(request.getExclude().get(0).getIssueTypes())
+                                && Arrays.asList("Bug").equals(request.getExclude().get(1).getIssueTypes())));
+    }
+
+    @Test
+    public void planFieldScreensOnlyWithAFilterOrAnAnchorLeavesTheOtherPartsAbsent() throws Exception {
+        call("plan_field_screens", "{\"fieldId\":\"customfield_10100\",\"anchorFieldId\":\"customfield_10101\"}");
+        call("plan_field_screens", "{\"fieldId\":\"customfield_10100\",\"exclude\":[{\"project\":\"A\",\"issueTypes\":[\"Epic\"]}]}");
+
+        verify(screens).planScreens(org.mockito.ArgumentMatchers.eq("customfield_10100"),
+                argThat((ru.rasulov.customfields.api.dto.screen.ScreenPlanRequest request) ->
+                        "customfield_10101".equals(request.getAnchorFieldId()) && request.getProjects() == null
+                                && request.getExclude() == null && request.getCursor() == null && !request.isFiltered()));
+        verify(screens).planScreens(org.mockito.ArgumentMatchers.eq("customfield_10100"),
+                argThat((ru.rasulov.customfields.api.dto.screen.ScreenPlanRequest request) ->
+                        request.getAnchorFieldId() == null && request.getProjects() == null && request.isFiltered()));
+    }
+
+    @Test
+    public void planFieldScreensWithoutTheNewArgumentsKeepsItsOldRoutes() throws Exception {
+        call("plan_field_screens", "{\"fieldId\":\"customfield_10100\"}");
+        call("plan_field_screens", "{\"fieldId\":\"customfield_10100\",\"cursor\":\"c\",\"recommendation\":\"RECOMMENDED\"}");
+
+        verify(screens).planScreens("customfield_10100");
+        verify(screens).planScreens("customfield_10100", "c", ru.rasulov.customfields.api.dto.screen.Recommendation.RECOMMENDED);
+        verifyNoMoreInteractions(screens);
+    }
+
+    @Test
+    public void planFieldScreensRefusesArgumentsOfTheWrongShape() throws Exception {
+        String base = "{\"fieldId\":\"customfield_10100\",";
+        String[][] bad = {
+                {base + "\"anchorFieldId\":10101}", "anchorFieldId"},
+                {base + "\"projects\":\"A\"}", "projects"},
+                {base + "\"projects\":[\"A\",1]}", "projects"},
+                {base + "\"projects\":[null]}", "projects"},
+                {base + "\"projects\":{\"0\":\"A\"}}", "projects"},
+                {base + "\"exclude\":\"A\"}", "exclude"},
+                {base + "\"exclude\":[\"A\"]}", "exclude"},
+                {base + "\"exclude\":[{\"issueTypes\":[\"Epic\"]}]}", "'project'"},
+                {base + "\"exclude\":[{\"project\":\"A\"}]}", "'issueTypes'"},
+                {base + "\"exclude\":[{\"project\":1,\"issueTypes\":[\"Epic\"]}]}", "'project'"},
+                {base + "\"exclude\":[{\"project\":\"A\",\"issueTypes\":\"Epic\"}]}", "'issueTypes'"},
+                {base + "\"exclude\":[{\"project\":\"A\",\"issueTypes\":[2]}]}", "'issueTypes'"},
+                {base + "\"exclude\":[{\"project\":\"A\",\"issueTypes\":[\"Epic\"],\"extra\":true}]}", "extra"},
+                {base + "\"filter\":{}}", "filter"}};
+        for (String[] each : bad) {
+            String message = refusal(registry.find("plan_field_screens"), each[0]);
+            assertTrue(each[0] + " -> " + message, message.contains(each[1]));
+        }
+        verifyNoInteractions(screens);
     }
 }

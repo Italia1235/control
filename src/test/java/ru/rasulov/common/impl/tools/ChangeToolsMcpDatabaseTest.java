@@ -357,7 +357,7 @@ public class ChangeToolsMcpDatabaseTest {
             WorkflowTools workflows = new WorkflowTools(configurer, mock(WorkflowStatusReader.class),
                     mock(WorkflowAssigner.class), mock(WorkflowCloner.class), mock(WorkflowDraftPublisher.class),
                     mock(WorkflowReader.class), mock(WorkflowRenamer.class), mock(StatusUpdater.class),
-                    mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class));
+                    mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class));
             registry[0] = new ToolRegistry(Arrays.asList(trackedDomain, workflows, changes));
             this.registry = registry[0];
             server = new McpServer(db.guard, catalog, registry[0]);

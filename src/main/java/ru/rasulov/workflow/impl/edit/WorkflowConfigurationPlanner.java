@@ -2,6 +2,7 @@ package ru.rasulov.workflow.impl.edit;
 
 import com.atlassian.crowd.embedded.api.Group;
 import com.atlassian.jira.config.ConstantsManager;
+import com.atlassian.jira.issue.fields.CustomField;
 import com.atlassian.jira.issue.fields.Field;
 import com.atlassian.jira.issue.fields.FieldManager;
 import com.atlassian.jira.issue.fields.screen.FieldScreen;
@@ -14,6 +15,7 @@ import com.atlassian.jira.security.groups.GroupManager;
 import com.atlassian.jira.security.roles.ProjectRole;
 import com.atlassian.jira.security.roles.ProjectRoleManager;
 import com.atlassian.jira.user.ApplicationUser;
+import com.atlassian.jira.user.util.UserManager;
 import com.atlassian.jira.workflow.JiraWorkflow;
 import com.atlassian.jira.workflow.WorkflowManager;
 import com.atlassian.jira.workflow.WorkflowUtil;
@@ -43,6 +45,12 @@ import static ru.rasulov.workflow.impl.edit.WorkflowConfigurationPlan.Configurat
 /** Builds one detached final descriptor and fingerprints only the dependencies it actually used. */
 @Named
 public final class WorkflowConfigurationPlanner {
+    private static final Set<String> USER_FIELD_TYPES = Set.of(
+            "com.atlassian.jira.plugin.system.customfieldtypes:userpicker",
+            "com.atlassian.jira.plugin.system.customfieldtypes:multiuserpicker",
+            "com.atlassian.jira.plugin.system.customfieldtypes:grouppicker",
+            "com.atlassian.jira.plugin.system.customfieldtypes:multigrouppicker",
+            "com.atlassian.servicedesk:sd-request-participants");
     private final WorkflowManager workflows;
     private final WorkflowInspector inspector;
     private final WorkflowRequestValidator graphValidator;
@@ -59,17 +67,18 @@ public final class WorkflowConfigurationPlanner {
     private final ValidatorFieldPlacement placement;
     private final ActionPlanCodec codec;
     private final StepOccupancy occupancy;
+    private final UserManager users;
     @Inject
     public WorkflowConfigurationPlanner(@ComponentImport WorkflowManager workflows, WorkflowInspector inspector,
             WorkflowRequestValidator graphValidator, WorkflowDescriptorBuilder builder, ExistingWorkflowMatcher matcher,
             StatusCatalog statuses, @ComponentImport ConstantsManager constants, @ComponentImport FieldManager fields,
             @ComponentImport FieldScreenManager screens, TransitionScreenCatalog screenCatalog,
             @ComponentImport GroupManager groups, @ComponentImport ProjectRoleManager roles, ScriptRunnerGate gate,
-            ValidatorFieldPlacement placement, ActionPlanCodec codec, StepOccupancy occupancy) {
+            ValidatorFieldPlacement placement, ActionPlanCodec codec, StepOccupancy occupancy, @ComponentImport UserManager users) {
         this.workflows=workflows;this.inspector=inspector;this.graphValidator=graphValidator;this.builder=builder;
         this.matcher=matcher;this.statuses=statuses;this.constants=constants;this.fields=fields;this.screens=screens;
         this.screenCatalog=screenCatalog;this.groups=groups;this.roles=roles;this.gate=gate;this.placement=placement;this.codec=codec;
-        this.occupancy=occupancy;
+        this.occupancy=occupancy;this.users=users;
     }
     WorkflowConfigurationPlan plan(ConfigureWorkflowRequest request, ApplicationUser user) {
         WorkflowConfigurationPlan p = new WorkflowConfigurationPlan(request,codec);
@@ -221,8 +230,9 @@ public final class WorkflowConfigurationPlanner {
             List<Validator> validators=list(rule.addValidators());limit(validators,10,"addValidators");
             List<Condition> conditions=rule.addConditions()==null?List.of():list(rule.addConditions().rules());limit(conditions,10,"addConditions.rules");
             if(rule.addConditions()!=null && (!"AND".equals(rule.addConditions().operator()) || rule.addConditions().rules()==null)) fail("VALIDATION_ERROR","addConditions requires operator AND and rules array.");
+            List<PostFunction> postFunctions=list(rule.addPostFunctions());limit(postFunctions,10,"addPostFunctions");
             boolean adding=!validators.isEmpty() || !conditions.isEmpty();
-            if(located.duplicated() || (adding && located.kind()==DescriptorFacts.Kind.COMMON)) fail("UNSUPPORTED_DESCRIPTOR","Transition "+actionId+" is duplicated or COMMON and cannot take rules exactly.");
+            if(located.duplicated() || ((adding || !postFunctions.isEmpty()) && located.kind()==DescriptorFacts.Kind.COMMON)) fail("UNSUPPORTED_DESCRIPTOR","Transition "+actionId+" is duplicated or COMMON and cannot take rules exactly.");
             if(rule.screen()!=null && !"KEEP".equals(rule.screen().action())) {
                 if(structuralScreens.contains(actionId)) fail("VALIDATION_ERROR","Both existing.changes and transitionRules explicitly set the screen of transition "+actionId+".");
                 if(!"SET".equals(rule.screen().action()) && !"CLEAR".equals(rule.screen().action())) fail("VALIDATION_ERROR","screen.action must be SET, CLEAR or KEEP.");
@@ -249,11 +259,11 @@ public final class WorkflowConfigurationPlanner {
                 if(validator==null) fail("VALIDATION_ERROR","Validator cannot be null.");
                 Parameters params=validator.parameters();
                 if("comment_required".equals(validator.template())) {
-                    if(params!=null && (params.fieldIds()!=null || params.group()!=null || params.roles()!=null || params.invert()!=null)) fail("VALIDATION_ERROR","comment_required takes no parameters.");
+                    if(params!=null && (params.fieldIds()!=null || params.group()!=null || params.roles()!=null || params.invert()!=null || params.userKeys()!=null)) fail("VALIDATION_ERROR","comment_required takes no parameters.");
                     scriptRunner(p,"Comment required");
                     if(!CommentRequiredDescriptor.present(action)) { CommentRequiredDescriptor.apply(action,functionId(actionId,"comment"));diff.add("ADD_VALIDATOR: "+actionId+" comment_required"); }
                 } else if("required_fields".equals(validator.template())) {
-                    if(params==null || params.group()!=null || params.roles()!=null || params.invert()!=null) fail("VALIDATION_ERROR","required_fields takes only parameters.fieldIds.");
+                    if(params==null || params.group()!=null || params.roles()!=null || params.invert()!=null || params.userKeys()!=null) fail("VALIDATION_ERROR","required_fields takes only parameters.fieldIds.");
                     List<String> ids=fieldIds(p,params.fieldIds(),50,false);scriptRunner(p,"Field(s) required");
                     RequiredFieldsDescriptor.Change change=RequiredFieldsDescriptor.plan(action,ids);
                     if(!change.added().isEmpty()) {RequiredFieldsDescriptor.apply(action,change,functionId(actionId,"fields:"+String.join(",",change.added())));diff.add("ADD_VALIDATOR: "+actionId+" required_fields "+change.added());}
@@ -261,14 +271,22 @@ public final class WorkflowConfigurationPlanner {
             }
             for(Condition condition:conditions) {
                 ConditionDescriptors.Candidate candidate=condition(p,condition,warnings);
+                if(located.kind()==DescriptorFacts.Kind.INITIAL && (candidate.userList()!=null
+                        || candidate.nativeCondition()==ConditionDescriptors.NativeCondition.HIDE))
+                    fail("UNSUPPORTED_DESCRIPTOR","Cannot add "+condition.template()+" to the initial Create transition.");
                 refuseRequestedConditionShape(action,candidate);
                 ConditionDescriptors.Check check=ConditionDescriptors.check(action,candidate);
                 if(check.outcome()==ConditionDescriptors.Outcome.UNSUPPORTED) fail("UNSUPPORTED_DESCRIPTOR",check.reason());
                 if(check.outcome()==ConditionDescriptors.Outcome.ADD) {
-                    ConditionDescriptors.apply(action,candidate,functionId(actionId,candidate.toString()));
+                    ConditionDescriptors.apply(action,candidate,candidate.usesScriptRunner() ? functionId(actionId,candidate.functionIdSeed()) : null);
                     diff.add("ADD_CONDITION: "+actionId+" "+candidate);
+                    if(candidate.userList()!=null && candidate.userList().inverted()) {
+                        warnings.add("Transition '"+action.getName()+"' ("+actionId+"): inverted "+condition.template()
+                                +" does not block anonymous users if Jira permissions otherwise allow them to execute the transition.");
+                    }
                 }
             }
+            if(!postFunctions.isEmpty()) planPostFunctions(p,located,postFunctions,diff,warnings);
             if(adding) finalChecks.add(actionId);
             transitions.add(transitionView(p,located));
         }
@@ -308,6 +326,7 @@ public final class WorkflowConfigurationPlanner {
         p.step("workflow-save","WORKFLOW_SAVE");p.reserveReceiptSize();
         if(!p.screens.isEmpty()) warnings.add("After a partial failure, a newly created standalone screen can remain unassigned or incomplete. There is no automatic rollback or mutation retry.");
         if(transitions.stream().anyMatch(t->t.get("conditions")!=null)) warnings.add("All conditions of an AND root must be satisfied. Conditions narrow access for every project using this workflow, including future projects; group membership is only an observation and may change.");
+        if(p.graph==null && p.target.mode!=EditTarget.Mode.INACTIVE_SAVE && diff.stream().anyMatch(d->d.startsWith("ADD_POST_FUNCTION"))) warnings.add("Post-functions are saved in the draft of a workflow that every project using it shares; they take effect for all of them only when the draft is published, which is a separate step (publish_workflow_draft). There is no automatic rollback.");
         p.response=response(p,p.graph!=null?"WOULD_CREATE":"WOULD_CHANGE",consumers,diff,warnings,transitions,objects,null);
         p.fingerprint=codec.fingerprint(map("request",r,"dependencies",p.dependencies,"after",p.after,
                 "diff",diff,"transitions",transitions,"objects",objects,"consumers",consumers));
@@ -327,6 +346,7 @@ public final class WorkflowConfigurationPlanner {
         for(TransitionRule rule:list(p.request.transitionRules())) {
             for(Validator validator:list(rule.addValidators()))templates.add(validator.template());
             if(rule.addConditions()!=null)for(Condition condition:list(rule.addConditions().rules()))templates.add(condition.template());
+            for(PostFunction postFunction:list(rule.addPostFunctions()))templates.add(postFunction.template());
         }
         return templates.isEmpty()?"Nothing changes; existing screens and rules are preserved."
                 :"The requested rules are already present: "+String.join(", ",templates)+". Nothing is changed.";
@@ -451,18 +471,68 @@ public final class WorkflowConfigurationPlanner {
                 "screenId",screenId,"screenName",screenName,"screenKey",screenKey,"view",action.getView(),"validators",validators,
                 "unrecognizedValidators",validators.stream().filter(v->"OTHER".equals(v.get("kind"))).count(),
                 "conditions",ConditionDescriptors.read(action,id->{p.depend("role-id:"+id,()->{ProjectRole role=roles.getProjectRole(id);return role==null?null:roleFacts(role);});return roleName(id);}),
-                "conditionSemantics","For an AND root all conditions must be satisfied; group: user is a member of the named group; project_role: member of any listed role in the issue project; invert: member of none");
+                "conditionSemantics","For an AND root all conditions must be satisfied; group: user is a member of the named group; project_role: member of any listed role in the issue project (inverted: member of none); only_reporter: user is the issue reporter; only_assignee: user is the current assignee; hide_transition: unavailable for normal execution; users: matches any listed user key; user_in_fields: matches at least one listed user or group field (inverted membership checks require no match)");
     }
     private static List<String> stepNames(WorkflowDescriptor descriptor,List<Integer> ids) {
         List<String> names=new ArrayList<>();
         for(int id:ids) {com.opensymphony.workflow.loader.StepDescriptor step=DescriptorFacts.step(descriptor,id);if(step!=null)names.add(step.getName());}
         return names;
     }
+    /** Validates every requested function before any is applied, then adds the missing ones in request order. */
+    private void planPostFunctions(WorkflowConfigurationPlan p,DescriptorFacts.Located located,List<PostFunction> requested,List<String> diff,List<String> warnings) {
+        int actionId=located.id();ActionDescriptor action=located.action();
+        List<PostFunctionDescriptors.Candidate> candidates=new ArrayList<>();
+        for(PostFunction postFunction:requested)candidates.add(postFunction(p,postFunction));
+        String boundary=PostFunctionDescriptors.boundary(located);
+        if(boundary!=null) fail("UNSUPPORTED_DESCRIPTOR","Transition "+actionId+" '"+action.getName()+"' cannot take post-functions: "+boundary+"; only a plain local or global transition with one unconditional result does.");
+        for(PostFunctionDescriptors.Candidate candidate:candidates) {
+            PostFunctionDescriptors.Check check=PostFunctionDescriptors.check(action,candidate);
+            if(check.outcome()==PostFunctionDescriptors.Outcome.UNSUPPORTED) fail("UNSUPPORTED_DESCRIPTOR","Transition "+actionId+": "+check.reason());
+            if(check.outcome()==PostFunctionDescriptors.Outcome.CONFLICT) fail("VALIDATION_ERROR","Transition "+actionId+": "+check.reason());
+            if(check.outcome()==PostFunctionDescriptors.Outcome.UNCHANGED) {diff.add("UNCHANGED_POST_FUNCTION: "+actionId+" "+candidate.label()+" is already present; it is not duplicated");continue;}
+            PostFunctionDescriptors.Placement placed=PostFunctionDescriptors.apply(action,candidate);
+            diff.add("ADD_POST_FUNCTION: "+actionId+" "+candidate.label()+" at position "+placed.position()+(placed.before()==null?" (at the end of the transition's post-functions)":", right before "+placed.before()));
+            if(candidate.kind()==PostFunctionDescriptors.Kind.UPDATE_ISSUE_FIELD)
+                warnings.add("Transition '"+action.getName()+"' ("+actionId+"): update_issue_field "+candidate.fieldId()+" is overwritten with the requested value on every execution of the transition.");
+        }
+    }
+    private PostFunctionDescriptors.Candidate postFunction(WorkflowConfigurationPlan p,PostFunction postFunction) {
+        if(postFunction==null) fail("VALIDATION_ERROR","addPostFunctions cannot contain null.");
+        String template=postFunction.template();PostFunctionParameters params=postFunction.parameters();
+        boolean bare=params==null || (params.fieldId()==null && params.value()==null);
+        if("assign_to_reporter".equals(template) || "assign_to_current_user".equals(template)) {
+            if(!bare) fail("VALIDATION_ERROR",template+" takes no parameters: omit parameters or send {}.");
+            return "assign_to_reporter".equals(template)?PostFunctionDescriptors.Candidate.reporter():PostFunctionDescriptors.Candidate.currentUser();
+        }
+        if(!"update_issue_field".equals(template)) fail("VALIDATION_ERROR","Unknown post-function template '"+template+"'; use update_issue_field, assign_to_reporter or assign_to_current_user.");
+        if(params==null || params.fieldId()==null || params.value()==null) fail("VALIDATION_ERROR","update_issue_field requires parameters.fieldId and parameters.value.");
+        String field=params.fieldId(),value=params.value();
+        if("resolution".equals(field)) fail("VALIDATION_ERROR","update_issue_field cannot set resolution: the resolution of a transition is its resolution rule (UPDATE_TRANSITION.resolution in existing.changes, or the resolution of a created transition).");
+        if("assignee".equals(field) || "reporter".equals(field)) fail("VALIDATION_ERROR","update_issue_field cannot set "+field+": use assign_to_reporter or assign_to_current_user.");
+        if(!List.of("priority","summary","description","environment").contains(field)) fail("VALIDATION_ERROR","update_issue_field supports only the fields priority, summary, description and environment, not '"+field+"'.");
+        if(value.contains("${")) fail("VALIDATION_ERROR","update_issue_field does not support substitutions: '${...}' is not accepted in "+field+".");
+        xmlText(value);
+        if("priority".equals(field)) {
+            if(constants.getPriorityObject(value)==null) fail("VALIDATION_ERROR","update_issue_field priority must be the id of an existing Jira priority; no priority has id '"+value+"'.");
+            p.depend("priority:"+value,()->priorityFacts(value));
+        } else if(value.isBlank()) fail("VALIDATION_ERROR","update_issue_field "+field+" must be a nonblank value; clearing a field is not supported.");
+        else if("summary".equals(field) && (value.indexOf('\n')>=0 || value.indexOf('\r')>=0 || value.length()>255)) fail("VALIDATION_ERROR","update_issue_field summary must be one line of at most 255 characters.");
+        return PostFunctionDescriptors.Candidate.update(field,value);
+    }
+    private Object priorityFacts(String id){com.atlassian.jira.issue.priority.Priority priority=constants.getPriorityObject(id);return priority==null?null:map("id",priority.getId(),"name",priority.getName());}
     private ConditionDescriptors.Candidate condition(WorkflowConfigurationPlan p,Condition condition,List<String> warnings) {
         if(condition==null || condition.parameters()==null) {fail("VALIDATION_ERROR","Condition requires typed parameters.");}
         Parameters params=condition.parameters();
+        ConditionDescriptors.NativeCondition nativeCondition=ConditionDescriptors.NativeCondition.forTemplate(condition.template());
+        if(nativeCondition!=null) {
+            if(params.fieldIds()!=null || params.group()!=null || params.roles()!=null || params.invert()!=null || params.userKeys()!=null)
+                fail("VALIDATION_ERROR",nativeCondition.template+" requires empty parameters.");
+            return ConditionDescriptors.Candidate.nativeCondition(nativeCondition);
+        }
+        ConditionDescriptors.UserTemplate userTemplate=ConditionDescriptors.UserTemplate.forTemplate(condition.template());
+        if(userTemplate!=null) return userCondition(p,params,userTemplate);
         if("group".equals(condition.template())) {
-            if(params.fieldIds()!=null || params.roles()!=null || params.invert()!=null) fail("VALIDATION_ERROR","group accepts only parameters.group.");
+            if(params.fieldIds()!=null || params.roles()!=null || params.invert()!=null || params.userKeys()!=null) fail("VALIDATION_ERROR","group accepts only parameters.group.");
             String requested=nonblank(params.group(),"parameters.group");Group group=groups.getGroup(requested);
             if(group==null) fail("UNKNOWN_GROUP","No Jira group is named '"+requested+"'.");
             p.depend("group:"+requested,()->groupFacts(requested));
@@ -470,7 +540,7 @@ public final class WorkflowConfigurationPlanner {
             warnings.add("Group '"+group.getName()+"': observed "+count+" users including inactive users; membership may change."+(count==0?" While the group remains empty nobody satisfies this condition.":""));
             return ConditionDescriptors.Candidate.group(group.getName());
         }
-        if(!"project_role".equals(condition.template()) || params.fieldIds()!=null || params.group()!=null) fail("VALIDATION_ERROR","Unknown condition template or unsupported parameters.");
+        if(!"project_role".equals(condition.template()) || params.fieldIds()!=null || params.group()!=null || params.userKeys()!=null) fail("VALIDATION_ERROR","Unknown condition template or unsupported parameters.");
         if(params.roles()==null || params.roles().isEmpty() || params.roles().size()>20) fail("VALIDATION_ERROR","project_role requires 1..20 roles.");
         List<Long> ids=new ArrayList<>();
         for(String typed:params.roles()) {
@@ -479,6 +549,42 @@ public final class WorkflowConfigurationPlanner {
             ids.add(role.getId());p.depend("role:"+typed,()->roleFacts(resolveRole(typed)));
         }
         scriptRunner(p,"Project role",true);return ConditionDescriptors.Candidate.roles(ids,Boolean.TRUE.equals(params.invert()));
+    }
+    private ConditionDescriptors.Candidate userCondition(WorkflowConfigurationPlan p,Parameters params,
+            ConditionDescriptors.UserTemplate template) {
+        boolean userList=template==ConditionDescriptors.UserTemplate.USERS;
+        String label=userList?"userKeys":"fieldIds";
+        List<String> ids=userList?params.userKeys():params.fieldIds();
+        if(params.group()!=null || params.roles()!=null || (userList?params.fieldIds()!=null:params.userKeys()!=null))
+            fail("VALIDATION_ERROR",template.template+" accepts only parameters."+label+" and optional invert.");
+        if(ids==null || ids.isEmpty() || ids.size()>20) fail("VALIDATION_ERROR","parameters."+label+" requires 1..20 entries.");
+        Set<String> found=new HashSet<>();
+        for(String id:ids) {
+            if(id==null || !template.acceptsId(id) || !found.add(id))
+                fail("VALIDATION_ERROR","parameters."+label+" must contain unique, valid "+(userList?"Jira user keys.":"Jira user/group field IDs."));
+            if(userList) {
+                if(userKey(id)==null) fail("UNKNOWN_USER","No Jira user has key '"+id+"'.");
+                p.depend("user-key:"+id,()->userKey(id));
+            } else {
+                Field field=fields.getField(id);
+                if(field==null) fail("UNKNOWN_FIELD","No Jira field has ID '"+id+"'.");
+                if(!ConditionDescriptors.USER_SYSTEM_FIELDS.contains(id) && !USER_FIELD_TYPES.contains(customFieldType(field)))
+                    fail("VALIDATION_ERROR","Field '"+id+"' is not a supported user/group field.");
+                p.depend("user-condition-field:"+id,()->{
+                    Field current=fields.getField(id);
+                    return current==null?null:map("id",current.getId(),"name",current.getName(),"type",customFieldType(current));
+                });
+            }
+        }
+        scriptRunner(p,template.template,true);
+        return ConditionDescriptors.Candidate.users(template,ids,Boolean.TRUE.equals(params.invert()));
+    }
+    private String userKey(String id) {
+        ApplicationUser user=users.getUserByKey(id);
+        return user!=null && id.equals(user.getKey())?user.getKey():null;
+    }
+    private static String customFieldType(Field field) {
+        return field instanceof CustomField cf && cf.getCustomFieldType()!=null ? cf.getCustomFieldType().getKey() : "";
     }
     private ProjectRole resolveRole(String typed) {
         if(typed.matches("[0-9]+")) {ProjectRole role=null;try{role=roles.getProjectRole(Long.valueOf(typed));}catch(NumberFormatException ignored){}if(role==null) fail("UNKNOWN_ROLE","No project role has ID "+typed);return role;}
@@ -525,11 +631,8 @@ public final class WorkflowConfigurationPlanner {
         if(tree==null || tree.getConditions()==null)return;
         for(Object child:tree.getConditions()) {
             if(child instanceof ConditionsDescriptor nested) refuseConditionTree(nested,candidate);
-            else if(child instanceof ConditionDescriptor condition) {
-                Object script=condition.getArgs().get("canned-script"), clazz=condition.getArgs().get("class.name");
-                if((candidate.isGroup() && ConditionDescriptors.GROUP_CLASS.equals(clazz)) || (!candidate.isGroup() && ConditionDescriptors.ROLE_CANNED.equals(script))) {
-                    if(!ConditionDescriptors.recognized(condition,candidate.isGroup())) fail("UNSUPPORTED_DESCRIPTOR","A requested condition template exists in an unrecognized captured form.");
-                }
+            else if(child instanceof ConditionDescriptor condition && ConditionDescriptors.unrecognizedShape(condition,candidate)) {
+                fail("UNSUPPORTED_DESCRIPTOR","A requested condition template exists in an unrecognized captured form.");
             }
         }
     }

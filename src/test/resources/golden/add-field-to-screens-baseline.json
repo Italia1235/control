@@ -1,0 +1,408 @@
+{
+  "origin": "Recorded by AddFieldToScreensGoldenTest.scenario() on the code of baseline 9bce92bf0493b41cd2fb3305d6180ffa14a7f977 (git archive copy outside the project, throwaway GoldenDump test, verify.ps1 -Mode Test), 2026-11-18. Not regenerated from the code under test.",
+  "plainRequest": {
+    "fieldIds": [
+      "customfield_10500"
+    ],
+    "dryRun": true,
+    "screens": [
+      {
+        "screenId": 90,
+        "tab": null,
+        "place": null,
+        "anchor": null
+      },
+      {
+        "screenId": 91,
+        "tab": null,
+        "place": null,
+        "anchor": null
+      },
+      {
+        "screenId": 92,
+        "tab": null,
+        "place": null,
+        "anchor": null
+      },
+      {
+        "screenId": 95,
+        "tab": null,
+        "place": null,
+        "anchor": null
+      },
+      {
+        "screenId": 94,
+        "tab": null,
+        "place": null,
+        "anchor": null
+      }
+    ],
+    "planId": null
+  },
+  "plainPreview": {
+    "dryRun": true,
+    "fields": [
+      {
+        "fieldId": "customfield_10500",
+        "name": "One",
+        "results": [
+          {
+            "screenId": 90,
+            "name": "Plain",
+            "status": "WOULD_ADD",
+            "tab": "Field Tab",
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 91,
+            "name": "Present",
+            "status": "ALREADY_PRESENT",
+            "tab": null,
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 92,
+            "name": "Second tab",
+            "status": "ALREADY_PRESENT",
+            "tab": null,
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 95,
+            "name": null,
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "UNKNOWN_SCREEN",
+            "message": "No screen has the id 95. Use an id from the screen plan."
+          },
+          {
+            "screenId": 94,
+            "name": "No tabs",
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "UNKNOWN_TAB",
+            "message": "The screen has no tab to put the field on."
+          }
+        ]
+      }
+    ],
+    "planId": "<plan>",
+    "expiresAt": "<expiry>",
+    "errorCode": null,
+    "message": null,
+    "undoWarning": "This operation cannot be rolled back through Undo."
+  },
+  "plainFingerprint": "c9230079321c46ac627657151cd68988ff63a52b160da8ae04bc7b8cdd2eeb91",
+  "plainApplied": {
+    "dryRun": false,
+    "fields": [
+      {
+        "fieldId": "customfield_10500",
+        "name": "One",
+        "results": [
+          {
+            "screenId": 90,
+            "name": "Plain",
+            "status": "ADDED",
+            "tab": "Field Tab",
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 91,
+            "name": "Present",
+            "status": "ALREADY_PRESENT",
+            "tab": null,
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 92,
+            "name": "Second tab",
+            "status": "ALREADY_PRESENT",
+            "tab": null,
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 95,
+            "name": null,
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "UNKNOWN_SCREEN",
+            "message": "No screen has the id 95. Use an id from the screen plan."
+          },
+          {
+            "screenId": 94,
+            "name": "No tabs",
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "UNKNOWN_TAB",
+            "message": "The screen has no tab to put the field on."
+          }
+        ]
+      }
+    ],
+    "planId": null,
+    "expiresAt": null,
+    "errorCode": null,
+    "message": null,
+    "undoWarning": "This operation cannot be rolled back through Undo."
+  },
+  "plainLayouts": {
+    "90": {
+      "Field Tab": [
+        "summary",
+        "customfield_10501",
+        "customfield_10500"
+      ]
+    },
+    "91": {
+      "Field Tab": [
+        "summary",
+        "customfield_10500"
+      ]
+    },
+    "92": {
+      "Main": [
+        "summary"
+      ],
+      "Details": [
+        "labels",
+        "customfield_10500"
+      ]
+    }
+  },
+  "positionedRequest": {
+    "fieldIds": [
+      "10500"
+    ],
+    "dryRun": true,
+    "screens": [
+      {
+        "screenId": 93,
+        "tab": null,
+        "place": "AFTER",
+        "anchor": "customfield_10501"
+      },
+      {
+        "screenId": 96,
+        "tab": null,
+        "place": "BEFORE",
+        "anchor": "customfield_77777"
+      },
+      {
+        "screenId": 97,
+        "tab": null,
+        "place": "FIRST",
+        "anchor": null
+      },
+      {
+        "screenId": 98,
+        "tab": "details",
+        "place": "LAST",
+        "anchor": null
+      },
+      {
+        "screenId": 98,
+        "tab": null,
+        "place": null,
+        "anchor": null
+      },
+      {
+        "screenId": 97,
+        "tab": "Nope",
+        "place": null,
+        "anchor": null
+      }
+    ],
+    "planId": null
+  },
+  "positionedPreview": {
+    "dryRun": true,
+    "fields": [
+      {
+        "fieldId": "customfield_10500",
+        "name": "One",
+        "results": [
+          {
+            "screenId": 93,
+            "name": "After anchor",
+            "status": "WOULD_ADD",
+            "tab": "Main",
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 96,
+            "name": "Bad anchor",
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "UNKNOWN_ANCHOR",
+            "message": "The anchor 'customfield_77777' is not on target tab 'Main'. Use an exact field ID from get_screen_contents."
+          },
+          {
+            "screenId": 97,
+            "name": "First",
+            "status": "WOULD_ADD",
+            "tab": "Main",
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 98,
+            "name": "Named tab",
+            "status": "WOULD_ADD",
+            "tab": "Details",
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 98,
+            "name": null,
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "VALIDATION_ERROR",
+            "message": "Screen 98 is listed more than once. Keep one."
+          },
+          {
+            "screenId": 97,
+            "name": null,
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "VALIDATION_ERROR",
+            "message": "Screen 97 is listed more than once. Keep one."
+          }
+        ]
+      }
+    ],
+    "planId": "<plan>",
+    "expiresAt": "<expiry>",
+    "errorCode": null,
+    "message": null,
+    "undoWarning": "This operation cannot be rolled back through Undo."
+  },
+  "positionedFingerprint": "a3e17d70d92bbbfe166f87b36b1a1ea01c619c627639da00ab9d8ad4f3c2b85a",
+  "positionedApplied": {
+    "dryRun": false,
+    "fields": [
+      {
+        "fieldId": "customfield_10500",
+        "name": "One",
+        "results": [
+          {
+            "screenId": 93,
+            "name": "After anchor",
+            "status": "ADDED",
+            "tab": "Main",
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 96,
+            "name": "Bad anchor",
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "UNKNOWN_ANCHOR",
+            "message": "The anchor 'customfield_77777' is not on target tab 'Main'. Use an exact field ID from get_screen_contents."
+          },
+          {
+            "screenId": 97,
+            "name": "First",
+            "status": "ADDED",
+            "tab": "Main",
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 98,
+            "name": "Named tab",
+            "status": "ADDED",
+            "tab": "Details",
+            "errorCode": null,
+            "message": null
+          },
+          {
+            "screenId": 98,
+            "name": null,
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "VALIDATION_ERROR",
+            "message": "Screen 98 is listed more than once. Keep one."
+          },
+          {
+            "screenId": 97,
+            "name": null,
+            "status": "FAILED",
+            "tab": null,
+            "errorCode": "VALIDATION_ERROR",
+            "message": "Screen 97 is listed more than once. Keep one."
+          }
+        ]
+      }
+    ],
+    "planId": null,
+    "expiresAt": null,
+    "errorCode": null,
+    "message": null,
+    "undoWarning": "This operation cannot be rolled back through Undo."
+  },
+  "positionedLayouts": {
+    "93": {
+      "Main": [
+        "summary",
+        "customfield_10501",
+        "customfield_10500",
+        "description"
+      ]
+    },
+    "96": {
+      "Main": [
+        "summary"
+      ]
+    },
+    "97": {
+      "Main": [
+        "customfield_10500",
+        "summary",
+        "description"
+      ]
+    },
+    "98": {
+      "Main": [
+        "summary"
+      ],
+      "Details": [
+        "description",
+        "customfield_10500"
+      ]
+    }
+  },
+  "stale": {
+    "dryRun": false,
+    "fields": [],
+    "planId": null,
+    "expiresAt": null,
+    "errorCode": "PREVIEW_STALE",
+    "message": "The preview is missing, expired, belongs to another actor, was applied, or Jira state changed. Run preview again; nothing was changed.",
+    "undoWarning": "This operation cannot be rolled back through Undo."
+  },
+  "errors": {
+    "noFields": "'fieldIds' must name at least one field, e.g. customfield_10123 or assignee.",
+    "noScreens": "'screens' must name at least one screen; take the ids from the plan.",
+    "tooManyFields": "'fieldIds' has 51 elements; the maximum is 50 per call. Split the request.",
+    "tooManyScreens": "'screens' has 101 elements; the maximum is 100 per call. Split the request.",
+    "twoHundredScreensWithoutTheMode": "'screens' has 200 elements; the maximum is 100 per call. Split the request.",
+    "tooManyAdditions": "11 fields on 46 screens are 506 additions; the maximum is 500 per call. Split the request.",
+    "unknownField": "No field that can be placed on a screen has the id 'customfield_99999'. Use a custom field id like customfield_10123 or a system field id like assignee. Nothing was changed.",
+    "repeatedField": "'fieldIds' lists '10500' more than once. Keep one of each. Nothing was changed.",
+    "emptyField": "'fieldIds' has an empty element; each is like customfield_10123 or assignee.",
+    "noDryRun": "'dryRun' must be explicitly true or false.",
+    "previewWithPlanId": "Preview takes fieldIds and screens, not planId.",
+    "applyWithFields": "Apply takes dryRun=false and planId only.",
+    "applyWithoutPlanId": "Apply takes dryRun=false and planId only."
+  }
+}

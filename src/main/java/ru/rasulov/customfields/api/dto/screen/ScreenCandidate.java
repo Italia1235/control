@@ -1,6 +1,8 @@
 package ru.rasulov.customfields.api.dto.screen;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import ru.rasulov.common.api.dto.Immutables;
 import ru.rasulov.common.api.dto.IssueTypeRef;
 import ru.rasulov.common.api.dto.ProjectRef;
@@ -26,12 +28,24 @@ public final class ScreenCandidate {
     private final List<IssueTypeRef> issueTypes;
     private final Recommendation recommendation;
     private final List<String> reasons;
+    private final ScreenPlacement placement;
+    private final Boolean usedByExcluded;
 
     public ScreenCandidate(long screenId, String name, List<ScreenOperation> operations, List<TabRef> tabs,
                            boolean alreadyHasField, boolean defaultScreen, int projectsInContextTotal,
                            List<ProjectRef> projectsInContext, int projectsOutsideContextTotal,
                            List<ProjectRef> projectsOutsideContext, List<IssueTypeRef> issueTypes,
                            Recommendation recommendation, List<String> reasons) {
+        this(screenId, name, operations, tabs, alreadyHasField, defaultScreen, projectsInContextTotal, projectsInContext,
+                projectsOutsideContextTotal, projectsOutsideContext, issueTypes, recommendation, reasons, null, null);
+    }
+
+    public ScreenCandidate(long screenId, String name, List<ScreenOperation> operations, List<TabRef> tabs,
+                           boolean alreadyHasField, boolean defaultScreen, int projectsInContextTotal,
+                           List<ProjectRef> projectsInContext, int projectsOutsideContextTotal,
+                           List<ProjectRef> projectsOutsideContext, List<IssueTypeRef> issueTypes,
+                           Recommendation recommendation, List<String> reasons, ScreenPlacement placement,
+                           Boolean usedByExcluded) {
         this.screenId = screenId;
         this.name = name;
         this.operations = Immutables.listOf(operations);
@@ -45,6 +59,15 @@ public final class ScreenCandidate {
         this.issueTypes = Immutables.listOf(issueTypes);
         this.recommendation = recommendation;
         this.reasons = Immutables.listOf(reasons);
+        this.placement = placement;
+        this.usedByExcluded = usedByExcluded;
+    }
+
+    /** The same screen with the placement of the field and the sharing flag of a filtered plan. */
+    public ScreenCandidate with(ScreenPlacement newPlacement, Boolean newUsedByExcluded, List<String> newReasons) {
+        return new ScreenCandidate(screenId, name, operations, tabs, alreadyHasField, defaultScreen,
+                projectsInContextTotal, projectsInContext, projectsOutsideContextTotal, projectsOutsideContext, issueTypes,
+                recommendation, newReasons, newPlacement, newUsedByExcluded);
     }
 
     @JsonProperty("screenId")
@@ -118,5 +141,23 @@ public final class ScreenCandidate {
     @JsonProperty("reasons")
     public List<String> getReasons() {
         return reasons;
+    }
+
+    /** Present only when the plan was asked for an anchor; its keys are written even when null. */
+    @JsonProperty("placement")
+    @JsonUnwrapped
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public ScreenPlacement getPlacement() {
+        return placement;
+    }
+
+    /**
+     * Present only when the plan has a project filter: the screen is also used by a pair of the field's contexts that
+     * the filter left out, so changing it changes those too.
+     */
+    @JsonProperty("usedByExcluded")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getUsedByExcluded() {
+        return usedByExcluded;
     }
 }

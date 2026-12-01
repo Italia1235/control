@@ -38,11 +38,11 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
     private static void checkBlocks(JsonNode value,String path) {
         if(value.isObject()) value.fields().forEachRemaining(entry -> {
             String at=path.isEmpty()?entry.getKey():path+"."+entry.getKey();
-            if(entry.getValue().isNull() && List.of("create","existing","changes","newScreens","transitionRules","screen","addValidators","addConditions","parameters","rules").contains(entry.getKey()))
+            if(entry.getValue().isNull() && List.of("create","existing","changes","newScreens","transitionRules","screen","addValidators","addConditions","addPostFunctions","parameters","rules").contains(entry.getKey()))
                 throw new InvalidRequestException("Block '"+entry.getKey()+"' cannot be null; omit it instead (request path: "+at+").");
             if(entry.getKey().equals("addConditions") && !entry.getValue().isObject())
                 throw new InvalidRequestException("Block 'addConditions' must be an object with operator and rules, not "+entry.getValue().getNodeType().name().toLowerCase()+" (request path: "+at+").");
-            if(List.of("addValidators","rules").contains(entry.getKey()) && !entry.getValue().isArray() && !entry.getValue().isNull())
+            if(List.of("addValidators","addPostFunctions","rules").contains(entry.getKey()) && !entry.getValue().isArray() && !entry.getValue().isNull())
                 throw new InvalidRequestException("Block '"+entry.getKey()+"' must be an array, not "+entry.getValue().getNodeType().name().toLowerCase()+" (request path: "+at+").");
             if (at.equals("existing.changes") && (!entry.getValue().isArray() || entry.getValue().isEmpty()
                     || entry.getValue().size() > WorkflowLimits.MAX_CHANGES))
@@ -54,6 +54,43 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
         else if(value.isArray()) for(int i=0;i<value.size();i++) {
             JsonNode item=value.get(i);
             if(item.isNull()) throw new InvalidRequestException("Arrays cannot contain null entries (request path: "+path+"["+i+"]).");
+            if (path.endsWith(".addConditions.rules")) {
+                String template = item.path("template").textValue();
+                if ("only_reporter".equals(template) || "only_assignee".equals(template) || "hide_transition".equals(template)) {
+                    JsonNode parameters = item.path("parameters");
+                    if (!parameters.isObject() || !parameters.isEmpty()) {
+                        throw new InvalidRequestException(template + " requires empty parameters {} (request path: "
+                                + path + "[" + i + "].parameters).");
+                    }
+                } else if ("users".equals(template) || "user_in_fields".equals(template)) {
+                    String listKey = "users".equals(template) ? "userKeys" : "fieldIds";
+                    JsonNode parameters = item.path("parameters");
+                    String at = path + "[" + i + "].parameters";
+                    if (!parameters.isObject()) throw new InvalidRequestException(at + " must be an object.");
+                    parameters.fields().forEachRemaining(entry -> {
+                        if (listKey.equals(entry.getKey())) {
+                            if (!entry.getValue().isArray()) throw new InvalidRequestException(at + "." + listKey + " must be an array of strings.");
+                            for (JsonNode id : entry.getValue()) if (!id.isTextual())
+                                throw new InvalidRequestException(at + "." + listKey + " must contain only strings.");
+                        } else if (!"invert".equals(entry.getKey()) || !entry.getValue().isBoolean()) {
+                            throw new InvalidRequestException(at + " accepts only " + listKey + " and optional boolean invert.");
+                        }
+                    });
+                }
+            }
+            if (path.endsWith(".addPostFunctions")) {
+                String at = path + "[" + i + "]";
+                if (!item.isObject() || !item.path("template").isTextual())
+                    throw new InvalidRequestException("addPostFunctions entries must be objects {template, parameters} with text template (request path: " + at + ").");
+                JsonNode parameters = item.get("parameters");
+                if (parameters != null) {
+                    if (!parameters.isObject()) throw new InvalidRequestException(at + ".parameters must be an object.");
+                    parameters.fields().forEachRemaining(entry -> {
+                        if (!List.of("fieldId", "value").contains(entry.getKey()) || !entry.getValue().isTextual())
+                            throw new InvalidRequestException(at + ".parameters accepts only text fieldId and text value.");
+                    });
+                }
+            }
             if (path.equals("existing.changes") && item.isObject()) {
                 JsonNode status = item.get("newStatus");
                 if (item.has("statusId") && (!item.get("statusId").isTextual() || item.get("statusId").textValue().isBlank()))
@@ -89,9 +126,17 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
     }
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record TransitionRule(@JsonProperty String transitionKey, @JsonProperty Integer actionId, @JsonProperty ScreenChoice screen,
-            @JsonProperty List<Validator> addValidators, @JsonProperty Conditions addConditions) {
-        public TransitionRule { if (addValidators != null) addValidators = ru.rasulov.common.api.dto.Immutables.listOf(addValidators); }
+            @JsonProperty List<Validator> addValidators, @JsonProperty Conditions addConditions, @JsonProperty List<PostFunction> addPostFunctions) {
+        public TransitionRule {
+            if (addValidators != null) addValidators = ru.rasulov.common.api.dto.Immutables.listOf(addValidators);
+            if (addPostFunctions != null) addPostFunctions = ru.rasulov.common.api.dto.Immutables.listOf(addPostFunctions);
+        }
     }
+    /** {@code update_issue_field} takes fieldId and value; the two assign templates take no parameters. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PostFunction(@JsonProperty String template, @JsonProperty PostFunctionParameters parameters) { }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PostFunctionParameters(@JsonProperty String fieldId, @JsonProperty String value) { }
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Validator(@JsonProperty String template, @JsonProperty Parameters parameters) { }
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -100,10 +145,12 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
         public Conditions { if (rules != null) rules = ru.rasulov.common.api.dto.Immutables.listOf(rules); }
     }
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Parameters(@JsonProperty List<String> fieldIds, @JsonProperty String group, @JsonProperty List<String> roles, @JsonProperty Boolean invert) {
+    public record Parameters(@JsonProperty List<String> fieldIds, @JsonProperty String group, @JsonProperty List<String> roles,
+                             @JsonProperty Boolean invert, @JsonProperty List<String> userKeys) {
         public Parameters {
             if (fieldIds != null) fieldIds = ru.rasulov.common.api.dto.Immutables.listOf(fieldIds);
             if (roles != null) roles = ru.rasulov.common.api.dto.Immutables.listOf(roles);
+            if (userKeys != null) userKeys = ru.rasulov.common.api.dto.Immutables.listOf(userKeys);
         }
     }
     public record ScreenChoice(@JsonProperty String action, @JsonProperty String screenId, @JsonProperty String screenName, @JsonProperty String screenKey) {

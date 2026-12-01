@@ -39,7 +39,7 @@ public class WorkflowConfigureMcpSmokeTest {
                         mock(WorkflowAssigner.class), mock(WorkflowCloner.class), mock(WorkflowDraftPublisher.class),
                         mock(WorkflowReader.class), mock(WorkflowRenamer.class),
                         mock(StatusUpdater.class), mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class),
-                        mock(WorkflowConditionReader.class)),
+                        mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class)),
                         new ChangeTools(world.journalFixture.journal, world.journalFixture.guard, runner,
                                 world.journalFixture.plans, applies)));
                 McpServer server = new McpServer(world.journalFixture.guard, catalog, registry[0]);

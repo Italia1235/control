@@ -62,7 +62,7 @@ public class ChangeJournal implements DisposableBean {
             "create_field_configuration", "create_field_configuration_scheme", "assign_field_configuration_scheme",
             "set_field_configuration_mappings", "create_field_context",
             "clone_project_workflows", "clone_project_screens", "set_project_operation_screens", "set_issue_type_screen_scheme_mappings",
-            "set_screen_scheme_operations", "assign_issue_type_screen_scheme", "set_project_issue_types",
+            "set_screen_scheme_operations", "assign_issue_type_screen_scheme", "create_screen_scheme", "set_project_issue_types",
             "publish_workflow_draft", "update_field_contexts", "remove_field_from_screens", "move_screen_fields", "edit_screen_layout",
             "edit_workflow", "rename_workflow", "update_status", "configure_workflow_validators",
             "configure_workflow_conditions", "configure_workflow")));

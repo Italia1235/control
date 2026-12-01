@@ -1,6 +1,7 @@
 // Shared helpers of the live workflow-condition-* scenarios on the single configure_workflow tool: fresh test workflow
-// preparation, condition snapshots, exact expected form of the two conditions Control writes (captured from the
-// descriptor exported by ScriptRunner 9.46.0 on Jira 10.3.24, the same samples as ConditionFixtures.java) and trace
+// preparation, condition snapshots, exact expected form of the conditions Control writes (group and project role
+// captured from the descriptor exported by ScriptRunner 9.46.0 on Jira 10.3.24, the same samples as ConditionFixtures.java;
+// native only_reporter/only_assignee/hide_transition and ScriptRunner users/user_in_fields as ConditionDescriptors writes them) and trace
 // checks. setup.mjs creates only test objects (its own workflow, a fresh empty group; existing groups and roles are only
 // read); verify.mjs only reads.
 import { isDeepStrictEqual } from 'node:util';
@@ -17,6 +18,24 @@ export const ROLE_CLASS = 'com.onresolve.jira.groovy.GroovyCondition';
 /** Captured separator of several role ids and the captured values of FIELD_INVERT_CONDITION (observed in real Jira exports). */
 export const ROLE_SEPARATOR = '|||';
 export const INVERT_ON = 'on';
+/** Native Jira conditions of only_reporter / only_assignee / hide_transition (ConditionDescriptors.NativeCondition): class.name only. */
+export const NATIVE_CLASSES = {
+  only_reporter: 'com.atlassian.jira.workflow.condition.AllowOnlyReporter',
+  only_assignee: 'com.atlassian.jira.workflow.condition.AllowOnlyAssignee',
+  hide_transition: 'com.atlassian.jira.workflow.condition.AlwaysFalseCondition',
+};
+/** get_workflow_conditions kinds of the native templates (WorkflowConditionsView). */
+export const NATIVE_KINDS = { only_reporter: 'ONLY_REPORTER', only_assignee: 'ONLY_ASSIGNEE', hide_transition: 'HIDE_TRANSITION' };
+/**
+ * ScriptRunner canned user conditions (ConditionDescriptors.UserTemplate): canned class, the `|||`-joined list argument,
+ * the invert argument (`on`/empty), the view kind and the list key of the request and of the view.
+ */
+export const USER_TEMPLATES = {
+  users: { canned: 'com.onresolve.scriptrunner.canned.jira.workflow.conditions.UserCondition', listArg: 'FIELD_USER_IDS',
+    invertArg: 'FIELD_INVERT_CONDITION', kind: 'USERS', listKey: 'userKeys' },
+  user_in_fields: { canned: 'com.onresolve.scriptrunner.canned.jira.workflow.conditions.UserInFieldCondition', listArg: 'FIELD_USER_IN_FIELDS',
+    invertArg: 'FIELD_USERS_NOT_IN', kind: 'USER_IN_FIELDS', listKey: 'fieldIds' },
+};
 const UUID_V4 = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu;
 const SAME = isDeepStrictEqual;
 /**
@@ -70,9 +89,16 @@ export function treeSummary(node) {
   if (node.kind === 'COMPOUND') return { kind: node.kind, operator: node.operator, children: node.children.map(treeSummary) };
   if (node.kind === 'GROUP') return { kind: node.kind, group: node.group };
   if (node.kind === 'PROJECT_ROLE') return { kind: node.kind, roleIds: node.roleIds, roles: node.roles.map((r) => ({ id: r.id, name: r.name })), inverted: node.inverted };
+  if (Object.values(NATIVE_KINDS).includes(node.kind)) return { kind: node.kind };
+  const user = Object.values(USER_TEMPLATES).find((t) => t.kind === node.kind);
+  if (user) return { kind: node.kind, [user.listKey]: node[user.listKey], inverted: node.inverted };
   return { kind: node.kind, type: node.type, className: node.className, cannedScript: node.cannedScript };
 }
 export const snapshotOf = (view) => view.transitions.map((t) => ({ actionId: t.actionId, name: t.name, root: treeSummary(t.root) }));
+/** treeSummary form of a node the native template writes. */
+export const nativeNode = (template) => ({ kind: NATIVE_KINDS[template] });
+/** treeSummary form of a node the users / user_in_fields template writes (ids in the stored order). */
+export const userNode = (template, ids, inverted) => ({ kind: USER_TEMPLATES[template].kind, [USER_TEMPLATES[template].listKey]: ids, inverted });
 
 /** The one `existing` target + `transitionRules` request that adds `rules` (conditions, in order) to transitions by name. */
 function conditionRules(actionIds, seeds) {
@@ -161,6 +187,34 @@ export function exactRole(condition, { ids, invert }, knownFunctionIds = [], uui
     && map.FIELD_INVERT_CONDITION === (invert ? INVERT_ON : '')
     && uuidPattern.test(map.FIELD_FUNCTION_ID) && !knownFunctionIds.includes(map.FIELD_FUNCTION_ID)
     && map['canned-script'] === ROLE_CANNED && map['class.name'] === ROLE_CLASS;
+}
+
+/** A plain `<condition type="class">`: neither negated nor named (ConditionDescriptors.plain). */
+const plainClass = (condition) => Boolean(condition) && condition.tag === 'condition' && condition.attrs.type === 'class'
+  && condition.attrs.negate !== 'true' && !condition.attrs.name;
+
+/** The native Jira condition of `template` (only_reporter / only_assignee / hide_transition): exactly one argument, class.name. */
+export function exactNative(condition, template) {
+  if (!plainClass(condition) || !NATIVE_CLASSES[template]) return false;
+  const args = argsOf(condition);
+  return nodes(condition).length === 1 && args.length === 1 && args[0][0] === 'class.name' && args[0][1] === NATIVE_CLASSES[template];
+}
+
+/**
+ * The ScriptRunner users / user_in_fields condition as Control writes it: five arguments — class.name GroovyCondition,
+ * the canned class, a fresh UUID FIELD_FUNCTION_ID, the ids joined by `|||` in the requested order and the invert
+ * argument `on`/empty.
+ */
+export function exactUserCondition(condition, template, { ids, invert }, knownFunctionIds = [], uuidPattern = UUID_V4) {
+  const form = USER_TEMPLATES[template];
+  if (!plainClass(condition) || !form) return false;
+  const map = argMap(condition);
+  return nodes(condition).length === 5
+    && SAME(sorted(Object.keys(map)), sorted(['FIELD_FUNCTION_ID', form.invertArg, form.listArg, 'canned-script', 'class.name']))
+    && map[form.listArg] === ids.join(ROLE_SEPARATOR)
+    && map[form.invertArg] === (invert ? INVERT_ON : '')
+    && uuidPattern.test(map.FIELD_FUNCTION_ID) && !knownFunctionIds.includes(map.FIELD_FUNCTION_ID)
+    && map['canned-script'] === form.canned && map['class.name'] === ROLE_CLASS;
 }
 
 /** FIELD_FUNCTION_ID values of an exported descriptor. */

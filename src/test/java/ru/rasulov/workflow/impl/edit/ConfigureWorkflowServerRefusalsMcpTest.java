@@ -69,7 +69,7 @@ public class ConfigureWorkflowServerRefusalsMcpTest {
                         mock(WorkflowAssigner.class), mock(WorkflowCloner.class), mock(WorkflowDraftPublisher.class),
                         mock(WorkflowReader.class), mock(WorkflowRenamer.class),
                         mock(StatusUpdater.class), mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class),
-                        mock(WorkflowConditionReader.class)),
+                        mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class)),
                         new ChangeTools(world.journalFixture.journal, world.journalFixture.guard, runner, world.journalFixture.plans, applies)));
                 String arguments = prepared.request(world).toString();
                 java.util.Map<String, String> before = new java.util.LinkedHashMap<>();
@@ -290,6 +290,27 @@ public class ConfigureWorkflowServerRefusalsMcpTest {
 
     @Test public void projectRoleConditionRejectsGroupParameter() throws Exception {
         refused(conditionRequest("project_role", "{\"roles\":[10000],\"group\":\"admins\"}"), "parameters");
+    }
+
+    @Test public void onlyReporterAndOnlyAssigneeRejectParametersFromOtherTemplates() throws Exception {
+        refused(conditionRequest("only_reporter", "{\"group\":\"admins\"}"), "only_reporter", "empty parameters");
+        refused(conditionRequest("only_assignee", "{\"invert\":false}"), "only_assignee", "empty parameters");
+        refused(conditionRequest("only_assignee", "{\"invert\":null}"), "only_assignee", "empty parameters");
+        refused(conditionRequest("only_reporter", "{\"group\":null}"), "only_reporter", "empty parameters");
+        refused(conditionRequest("only_assignee", "[]"), "only_assignee", "empty parameters");
+    }
+
+    @Test public void hideAndScriptRunnerUserConditionsRejectMalformedInput() throws Exception {
+        refused(conditionRequest("hide_transition", "{\"invert\":null}"), "hide_transition", "empty parameters");
+        refused(conditionRequest("users", "{\"userKeys\":[10000]}"), "userKeys", "strings");
+        refused(conditionRequest("user_in_fields", "{\"fieldIds\":[\"assignee\"],\"invert\":null}"), "boolean invert");
+        refused(conditionRequest("users", "{\"userKeys\":[\"nobody-known\"]}"), "UNKNOWN_USER", "nobody-known");
+        refused(conditionRequest("user_in_fields", "{\"fieldIds\":[\"customfield_987654\"]}"), "UNKNOWN_FIELD", "customfield_987654");
+    }
+
+    @Test public void scriptRunnerUserConditionsRejectParametersFromTheOtherTemplate() throws Exception {
+        refused(conditionRequest("users", "{\"fieldIds\":[\"assignee\"]}"), "accepts only userKeys");
+        refused(conditionRequest("user_in_fields", "{\"userKeys\":[\"alice\"]}"), "accepts only fieldIds");
     }
 
     private static ObjectNode conditionRequest(String template, String parameters) throws Exception {

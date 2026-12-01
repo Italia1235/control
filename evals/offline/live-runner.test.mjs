@@ -130,6 +130,8 @@ test('environment fallback, user isolation and actual max-turns loop survive the
     }
     for (const call of result.calls.filter(call => call.role === 'assistant')) {
       assert.equal(call.mcp.mcpServers['jira-control'].url, `${f.url}/rest/control/1.0/mcp`);
+      assert.ok(call.args.includes('--tools='), 'assistant enables no built-in tool');
+      assert.ok(!call.args.includes('--no-tools'), 'omp 19.3 --no-tools also drops MCP');
       assert.equal(call.mcp.mcpServers.forbidden, undefined);
     }
   } finally { await f.close(); }

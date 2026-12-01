@@ -34,13 +34,15 @@ public class WorkflowTools implements ToolProvider {
     private final WorkflowCopier copier;
     private final WorkflowValidatorReader validatorReader;
     private final WorkflowConditionReader conditionReader;
+    private final WorkflowPostFunctionReader postFunctionReader;
     @Inject public WorkflowTools(WorkflowConfigurer configurer, WorkflowStatusReader statusReader,
             WorkflowAssigner assigner, WorkflowCloner cloner, WorkflowDraftPublisher publisher,
             WorkflowReader reader, WorkflowRenamer renamer, StatusUpdater statusUpdater,
-            WorkflowCopier copier, WorkflowValidatorReader validatorReader, WorkflowConditionReader conditionReader) {
+            WorkflowCopier copier, WorkflowValidatorReader validatorReader, WorkflowConditionReader conditionReader,
+            WorkflowPostFunctionReader postFunctionReader) {
         this.configurer=configurer;this.statusReader=statusReader;this.assigner=assigner;this.cloner=cloner;this.publisher=publisher;
         this.reader=reader;this.renamer=renamer;this.statusUpdater=statusUpdater;this.copier=copier;
-        this.validatorReader=validatorReader;this.conditionReader=conditionReader;
+        this.validatorReader=validatorReader;this.conditionReader=conditionReader;this.postFunctionReader=postFunctionReader;
     }
     @Override public Map<String,ToolCall> tools() {
         Map<String,ToolCall> tools=new LinkedHashMap<>();
@@ -56,6 +58,7 @@ public class WorkflowTools implements ToolProvider {
         tools.put("update_status",args->statusUpdater.update(ToolArguments.parse(args,UpdateStatusRequest.class)));
         tools.put("get_workflow_validators",args->{ToolArguments.allowOnly(args,"workflow","version");return validatorReader.read(ToolArguments.text(args,"workflow"),ToolArguments.text(args,"version"));});
         tools.put("get_workflow_conditions",args->{ToolArguments.allowOnly(args,"workflow","version");return conditionReader.read(ToolArguments.text(args,"workflow"),ToolArguments.text(args,"version"));});
+        tools.put("get_workflow_postfunctions",args->{ToolArguments.allowOnly(args,"workflow","version");return postFunctionReader.read(ToolArguments.text(args,"workflow"),ToolArguments.text(args,"version"));});
         return tools;
     }
     private Object listStatuses(JsonNode args) {

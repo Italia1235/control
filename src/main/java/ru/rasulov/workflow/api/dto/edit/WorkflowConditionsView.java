@@ -1,5 +1,6 @@
 package ru.rasulov.workflow.api.dto.edit;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import ru.rasulov.common.api.dto.Immutables;
 
@@ -7,15 +8,19 @@ import java.util.List;
 
 /**
  * Output of {@code get_workflow_conditions}: the conditions of every transition of one version of a workflow as a tree
- * in descriptor order. Only two conditions are read into fields, each in the exact form that was captured on a stand:
- * the Jira "User in group" condition and the ScriptRunner "Project role(s) condition". Every other condition is reported
- * by its type and class only, never by its arguments.
+ * in descriptor order. Recognizes supported native Jira and ScriptRunner conditions. Other conditions are reported
+ * without their raw arguments.
  */
 public final class WorkflowConditionsView {
     /** A Jira {@code UserInGroupCondition} in the captured form. */
     public static final String GROUP = "GROUP";
     /** A ScriptRunner "Project role(s) condition" in the captured form. */
     public static final String PROJECT_ROLE = "PROJECT_ROLE";
+    public static final String ONLY_REPORTER = "ONLY_REPORTER";
+    public static final String ONLY_ASSIGNEE = "ONLY_ASSIGNEE";
+    public static final String HIDE_TRANSITION = "HIDE_TRANSITION";
+    public static final String USERS = "USERS";
+    public static final String USER_IN_FIELDS = "USER_IN_FIELDS";
     /** A nested or root group of conditions joined by AND or OR. */
     public static final String COMPOUND = "COMPOUND";
     /** Every other condition. */
@@ -77,8 +82,8 @@ public final class WorkflowConditionsView {
     /**
      * One node. {@code position} counts from 1 inside its parent (the root is 1). GROUP fills {@code group};
      * PROJECT_ROLE fills {@code roleIds}, {@code roles} and {@code inverted}; COMPOUND fills {@code operator} and
-     * {@code children}; OTHER fills {@code type}, {@code className} and {@code cannedScript}. The keys that do not
-     * apply are null.
+     * {@code children}; OTHER fills {@code type}, {@code className} and {@code cannedScript}. USERS fills
+     * {@code userKeys}, USER_IN_FIELDS fills {@code fieldIds}, and both fill {@code inverted}.
      */
     public static final class ConditionNode {
         private final int position;
@@ -92,10 +97,12 @@ public final class WorkflowConditionsView {
         private final String type;
         private final String className;
         private final String cannedScript;
+        private final List<String> userKeys;
+        private final List<String> fieldIds;
 
         private ConditionNode(int position, String kind, String operator, List<ConditionNode> children, String group,
                               List<Long> roleIds, List<RoleRef> roles, Boolean inverted, String type, String className,
-                              String cannedScript) {
+                              String cannedScript, List<String> userKeys, List<String> fieldIds) {
             this.position = position;
             this.kind = kind;
             this.operator = operator;
@@ -107,22 +114,44 @@ public final class WorkflowConditionsView {
             this.type = type;
             this.className = className;
             this.cannedScript = cannedScript;
+            this.userKeys = userKeys == null ? null : Immutables.listOf(userKeys);
+            this.fieldIds = fieldIds == null ? null : Immutables.listOf(fieldIds);
         }
 
         public static ConditionNode compound(int position, String operator, List<ConditionNode> children) {
-            return new ConditionNode(position, COMPOUND, operator, children, null, null, null, null, null, null, null);
+            return new ConditionNode(position, COMPOUND, operator, children, null, null, null, null, null, null, null, null, null);
         }
 
         public static ConditionNode group(int position, String group) {
-            return new ConditionNode(position, GROUP, null, null, group, null, null, null, null, null, null);
+            return new ConditionNode(position, GROUP, null, null, group, null, null, null, null, null, null, null, null);
         }
 
         public static ConditionNode projectRole(int position, List<Long> roleIds, List<RoleRef> roles, boolean inverted) {
-            return new ConditionNode(position, PROJECT_ROLE, null, null, null, roleIds, roles, inverted, null, null, null);
+            return new ConditionNode(position, PROJECT_ROLE, null, null, null, roleIds, roles, inverted, null, null, null, null, null);
+        }
+
+        public static ConditionNode onlyReporter(int position) {
+            return new ConditionNode(position, ONLY_REPORTER, null, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        public static ConditionNode onlyAssignee(int position) {
+            return new ConditionNode(position, ONLY_ASSIGNEE, null, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        public static ConditionNode hideTransition(int position) {
+            return new ConditionNode(position, HIDE_TRANSITION, null, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        public static ConditionNode users(int position, List<String> userKeys, boolean inverted) {
+            return new ConditionNode(position, USERS, null, null, null, null, null, inverted, null, null, null, userKeys, null);
+        }
+
+        public static ConditionNode userInFields(int position, List<String> fieldIds, boolean inverted) {
+            return new ConditionNode(position, USER_IN_FIELDS, null, null, null, null, null, inverted, null, null, null, null, fieldIds);
         }
 
         public static ConditionNode other(int position, String type, String className, String cannedScript) {
-            return new ConditionNode(position, OTHER, null, null, null, null, null, null, type, className, cannedScript);
+            return new ConditionNode(position, OTHER, null, null, null, null, null, null, type, className, cannedScript, null, null);
         }
 
         @JsonProperty("position") public int getPosition() { return position; }
@@ -133,7 +162,11 @@ public final class WorkflowConditionsView {
         @JsonProperty("group") public String getGroup() { return group; }
         @JsonProperty("roleIds") public List<Long> getRoleIds() { return roleIds; }
         @JsonProperty("roles") public List<RoleRef> getRoles() { return roles; }
-        /** PROJECT_ROLE: true when the condition allows users who are NOT members of the roles. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("userKeys") public List<String> getUserKeys() { return userKeys; }
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("fieldIds") public List<String> getFieldIds() { return fieldIds; }
+        /** True when the corresponding membership check is inverted. */
         @JsonProperty("inverted") public Boolean getInverted() { return inverted; }
         @JsonProperty("type") public String getType() { return type; }
         @JsonProperty("className") public String getClassName() { return className; }

@@ -572,10 +572,7 @@ public final class WorkflowDescriptorPatcher {
             created.getArgs().put("class.name", DescriptorFacts.UPDATE_FIELD_FUNCTION);
             created.getArgs().put("field.name", "resolution");
             created.getArgs().put("field.value", wantValue);
-            int at = functions.size();
-            for (int i = 0; i < functions.size(); i++) {
-                if (BEFORE_HISTORY.contains(DescriptorFacts.cls(functions.get(i)))) { at = i; break; }
-            }
+            int at = historyIndex(functions);
             functions.add(at, created);
         }
         diff.add("UPDATE_TRANSITION: " + label + " resolution " + describe(current) + " -> "
@@ -585,6 +582,14 @@ public final class WorkflowDescriptorPatcher {
 
     private static String describe(ResolutionRule rule) {
         return "SET".equals(rule.action()) ? "SET " + rule.value() : rule.action();
+    }
+
+    /** Where a function added to a result goes: before the first history, reindex or event function, else at the end. */
+    static int historyIndex(List<FunctionDescriptor> functions) {
+        for (int i = 0; i < functions.size(); i++) {
+            if (BEFORE_HISTORY.contains(DescriptorFacts.cls(functions.get(i)))) return i;
+        }
+        return functions.size();
     }
 
     /** Why a rule does not fit an edge (null if it fits); new-transition rules match configure_workflow. */

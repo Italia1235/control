@@ -98,7 +98,7 @@ claude mcp add --scope user --transport http jira-control https://jira.example.c
 
 ## Что можно попросить
 
-Примеры запросов; полный список из 47 инструментов — в [TOOLS.ru.md](TOOLS.ru.md).
+Примеры запросов; полный список из 49 инструментов — в [TOOLS.ru.md](TOOLS.ru.md).
 
 | Область | Примеры |
 | --- | --- |

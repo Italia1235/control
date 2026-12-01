@@ -484,7 +484,7 @@
   },
   {
     "name": "plan_field_screens",
-    "description": "Read-only. Find CREATE/EDIT/VIEW screens from the field’s actual project/issue-type contexts. Returns operations, tabs, field presence, context projects and outside-project sharing counts. Recommendations: RECOMMENDED = context projects only; CAUTION = shared outside context, so additions affect others; NOT_RECOMMENDED = default screen; ALREADY_PRESENT = no addition needed. New fields are invisible until added to screens. PROTOCOL. Skip this tool when the user named the project and issue type (or screenId) and this conversation already has the actual get_project_screens result of that project and get_screen_contents of that screenId: use edit_screen_layout dryRun for one screen or add_field_to_screens for several, take impact on other projects from otherProjects and SHARED_SCREEN, and propose no screen outside the named project. Otherwise call this right after create_custom_fields succeeded (also for EXISTS), with the customFieldId from the result, EXCEPT when any actual context has allProjects=true: for such a field, call only when the user explicitly requests screens across the instance. Then read one page without cursor, report its total/summary and project impact, and obtain scope confirmation before further pages or previews. NEVER apply screen additions without the user's confirmation of their preview; other read-only planning and dryRun=true need no prior screen consent. The user usually knows nothing about screens: explain in plain words ('the screen where an issue is created', 'the screen where it is edited and viewed'), say for which project each screen is, and say how many other projects a shared screen has. Suggest only RECOMMENDED screens by default. Offer CAUTION screens only after telling how many other projects they affect. Do NOT suggest the default screen (NOT_RECOMMENDED) yourself; but if the user explicitly asks for it, preview it, disclose how many projects it affects, and apply only after confirmation. 'All screens' in the user's words means all screens of this plan, not all screens of Jira. Results are paginated, with at most 200 screens per page. The first page already gives total and summary for all candidates before filtering. Never follow nextCursor just to count or give an overview. Read further pages only for screens going into the current add_field_to_screens preview; for RECOMMENDED screens keep recommendation=RECOMMENDED and the same fieldId. Read all pages only when the preview needs the complete selection. truncated does not mean another page exists. If continuation is rejected because the selection changed, discard the accumulated selection and restart. Never preview unseen screenIds. Then call add_field_to_screens with dryRun=true for the screens you suggest and show that preview together with one confirmation question, in ONE message: do not first ask 'shall I add it?' and only afterwards show the preview. Apply only via start_operation with {toolName, arguments:{dryRun:false, planId}}; never directly. Call plan_field_screens separately for every field, even when fields were created together in the same contexts: whether a field is already present can differ. Build each field's selected screenId set from its own plan and the requested operations. Group fields in one add_field_to_screens call with fieldIds only when their selected screenId sets are identical; otherwise use separate calls. Never take the union of different fields' screen sets: every field is added to every screen in the call. The dry run shows per field what is really on each screen.",
+    "description": "Read-only. Find CREATE/EDIT/VIEW screens from the field’s actual project/issue-type contexts. Returns operations, tabs, field presence, context projects and outside-project sharing counts. With anchorFieldId it also returns, for every screen, where the field and the anchor stand and where to put the field. With projects and exclude it narrows the selection to the pairs of project × issue type the user named. Recommendations: RECOMMENDED = context projects only; CAUTION = shared outside context, so additions affect others; NOT_RECOMMENDED = default screen; ALREADY_PRESENT = no addition needed. New fields are invisible until added to screens. PROTOCOL. Skip this tool when the user named the project and issue type (or screenId) and this conversation already has the actual get_project_screens result of that project and get_screen_contents of that screenId: use edit_screen_layout dryRun for one screen or add_field_to_screens for several, take impact on other projects from otherProjects and SHARED_SCREEN, and propose no screen outside the named project. Otherwise call this right after create_custom_fields succeeded (also for EXISTS), with the customFieldId from the result, EXCEPT when any actual context has allProjects=true: for such a field, call only when the user explicitly requests screens across the instance or names the projects (pass their keys in projects; exclude may drop pairs), and then the plan covers only the pairs that filter keeps. Then read one page without cursor, report its total/summary and project impact, and obtain scope confirmation before further pages or previews. NEVER apply screen additions without the user's confirmation of their preview; other read-only planning and dryRun=true need no prior screen consent. The user usually knows nothing about screens: explain in plain words ('the screen where an issue is created', 'the screen where it is edited and viewed'), say for which project each screen is, and say how many other projects a shared screen has. Suggest only RECOMMENDED screens by default. Offer CAUTION screens only after telling how many other projects they affect. Do NOT suggest the default screen (NOT_RECOMMENDED) yourself; but if the user explicitly asks for it, preview it, disclose how many projects it affects, and apply only after confirmation. 'All screens' in the user's words means all screens of this plan, not all screens of Jira. Results are paginated, with at most 200 screens per page. The first page already gives total and summary for all screens of the selection (after the projects and exclude filter, before the recommendation filter). Never follow nextCursor just to count or give an overview. Read further pages only for screens going into the current add_field_to_screens preview; for RECOMMENDED screens keep recommendation=RECOMMENDED and the same fieldId. Read all pages only when the preview needs the complete selection. truncated does not mean another page exists. POSITIONS. To place a field right after another one (the anchor) on many screens, call this tool once with anchorFieldId (customfield_N, bare N or a system id such as summary; never a name) instead of reading screens one by one with get_screen_contents. Every screen then has fieldPlacement and anchorPlacement ({tabId, tabName, position}, null when absent), placementStatus and targetPlacement; summary.placement counts the whole selection, not one page. placementStatus: MISSING = the field is not on the screen; OK_AFTER_ANCHOR = the anchor is there and the field is the next one after it on the same tab; OK_FIRST_NO_ANCHOR = no anchor on the screen and the field is the first one on the first tab; MISPLACED = any other case, including the field on another tab than the anchor. targetPlacement ({tab, place, anchor?}, tab is the tab id as text; targetTabName is the tab name for the user) is set for MISSING and MISPLACED and is null otherwise. For MISSING screens screenId plus targetPlacement is a ready add_field_to_screens screens[] element. For MISPLACED screens the field is already there, so a plain add_field_to_screens would report ALREADY_PRESENT without moving it: to bring many screens to this rule (add where MISSING, move where MISPLACED) call add_field_to_screens ONCE with ensurePlacement=true, placement {anchor: the same anchorFieldId, fallback: FIRST gives exactly the OK_FIRST_NO_ANCHOR rule above, LAST puts the field last on the first tab} and screens[] of the bare screenIds of this plan; edit_screen_layout stays for ONE screen. A screen without tabs is MISSING with a null target and the reason 'Screen has no tabs.'. projects (exact project keys) keeps only the pairs of those projects; exclude ([{project, issueTypes:[exact names or ids]}]) drops pairs; a screen stays when at least one kept pair uses it. usedByExcluded=true means a dropped pair of the field's contexts uses the screen too, so changing it reaches them. filter.projectsWithoutContext lists asked projects that the field's contexts do not reach; filter.excludedScreens counts the screens left out. projectsInContext*, projectsOutsideContext*, issueTypes, recommendation and reasons always describe the whole screen, not the filter. Positions are Jira's native values, the same as in get_screen_contents. If continuation is rejected because the selection changed, discard the accumulated selection and restart. Never preview unseen screenIds. Then call add_field_to_screens with dryRun=true for the screens you suggest and show that preview together with one confirmation question, in ONE message: do not first ask 'shall I add it?' and only afterwards show the preview. Apply only via start_operation with {toolName, arguments:{dryRun:false, planId}}; never directly. Call plan_field_screens separately for every field, even when fields were created together in the same contexts: whether a field is already present can differ. Build each field's selected screenId set from its own plan and the requested operations. Group fields in one add_field_to_screens call with fieldIds only when their selected screenId sets are identical; otherwise use separate calls. Never take the union of different fields' screen sets: every field is added to every screen in the call. The dry run shows per field what is really on each screen.",
     "annotations": {
       "title": "Подбор экранов для поля",
       "readOnlyHint": true,
@@ -495,17 +495,64 @@
       "properties": {
         "fieldId": {
           "type": "string",
-          "description": "customFieldId from the create_custom_fields result, e.g. customfield_10123. Call separately per field. First-page total/summary cover all candidates; follow nextCursor only for screens needed in the current preview, not for counts or an overview. The same call repeats the same answer unless contexts or screens changed."
+          "description": "customFieldId from the create_custom_fields result, e.g. customfield_10123. Call separately per field. First-page total/summary cover all screens of the selection; follow nextCursor only for screens needed in the current preview, not for counts or an overview. The same call repeats the same answer unless contexts or screens changed."
         },
         "cursor": {
           "type": "string",
           "minLength": 1,
-          "description": "Opaque nextCursor from the preceding page. Keep the same fieldId and recommendation. If the selection changed, restart without cursor."
+          "description": "Opaque nextCursor from the preceding page. Keep the same fieldId, recommendation, anchorFieldId, projects and exclude. If the selection changed, restart without cursor."
         },
         "recommendation": {
           "type": "string",
           "enum": ["RECOMMENDED"],
           "description": "Optional. Return only RECOMMENDED screens. Omit to enumerate all recommendations."
+        },
+        "anchorFieldId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional. The field that fieldId must stand right after: customfield_N, bare N or a system field id such as summary; never a name; not fieldId itself. Adds fieldPlacement, anchorPlacement, placementStatus, targetPlacement and targetTabName to every screen and summary.placement."
+        },
+        "projects": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional. Exact project keys, each once, at most 100: only the pairs of these projects × issue types are planned. A key that does not exist is an error."
+        },
+        "exclude": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Exact project key."
+              },
+              "issueTypes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "Exact names or ids of issue types of that project, at most 50."
+              }
+            },
+            "required": [
+              "project",
+              "issueTypes"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Optional. Pairs of project × issue type to leave out, at most 100 elements; with or without projects. A project or an issue type that does not exist, or is not an issue type of that project, is an error."
         }
       },
       "required": [
@@ -516,7 +563,7 @@
   },
   {
     "name": "add_field_to_screens",
-    "description": "Multi-screen field additions. For any ONE-screen layout request use edit_screen_layout instead, including add-only requests; never split a combined add/move/remove change into separate plans. Add custom fields or system fields (assignee, reporter, priority, duedate, labels, components and other fields Jira can place on a screen) to proposed screens for preview; apply only to screens the user confirmed. For custom fields take the screenId values from plan_field_screens. A system field has no contexts, so plan_field_screens does not apply to it: take screenId from get_project_screens of the project the user named, or a screenId the user gave; match a screen named by the user by its exact name, and if none or several match, show the candidates and ask. A screen read from get_project_screens may be shared with other projects: say so in the preview. Every field of fieldIds goes to every screen of screens, in the chosen tab: the tab given for that screen (exact id or name, case-insensitive), or the first tab when tab is omitted. Optional place is FIRST, LAST, BEFORE or AFTER; omitted place defaults to LAST (the end of the tab). BEFORE and AFTER require a nonblank anchor: an exact fieldId in that target tab, not a field name. Read get_screen_contents and all its pages to obtain the anchor fieldId; a bare numeric custom field id is normalized to customfield_N. Multiple fields added AFTER the same anchor preserve fieldIds request order. UNKNOWN_ANCHOR fails only that screen; independent valid screens can still succeed. Use a tab only if the user named it; an unknown tab fails with UNKNOWN_TAB and lists the screen's tabs. A new tab cannot be created: say so if asked. A screen that already has a field anywhere is reported as ALREADY_PRESENT for that field and not changed or moved. Each field has its own result for each screen. Use dryRun=true first, show the result to the user, and keep its planId. Apply only via start_operation with {toolName, arguments:{dryRun:false, planId}}; never directly. Preview proposed screens before asking for agreement; no prior screen consent is needed for dryRun=true. One message contains all successful previews in the next executable batch and one confirmation question. Confirmation covers only those shown previews; preview any later split parts and obtain confirmation before applying them. A changed request needs a new preview and confirmation. Never apply to unconfirmed screens; a field is never put on screens automatically. Plan each custom field separately with plan_field_screens and build its selected screenId set from its own plan and the requested operations. Group fields in one call only when their selected screenId sets are identical; identical contexts alone are not sufficient. Fields that need different screens go in separate calls. At most 50 fields and 100 screens per call, and at most 500 additions (fields times screens): split a bigger request. A field id that does not exist, cannot be placed on a screen, or is listed twice refuses the whole call and nothing is changed. Calls do not overlap: if the tool answers that another call is running, wait and retry the same request. A per-screen UNKNOWN means the write may have been applied: read the screen and say so. NOT_ATTEMPTED screens were not started because an earlier screen failed in Jira. Never say a failed or partial call changed nothing; ask for a new preview before any retry. EXAMPLES: {\"fieldIds\":[\"customfield_10123\",\"customfield_10124\"],\"dryRun\":true,\"screens\":[{\"screenId\":10103},{\"screenId\":10104,\"tab\":\"Details\"}]}. The ids come from plan_field_screens, get_project_screens or the user, never from memory. ERRORS. On FAILED, use errorCode, message and suggestions to fix the request or ask; never guess.",
+    "description": "Multi-screen field additions. For any ONE-screen layout request use edit_screen_layout instead, including add-only requests; never split a combined add/move/remove change into separate plans. Add custom fields or system fields (assignee, reporter, priority, duedate, labels, components and other fields Jira can place on a screen) to proposed screens for preview; apply only to screens the user confirmed. For custom fields take the screenId values from plan_field_screens. A system field has no contexts, so plan_field_screens does not apply to it: take screenId from get_project_screens of the project the user named, or a screenId the user gave; match a screen named by the user by its exact name, and if none or several match, show the candidates and ask. A screen read from get_project_screens may be shared with other projects: say so in the preview. Every field of fieldIds goes to every screen of screens, in the chosen tab: the tab given for that screen (exact id or name, case-insensitive), or the first tab when tab is omitted. Optional place is FIRST, LAST, BEFORE or AFTER; omitted place defaults to LAST (the end of the tab). BEFORE and AFTER require a nonblank anchor: an exact fieldId in that target tab, not a field name. For ONE screen read get_screen_contents and all its pages to obtain the anchor fieldId. For MANY screens of a custom field take the anchor and the tab from plan_field_screens with anchorFieldId: for a MISSING screen its targetPlacement plus screenId is a ready screens[] element, so do not read the screens one by one; when the field must also be moved on MISPLACED screens use ensurePlacement (below). A bare numeric custom field id is normalized to customfield_N. Multiple fields added AFTER the same anchor preserve fieldIds request order. UNKNOWN_ANCHOR fails only that screen; independent valid screens can still succeed. Give a tab only if the user named it or plan_field_screens returned it in targetPlacement (for a request to put the field right after another one, that is the tab of the anchor); otherwise omit tab. An unknown tab fails with UNKNOWN_TAB and lists the screen's tabs. A new tab cannot be created: say so if asked. In a call without ensurePlacement a screen that already has a field anywhere is reported as ALREADY_PRESENT for that field and not changed or moved. ENSURE PLACEMENT: to put ONE field right under an anchor field on MANY screens, where it is absent and where it already stands elsewhere, call this tool once with ensurePlacement=true, placement {anchor, fallback} and screens[] that are only {screenId} taken from plan_field_screens (the server works out the tab and the place, so give no tab, place or anchor in screens[]); never write such screens one by one with edit_screen_layout or in repeated previews. The anchor is a custom field id (customfield_N or bare N) or a system field id such as summary, never a name and never the field itself, and fallback is FIRST or LAST: where the field goes on a screen that has no anchor (the first or the last position of the first tab). The rule for each screen: with the anchor on the screen the field goes right after it on the anchor's tab, without the anchor it goes by fallback to the first tab. In ensurePlacement mode ALREADY_PRESENT is not reported; the statuses are WOULD_ADD/ADDED (the field was absent), WOULD_MOVE/MOVED (it stands on the screen but not in its place, also on another tab) and ALREADY_OK (it is in place, nothing is written). WOULD_ADD, WOULD_MOVE, ADDED and MOVED carry to {tabId, tabName, place, anchor}, and WOULD_MOVE, MOVED and ALREADY_OK carry from {tabId, tabName, position}, the position being Jira's native value as in get_screen_contents. A screen without tabs fails with UNKNOWN_TAB, and a screen without the anchor is not an error. The mode takes exactly one fieldId and each screen once, at most 200 screens per call, and a preview with no WOULD_ADD and no WOULD_MOVE has no planId. The preview binds the layout of every screen of the call: any change of a screen before the apply gives PREVIEW_STALE and writes nothing. A field that has to move is taken out and inserted again: if Jira fails in between, the screen is read back and the result is FAILED (the field was returned to its place), MOVED (the move had been saved) or UNKNOWN (read the screen), and the later screens are NOT_ATTEMPTED. Each field has its own result for each screen. Use dryRun=true first, show the result to the user, and keep its planId. Apply only via start_operation with {toolName, arguments:{dryRun:false, planId}}; never directly. Preview proposed screens before asking for agreement; no prior screen consent is needed for dryRun=true. One message contains all successful previews in the next executable batch and one confirmation question. Confirmation covers only those shown previews; preview any later split parts and obtain confirmation before applying them. A changed request needs a new preview and confirmation. Never apply to unconfirmed screens; a field is never put on screens automatically. Plan each custom field separately with plan_field_screens and build its selected screenId set from its own plan and the requested operations. Group fields in one call only when their selected screenId sets are identical; identical contexts alone are not sufficient. Fields that need different screens go in separate calls. At most 50 fields and 100 screens per call (200 screens with ensurePlacement, which takes one field), and at most 500 additions (fields times screens): split a bigger request. A field id that does not exist, cannot be placed on a screen, or is listed twice refuses the whole call and nothing is changed. Calls do not overlap: if the tool answers that another call is running, wait and retry the same request. A per-screen UNKNOWN means the write may have been applied: read the screen and say so. NOT_ATTEMPTED screens were not started because an earlier screen failed in Jira. Never say a failed or partial call changed nothing; ask for a new preview before any retry. EXAMPLES: {\"fieldIds\":[\"customfield_10123\",\"customfield_10124\"],\"dryRun\":true,\"screens\":[{\"screenId\":10103},{\"screenId\":10104,\"tab\":\"Details\"}]} and, to put customfield_10123 right under customfield_10125 on many screens (first where the anchor is absent): {\"fieldIds\":[\"customfield_10123\"],\"dryRun\":true,\"ensurePlacement\":true,\"placement\":{\"anchor\":\"customfield_10125\",\"fallback\":\"FIRST\"},\"screens\":[{\"screenId\":10103},{\"screenId\":10104}]}. The ids come from plan_field_screens, get_project_screens or the user, never from memory. ERRORS. On FAILED, use errorCode, message and suggestions to fix the request or ask; never guess.",
     "annotations": {
       "title": "Добавление полей на экраны",
       "readOnlyHint": false,
@@ -544,7 +591,7 @@
         "screens": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 100,
+          "maxItems": 200,
           "items": {
             "type": "object",
             "properties": {
@@ -554,7 +601,7 @@
               },
               "tab": {
                 "type": "string",
-                "description": "Optional exact id or name (case-insensitive) of an existing tab of that screen, only if the user named it. Omit for the first tab. A new tab cannot be created."
+                "description": "Optional exact id or name (case-insensitive) of an existing tab of that screen: the tab the user named, or the tab id from targetPlacement of plan_field_screens. Otherwise omit it for the first tab. A new tab cannot be created."
               },
               "place": {
                 "type": "string",
@@ -572,7 +619,29 @@
             ],
             "additionalProperties": false
           },
-          "description": "The screens to add the field to: only those the user agreed to; at most 100."
+          "description": "The screens to add the field to: only those the user agreed to; at most 100, or at most 200 with ensurePlacement."
+        },
+        "ensurePlacement": {
+          "type": "boolean",
+          "description": "Optional. true puts the ONE field of fieldIds right under placement.anchor on every screen of screens: added where it is absent, moved where it stands elsewhere, left where it already is in place. Needs placement, exactly one fieldId and screens that are only {screenId}. Omit it for the plain add."
+        },
+        "placement": {
+          "type": "object",
+          "properties": {
+            "anchor": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Id of the field that the placed field goes right after: customfield_N, bare N, or a system field id such as summary; not a name and not the field itself."
+            },
+            "fallback": {
+              "type": "string",
+              "enum": ["FIRST", "LAST"],
+              "description": "Where the field goes on a screen that has no anchor: first or last on the first tab."
+            }
+          },
+          "required": ["anchor", "fallback"],
+          "additionalProperties": false,
+          "description": "Required with ensurePlacement=true and refused without it: the one rule for every screen of the call."
         }
       },
       "required": ["dryRun", "fieldIds", "screens"],

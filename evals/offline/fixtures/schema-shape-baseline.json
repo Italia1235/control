@@ -350,6 +350,21 @@
           "path": "$",
           "kind": "root",
           "keywordPaths": []
+        },
+        {
+          "path": "$.properties.exclude.items",
+          "kind": "array-object-item",
+          "keywordPaths": []
+        },
+        {
+          "path": "$.properties.exclude.items.properties.issueTypes.items",
+          "kind": "array-item",
+          "keywordPaths": []
+        },
+        {
+          "path": "$.properties.projects.items",
+          "kind": "array-item",
+          "keywordPaths": []
         }
       ],
       "findings": [],

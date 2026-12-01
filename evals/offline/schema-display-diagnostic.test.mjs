@@ -90,7 +90,8 @@ test('faithful rendering recursively preserves the flat transition object, its n
   assert.equal(entry(rendered, `${transition}.properties.fromAny`).displayType, 'boolean');
   assert.deepEqual(entry(rendered, `${rules}.screen`).keywords.type, ['string', 'object']);
   assert.deepEqual(entry(rendered, `${rules}.addValidators.items.properties.template`).keywords.enum, ['comment_required', 'required_fields']);
-  assert.deepEqual(entry(rendered, `${rules}.addConditions.properties.rules.items.properties.template`).keywords.enum, ['group', 'project_role']);
+  assert.deepEqual(entry(rendered, `${rules}.addConditions.properties.rules.items.properties.template`).keywords.enum,
+    ['group', 'project_role', 'only_reporter', 'only_assignee', 'hide_transition', 'users', 'user_in_fields']);
   assert.match(rendered.text, /resolution\.properties\.action.*enum=\["SET","CLEAR"\]/u);
 });
 
