@@ -2,7 +2,9 @@ package ru.rasulov.customfields.impl;
 
 import com.atlassian.beehive.ClusterLock;
 import com.atlassian.beehive.ClusterLockService;
+import com.atlassian.jira.config.ConstantsManager;
 import com.atlassian.jira.config.IssueTypeManager;
+import com.atlassian.jira.event.type.EventTypeManager;
 import com.atlassian.jira.issue.CustomFieldManager;
 import com.atlassian.jira.issue.customfields.CustomFieldSearcher;
 import com.atlassian.jira.issue.customfields.CustomFieldType;
@@ -12,13 +14,19 @@ import com.atlassian.jira.issue.fields.config.FieldConfig;
 import com.atlassian.jira.issue.fields.config.FieldConfigScheme;
 import com.atlassian.jira.issue.fields.config.manager.FieldConfigSchemeManager;
 import com.atlassian.jira.issue.issuetype.IssueType;
+import com.atlassian.jira.issue.link.IssueLinkManager;
+import com.atlassian.jira.issue.link.IssueLinkTypeManager;
 import com.atlassian.jira.permission.GlobalPermissionKey;
 import com.atlassian.jira.plugin.customfield.CustomFieldSearcherModuleDescriptor;
 import com.atlassian.jira.project.Project;
 import com.atlassian.jira.project.ProjectManager;
 import com.atlassian.jira.security.GlobalPermissionManager;
 import com.atlassian.jira.security.JiraAuthenticationContext;
+import com.atlassian.jira.security.groups.GroupManager;
+import com.atlassian.jira.security.roles.ProjectRoleManager;
 import com.atlassian.jira.user.ApplicationUser;
+import com.atlassian.jira.user.util.UserManager;
+import ru.rasulov.common.impl.lookup.GroundingCatalog;
 import ru.rasulov.common.api.dto.field.context.ContextDefinition;
 import ru.rasulov.common.api.dto.field.CreateCustomFieldsRequest;
 import ru.rasulov.common.api.dto.field.CreateCustomFieldsResponse;
@@ -203,6 +211,13 @@ public final class JiraMocks {
         public final OptionsManager optionsManager;
         public final ProjectManager projectManager = mock(ProjectManager.class);
         public final IssueTypeManager issueTypeManager = mock(IssueTypeManager.class);
+        public final ConstantsManager constantsManager = mock(ConstantsManager.class);
+        public final IssueLinkTypeManager linkTypeManager = mock(IssueLinkTypeManager.class);
+        public final IssueLinkManager linkManager = mock(IssueLinkManager.class);
+        public final EventTypeManager eventTypeManager = mock(EventTypeManager.class);
+        public final UserManager userManager = mock(UserManager.class);
+        public final GroupManager groupManager = mock(GroupManager.class);
+        public final ProjectRoleManager projectRoleManager = mock(ProjectRoleManager.class);
         public final FieldConfigSchemeManager schemeManager = mock(FieldConfigSchemeManager.class);
         public final ContextSchemeFactory schemeFactory = mock(ContextSchemeFactory.class);
         public final ClusterLock lock = mock(ClusterLock.class);
@@ -216,6 +231,8 @@ public final class JiraMocks {
         public final java.util.function.Function<CreatedFieldReadback, CustomFieldCreatorImpl> creators;
         /** Reports a match by default; a test overrides {@code read} to simulate Jira storing something else. */
         public final CreatedFieldReadback readback = mock(CreatedFieldReadback.class);
+        public final com.atlassian.jira.issue.fields.config.manager.PrioritySchemeManager prioritySchemeManager =
+                mock(com.atlassian.jira.issue.fields.config.manager.PrioritySchemeManager.class);
         public final LookupServiceImpl lookup;
 
         /** The production readback over this wiring's Jira managers; only the Jira API boundary is mocked. */
@@ -295,7 +312,9 @@ public final class JiraMocks {
                     ru.rasulov.common.impl.TestLinks.links(), reader);
             this.creator = creators.apply(this.readback);
             this.lookup = new LookupServiceImpl(guard, new ProjectCatalog(projectManager),
-                    new IssueTypeCatalog(issueTypeManager));
+                    new IssueTypeCatalog(issueTypeManager),
+                    new GroundingCatalog(constantsManager, linkTypeManager, linkManager, eventTypeManager,
+                            userManager, groupManager, projectRoleManager, projectManager, prioritySchemeManager));
         }
     }
 }

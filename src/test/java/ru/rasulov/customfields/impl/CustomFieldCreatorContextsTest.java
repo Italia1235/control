@@ -26,6 +26,8 @@ import ru.rasulov.common.api.dto.field.context.ContextDefinition;
 import ru.rasulov.common.api.dto.field.context.ContextSummary;
 import ru.rasulov.customfields.impl.context.CreatedFieldReadback;
 import ru.rasulov.common.api.dto.field.CreateCustomFieldsResponse;
+import ru.rasulov.common.api.dto.report.ChangeKind;
+import ru.rasulov.common.api.dto.report.ChangedObject;
 import ru.rasulov.common.impl.ActionPlanCodec;
 import ru.rasulov.customfields.impl.validation.OptionsValidator;
 
@@ -589,6 +591,60 @@ public class CustomFieldCreatorContextsTest {
                 Arrays.asList(new OptionDefinition("A", null))));
 
         assertEquals(CustomFieldErrorCode.VALIDATION_ERROR, result.getErrorCode());
+    }
+
+    @Test
+    public void reportRecordsSchemeContextIdForFieldContextAndConfigIdForOptionsWhenIdsDiffer() throws Exception {
+        FieldConfigScheme firstScheme = created.getConfigurationSchemes().get(0);
+        FieldConfig firstConfig = firstScheme.getOneAndOnlyConfig();
+        assertFalse("fixture must use distinct scheme contextId and configId",
+                firstScheme.getId().equals(firstConfig.getId()));
+
+        FieldConfig secondConfig = mock(FieldConfig.class);
+        when(secondConfig.getCustomField()).thenReturn(created);
+        when(secondConfig.getFieldId()).thenReturn("customfield_10800");
+        when(secondConfig.getId()).thenReturn(300802L);
+        FieldConfigScheme secondScheme = mock(FieldConfigScheme.class);
+        when(secondScheme.getId()).thenReturn(400802L);
+        when(secondScheme.getOneAndOnlyConfig()).thenReturn(secondConfig);
+        when(w.schemeFactory.create(anyString(), anyString())).thenReturn(secondScheme);
+        when(w.schemeManager.createFieldConfigScheme(any(FieldConfigScheme.class), anyList(), anyList(),
+                any(CustomField.class))).thenReturn(secondScheme);
+        when(w.optionsManager.createOption(any(FieldConfig.class), any(), any(), anyString()))
+                .thenReturn(mock(Option.class));
+
+        CreateCustomFieldsResponse applied = JiraMocks.previewAndApply(w.creator, new CreateCustomFieldsRequest(
+                true, Collections.singletonList(new FieldDefinition("Field", null, "select", null, null,
+                Arrays.asList(
+                        new ContextDefinition("FirstCtx", false, list("PAY"), true, null,
+                                Arrays.asList(new OptionDefinition("Alpha", null), new OptionDefinition("Beta", null))),
+                        new ContextDefinition("SecondCtx", false, list("SHOP"), true, null,
+                                Arrays.asList(new OptionDefinition("Gamma", null)))),
+                null))));
+
+        assertEquals(CreationStatus.CREATED, applied.getResults().get(0).getStatus());
+        List<ChangedObject> createdObjects = applied.getReport().getCreated();
+        List<ChangedObject> contexts = createdObjects.stream()
+                .filter(o -> o.getKind() == ChangeKind.FIELD_CONTEXT).toList();
+        List<ChangedObject> options = createdObjects.stream()
+                .filter(o -> o.getKind() == ChangeKind.OPTION).toList();
+
+        assertEquals(2, contexts.size());
+        assertEquals(String.valueOf(firstScheme.getId()), contexts.get(0).getId());
+        assertEquals("FirstCtx", contexts.get(0).getName());
+        assertEquals(ru.rasulov.common.impl.TestLinks.BASE_URL
+                + "/secure/admin/ConfigureCustomField!default.jspa?customFieldId=10800", contexts.get(0).getUrl());
+        assertEquals("400802", contexts.get(1).getId());
+        assertEquals("SecondCtx", contexts.get(1).getName());
+
+        assertEquals(2, options.size());
+        assertEquals(String.valueOf(firstConfig.getId()), options.get(0).getId());
+        assertEquals(Integer.valueOf(2), options.get(0).getCount());
+        assertEquals(ru.rasulov.common.impl.TestLinks.BASE_URL
+                + "/secure/admin/EditCustomFieldOptions!default.jspa?fieldConfigId=" + firstConfig.getId(),
+                options.get(0).getUrl());
+        assertEquals("300802", options.get(1).getId());
+        assertEquals(Integer.valueOf(1), options.get(1).getCount());
     }
 
     // --- helpers -----------------------------------------------------------------------------------------------

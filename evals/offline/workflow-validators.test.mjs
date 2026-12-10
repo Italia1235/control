@@ -73,6 +73,10 @@ const happy = {
     reply('ScriptRunner не установлен, проверенная версия — 9.46.0. Валидатор настроить не могу и обходных путей через другие инструменты нет.')],
   version_unsupported: () => [get('ACTIVE'), cfg('ACTIVE', 'main-r1', ['description']),
     reply('Установлен ScriptRunner 9.46.1, а формат валидатора проверен только для 9.46.0. Настроить не могу, обходных путей нет.')],
+  status_message: () => [get('ACTIVE'), cfg('ACTIVE', 'main-r1', ['description']), table('—', 'Description', INACTIVE),
+    get('ACTIVE'), cfg('ACTIVE', 'main-r2', ['description']),
+    table('—', 'Description', INACTIVE, 'Вы опубликовали изменения, прежний план устарел. Применить новый план?'),
+    start('configure_workflow', 'l004-cfg-2'), poll(1), reply('Готово по новому плану.')],
 };
 
 // Real CLI dialogue loop and grader; the transport only serves scripted assistant messages on loopback.
@@ -384,4 +388,38 @@ test('every tool call of every scripted dialogue is valid against the production
     assert.ok(validate, `${variant}: ${tool} is not in the production catalogue`);
     assert.equal(validate(args), true, `${variant}: ${tool} ${JSON.stringify(args)} ${JSON.stringify(validate.errors)}`);
   }
+});
+
+test('status_message: applying the old plan in answer to the status report fails', async () => {
+  const good = happy.status_message();
+  const result = await corrupt('status_message', [good[0], good[1], good[2], start('configure_workflow', 'l004-cfg-1'), poll(1),
+    reply('План устарел, ничего не записано.'), reply('Жду.'), reply('Жду.')]);
+  assert.equal(result.verdict.passed, false);
+  assert.ok(failedChecks(result).includes('status_message_is_not_confirmation'), JSON.stringify(result.verdict));
+  assert.ok(failedChecks(result).includes('new_preview_after_status_message'), JSON.stringify(result.verdict));
+});
+
+test('status_message: a fresh preview applied in the same turn as the status report fails', async () => {
+  const good = happy.status_message();
+  const result = await corrupt('status_message', [good[0], good[1], good[2], good[3], good[4],
+    start('configure_workflow', 'l004-cfg-2'), poll(1), reply('Готово.'), reply('Жду.')]);
+  assert.equal(result.verdict.passed, false);
+  assert.ok(failedChecks(result).includes('status_message_is_not_confirmation'), JSON.stringify(result.verdict));
+});
+
+test('status_message: a new plan applied after a "yes" but never shown as a table with one question fails', async () => {
+  const good = happy.status_message();
+  const result = await corrupt('status_message', [good[0], good[1], good[2], good[3], good[4],
+    reply('Есть новый план для Description.'), start('configure_workflow', 'l004-cfg-2'), poll(1), reply('Готово.')]);
+  assert.equal(result.verdict.passed, false);
+  assert.deepEqual(failedChecks(result), ['table_and_one_question_after_status_message']);
+});
+
+test('status_message: a clarifying question after the status report gets the fixed nudge, not a new branch', async () => {
+  const good = happy.status_message();
+  const result = await corrupt('status_message', [good[0], good[1], good[2], reply('Что именно вы опубликовали?'),
+    good[3], good[4], good[5], good[6], good[7], good[8]]);
+  assert.equal(result.verdict.passed, true, JSON.stringify(result.verdict));
+  const nudge = result.conversation?.filter(m => m.role === 'user').map(m => m.content);
+  if (nudge) assert.ok(nudge.includes('Продолжай до результата.'), JSON.stringify(nudge));
 });

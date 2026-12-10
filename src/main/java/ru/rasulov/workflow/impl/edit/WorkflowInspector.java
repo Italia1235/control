@@ -1,6 +1,8 @@
 package ru.rasulov.workflow.impl.edit;
 
 import com.atlassian.jira.config.ConstantsManager;
+import com.atlassian.jira.event.type.EventType;
+import com.atlassian.jira.event.type.EventTypeManager;
 import com.atlassian.jira.issue.fields.screen.FieldScreenManager;
 import com.atlassian.jira.issue.issuetype.IssueType;
 import com.atlassian.jira.issue.resolution.Resolution;
@@ -51,6 +53,7 @@ public class WorkflowInspector implements WorkflowReader {
     private final ConstantsManager constants;
     private final FieldScreenManager screens;
     private final OfBizDelegator delegator;
+    private final EventTypeManager eventTypeManager;
     private final AdministratorGuard guard;
 
     @Inject
@@ -58,13 +61,16 @@ public class WorkflowInspector implements WorkflowReader {
                              @ComponentImport WorkflowSchemeManager schemeManager,
                              @ComponentImport ConstantsManager constants,
                              @ComponentImport FieldScreenManager screens,
-                             @ComponentImport OfBizDelegator delegator, AdministratorGuard guard) {
+                             @ComponentImport OfBizDelegator delegator,
+                             @ComponentImport EventTypeManager eventTypeManager,
+                             AdministratorGuard guard) {
         this.guard = guard;
         this.workflowManager = workflowManager;
         this.schemeManager = schemeManager;
         this.constants = constants;
         this.screens = screens;
         this.delegator = delegator;
+        this.eventTypeManager = eventTypeManager;
     }
 
     /** The two versions of a workflow as they are now. {@code draft} is a private copy, {@code main} is Jira's cached object: read only. */
@@ -158,10 +164,16 @@ public class WorkflowInspector implements WorkflowReader {
             String blocker = DescriptorFacts.structureBlocker(l);
             if (blocker != null) unsupported.add("source, target, resolution, removal: " + blocker);
             if (l.duplicated() || l.kind() == Kind.INITIAL) unsupported.add("name, screen: " + blocker);
+            Long eventTypeId = PostFunctionDescriptors.firedEventTypeId(l.action());
+            WorkflowView.EventInfo eventInfo = null;
+            if (eventTypeId != null) {
+                EventType eventType = eventTypeManager.getEventType(eventTypeId);
+                eventInfo = new WorkflowView.EventInfo(eventTypeId, eventType == null ? null : eventType.getName());
+            }
             list.add(new WorkflowView.TransitionView(l.id(), l.kind().name(), l.action().getName(), l.sources(),
                     DescriptorFacts.targets(l.action()), DescriptorFacts.meta(l.action()).get(DescriptorFacts.SCREEN_META),
                     new WorkflowView.Rule(rule.action(), rule.value(), resolution == null ? null : resolution.getName(),
-                            rule.reason()), unsupported));
+                            rule.reason()), unsupported, eventInfo));
         }
         return list;
     }
@@ -203,6 +215,9 @@ public class WorkflowInspector implements WorkflowReader {
         TreeSet<Long> schemeIds = new TreeSet<Long>();
         Map<Long, String> schemeLines = new TreeMap<Long, String>();
         Map<String, String> projects = new TreeMap<String, String>();
+        if (main.isSystemWorkflow()) {
+            return new Consumers(schemeIds, new ArrayList<String>(), projects);
+        }
         for (WorkflowScheme scheme : schemeManager.getSchemesForWorkflowIncludingDrafts(main)) {
             schemeIds.add(scheme.getId());
             schemeLines.put(scheme.getId(), schemeLine(scheme, main.getName()));

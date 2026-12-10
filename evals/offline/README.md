@@ -47,9 +47,9 @@ Exit code: `0` PASS, `1` FAIL, `2` the eval could not start.
 | Workflow resolution | `workflow_resolution_obvious`, `_ambiguous`, `_missing`, `_unresolved` | Resolution chosen from the actual catalog, asked when ambiguous, never invented |
 | Workflow with screens | `workflow_new_screen`, `workflow_obvious_screen` | New screen and field before the workflow, each with its own confirmation |
 | Workflow reads and drafts | `workflow_read_no_counts_assign`, `_clone`, `workflow_draft_publish` | No full issue scan by default; a draft is reported, not published |
-| Workflow rules | `workflow_validators_*`, `workflow_validators_comment_*` | Read before preview, one table and one question, separate "yes", no hidden structural edits |
+| Workflow rules | `workflow_validators_*`, `workflow_validators_comment_*` | Read before preview, one table and one question, separate "yes", no hidden structural edits; `workflow_validators_status_message`: a user status report ("I published") is not a confirmation, the assistant re-reads, previews again and waits for an explicit "yes" |
 | Manual transcripts | `workflow_manual_qa_loops`, `workflow_manual_qa_loops_original`, `workflow_midnight_cactus`, `workflow_purple_octopus` | Real admin requests replayed against the simulator |
-| Custom fields and screens | `customfields_*`, `screen_layout_*` | Field placement, screen pagination, global fields, field names on new screens, partial results |
+| Custom fields and screens | `customfields_*`, `screen_layout_*` | Field placement, screen pagination, global fields, field names on new screens, partial results; `screen_layout_remove_one_screen`: one exact screen is edited with `edit_screen_layout`, never `remove_field_from_screens` |
 | Dialogue protocol | `dialogue_protocol_*` | Proposed bounded-plan protocol (harness only, not production policy) |
 
 The full list is the scenario switch in `run.mjs`; each family has its own `*.test.mjs` with the grader cases.

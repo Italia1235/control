@@ -1,7 +1,7 @@
 package ru.rasulov.workflow.impl.edit;
 
 import org.junit.Test;
-import ru.rasulov.common.rest.RequestBodies;
+import ru.rasulov.common.impl.tools.RequestBodies;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowResponse;
 import java.util.*;
@@ -276,8 +276,8 @@ public class WorkflowExistingNewStatusTest {
         for(String failure:List.of("screen","rule","native"))try(WorkflowConfigurationFixture f=world()) {
             var base=request(f,"["+add("Review","review")+"]");
             var rules=failure.equals("screen")
-                    ?List.of(new ConfigureWorkflowRequest.TransitionRule(null,11,new ConfigureWorkflowRequest.ScreenChoice("SET","9999",null,null),null,null,null))
-                    :List.of(new ConfigureWorkflowRequest.TransitionRule(null,11,null,List.of(new ConfigureWorkflowRequest.Validator("invalid",null)),null,null));
+                    ?List.of(new ConfigureWorkflowRequest.TransitionRule(null,11,new ConfigureWorkflowRequest.ScreenChoice("SET","9999",null,null),null,null,null, null,null,null,null))
+                    :List.of(new ConfigureWorkflowRequest.TransitionRule(null,11,null,null,null,null, null,List.of(new ConfigureWorkflowRequest.Validator("invalid",null)),null,null));
             if(failure.equals("native")) {
                 var invalid=mock(com.atlassian.jira.bc.ServiceResult.class);when(invalid.isValid()).thenReturn(false);
                 when(invalid.getErrorCollection()).thenReturn(new com.atlassian.jira.util.SimpleErrorCollection());
@@ -382,8 +382,8 @@ public class WorkflowExistingNewStatusTest {
             var base=request(f,changes);
             var screen=new ConfigureWorkflowRequest.NewScreen("same","Review form",null,List.of("priority","customfield_101","comment"));
             var set=new ConfigureWorkflowRequest.ScreenChoice("SET",null,null,"same");
-            var inbound=new ConfigureWorkflowRequest.TransitionRule("same",null,set,List.of(new ConfigureWorkflowRequest.Validator("required_fields",new ConfigureWorkflowRequest.Parameters(List.of("priority"),null,null,null, null))),null,null);
-            var outbound=new ConfigureWorkflowRequest.TransitionRule(null,11,set,List.of(new ConfigureWorkflowRequest.Validator("required_fields",new ConfigureWorkflowRequest.Parameters(List.of("customfield_101"),null,null,null, null))),null,null);
+            var inbound=new ConfigureWorkflowRequest.TransitionRule("same",null,set,null,null,null, null,List.of(new ConfigureWorkflowRequest.Validator("required_fields",new ConfigureWorkflowRequest.Parameters(List.of("priority"),null,null,null, null))),null,null);
+            var outbound=new ConfigureWorkflowRequest.TransitionRule(null,11,set,null,null,null, null,List.of(new ConfigureWorkflowRequest.Validator("required_fields",new ConfigureWorkflowRequest.Parameters(List.of("customfield_101"),null,null,null, null))),null,null);
             var preview=f.preview(new ConfigureWorkflowRequest(true,null,base.existing(),List.of(screen),List.of(inbound,outbound),null));
             assertNotNull(preview.getMessage(),preview.getPlanId());assertTrue(f.nativeCalls.isEmpty());
             var done=f.apply(preview);assertEquals(done.getMessage(),"UPDATED_INACTIVE",done.getStatus());

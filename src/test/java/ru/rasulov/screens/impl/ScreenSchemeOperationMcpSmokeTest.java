@@ -73,7 +73,8 @@ public class ScreenSchemeOperationMcpSmokeTest {
                             mock(ScreenFieldRemover.class), mock(ScreenLayoutEditor.class),
                             mock(IssueTypeScreenSchemeMappingEditor.class), editor,
                             mock(ru.rasulov.screens.api.IssueTypeScreenSchemeAssigner.class),
-                            mock(ru.rasulov.screens.api.ScreenSchemeCreator.class)),
+                            mock(ru.rasulov.screens.api.ScreenSchemeCreator.class),
+                            mock(ru.rasulov.screens.impl.ScreenCatalog.class)),
                     new ChangeTools(f.journal, f.guard, runner, f.plans, applies)));
             McpServer server = new McpServer(f.guard, catalog, registry[0]);
             int tops = world.topCatalog.size(), fields = world.fieldCatalog.size(), screens = world.screens.size();

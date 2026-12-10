@@ -41,6 +41,7 @@ public class ScreenFieldRemoverImpl implements ScreenFieldRemover {
     private final FieldManager fields;
     private final FieldScreenManager screens;
     private final ScreenLayoutImpactReader impact;
+    private final ScreenWorkflowUsageReader workflows;
     private final RequiredOnCreate required;
     private final ScreenLayoutWriter writer;
 
@@ -48,10 +49,11 @@ public class ScreenFieldRemoverImpl implements ScreenFieldRemover {
     public ScreenFieldRemoverImpl(AdministratorGuard guard, NamedLock lock, PreviewPlanExecutor executor,
             ActionPlanCodec codec, ChangeJournal journal, @ComponentImport CustomFieldManager customFields,
             @ComponentImport FieldManager fields, @ComponentImport FieldScreenManager screens,
-            ScreenLayoutImpactReader impact, RequiredOnCreate required, ScreenLayoutWriter writer) {
+            ScreenLayoutImpactReader impact, ScreenWorkflowUsageReader workflows, RequiredOnCreate required,
+            ScreenLayoutWriter writer) {
         this.guard = guard; this.lock = lock; this.executor = executor; this.codec = codec; this.journal = journal;
         this.customFields = customFields; this.fields = fields; this.screens = screens;
-        this.impact = impact; this.required = required; this.writer = writer;
+        this.impact = impact; this.workflows = workflows; this.required = required; this.writer = writer;
     }
 
     @Override public RemoveFieldFromScreensResponse remove(RemoveFieldFromScreensRequest request) {
@@ -85,10 +87,21 @@ public class ScreenFieldRemoverImpl implements ScreenFieldRemover {
             RequiredOnCreate.Session checks = required.session();
             boolean writes = false;
             screens.refresh();
+            // Each screen is read once; one workflow traversal then serves all existing ones and none runs for unknown ids.
+            Map<Long, FieldScreen> found = new LinkedHashMap<>();
+            Map<Long, RuntimeException> unreadable = new HashMap<>();
+            for (RemoveFieldFromScreensRequest.ScreenTarget target : request.getScreens()) {
+                try {
+                    FieldScreen read = screens.getFieldScreen(target.getScreenId());
+                    if (read != null) found.put(target.getScreenId(), read);
+                } catch (RuntimeException e) { unreadable.put(target.getScreenId(), e); }
+            }
+            Map<Long, WorkflowUsage> onTransitions = workflows.read(found.keySet());
             for (RemoveFieldFromScreensRequest.ScreenTarget target : request.getScreens()) {
                 Long screenId = target.getScreenId();
                 try {
-                    FieldScreen screen = screens.getFieldScreen(screenId);
+                    if (unreadable.containsKey(screenId)) throw unreadable.get(screenId);
+                    FieldScreen screen = found.get(screenId);
                     if (screen == null) {
                         for (OrderableField field : resolved) results.add(failure(screenId, field,
                                 LayoutErrorCode.UNKNOWN_SCREEN, "No screen has this id. Use get_project_screens."));
@@ -96,6 +109,7 @@ public class ScreenFieldRemoverImpl implements ScreenFieldRemover {
                     }
                     ScreenLayout before = ScreenLayout.of(screen);
                     ScreenImpact usage = impact.read(screen);
+                    usage = usage.withWorkflowUsage(onTransitions.get(screenId), ScreenWorkflowUsageReader.warnings(onTransitions.get(screenId)));
                     List<FieldResult> rows = new ArrayList<>();
                     for (OrderableField field : resolved) {
                         ScreenLayout.Item item = before.item(field.getId());
@@ -130,8 +144,7 @@ public class ScreenFieldRemoverImpl implements ScreenFieldRemover {
                     for (ScreenLayout.Tab tab : before.tabs()) if (!tab.items().isEmpty()
                             && tab.items().stream().allMatch(item -> removals.contains(item.fieldId()))) warnings.add(new LayoutWarning("EMPTY_TAB",
                                     "Tab '" + tab.name() + "' (" + tab.id() + ") will be empty after removal."));
-                    impacts.add(new ScreenImpact(usage.getScreenId(), usage.getName(), usage.getOperations(), usage.getProjects(),
-                            usage.getProjectNames(), usage.isDefaultScreen(), warnings));
+                    impacts.add(usage.withWarnings(warnings));
                     targets.add(new Target(before, rows));
                     results.addAll(rows);
                     writes |= !removals.isEmpty();

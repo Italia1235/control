@@ -68,7 +68,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
 
     @Test
     public void previewShowsBeforeAndAfterPerRowFromTheFinalTableInAnyRowOrder() {
-        List<Row> rows = Arrays.asList(replace("DEFAULT", "Alt SS"), remove("Vacation"), add("Story", "HR SS"));
+        List<Row> rows = Arrays.asList(replace("DEFAULT", "Alt SS"), remove("Vacation"), add("Story", "HRX SS"));
         SetIssueTypeScreenSchemeMappingsResponse preview = service.edit(request("Shared ITSS", rows));
         assertEquals(preview.getMessage(), Status.WOULD_CHANGE, preview.getStatus());
         assertTrue(preview.getPlanId() != null && preview.getPlanExpiresAt() != null);
@@ -97,7 +97,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
             assertTrue(token, String.join("\n", preview.getLimitations()).contains(token));
         }
         SetIssueTypeScreenSchemeMappingsResponse reversed = service.edit(request("Shared ITSS",
-                Arrays.asList(add("Story", "HR SS"), remove("Vacation"), replace("DEFAULT", "Alt SS"))));
+                Arrays.asList(add("Story", "HRX SS"), remove("Vacation"), replace("DEFAULT", "Alt SS"))));
         assertEquals(Status.WOULD_CHANGE, reversed.getStatus());
         assertEquals("the same per-row result in any order", Long.valueOf(33), reversed.getRows().get(1).getAfter().getId());
         assertEquals(Long.valueOf(31), reversed.getRows().get(0).getAfter().getId());
@@ -107,7 +107,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
     @Test
     public void addOfAnExistingRowIsTreatedAsReplaceWithAWarningAndTheSameSchemeIsNoChange() {
         SetIssueTypeScreenSchemeMappingsResponse preview = service.edit(request("Shared ITSS",
-                Arrays.asList(add("Bug", "HR SS"), add("Vacation", "HR SS"))));
+                Arrays.asList(add("Bug", "HRX SS"), add("Vacation", "HRX SS"))));
         assertEquals(Status.WOULD_CHANGE, preview.getStatus());
         RowPlan changed = preview.getRows().get(0), same = preview.getRows().get(1);
         assertEquals(RowAction.ADD, changed.getRequestedAction()); assertEquals(RowAction.REPLACE, changed.getAction());
@@ -117,7 +117,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
         assertEquals(2, preview.getWarnings().size());
         SetIssueTypeScreenSchemeMappingsResponse.Warning warning = preview.getWarnings().get(0);
         assertEquals("ADD_AS_REPLACE", warning.getCode()); assertEquals(Integer.valueOf(0), warning.getRowIndex());
-        assertTrue(warning.getMessage(), warning.getMessage().contains("Bug SS") && warning.getMessage().contains("HR SS"));
+        assertTrue(warning.getMessage(), warning.getMessage().contains("Bug SS") && warning.getMessage().contains("HRX SS"));
         assertEquals("ADD_AS_REPLACE", preview.getWarnings().get(1).getCode());
         assertEquals(Integer.valueOf(1), preview.getWarnings().get(1).getRowIndex());
     }
@@ -125,7 +125,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
     @Test
     public void allRowsNoChangeIsNoChangeWithoutAPlanOrAWrite() {
         SetIssueTypeScreenSchemeMappingsResponse preview = service.edit(request("Shared ITSS",
-                Arrays.asList(replace("DEFAULT", "Default SS"), replace("Bug", "32"), add("Vacation", "HR SS"))));
+                Arrays.asList(replace("DEFAULT", "Default SS"), replace("Bug", "32"), add("Vacation", "HRX SS"))));
         assertEquals(preview.getMessage(), Status.NO_CHANGE, preview.getStatus());
         assertNull(preview.getPlanId());
         assertTrue("no plan stored", savedPlans.isEmpty());
@@ -233,7 +233,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
                 {"Shared ITSS", rows(replace("Task", "Alt SS")), ErrorCode.ROW_NOT_FOUND, 0},
                 {"Shared ITSS", rows(replace("Bug", "Alt SS"), remove("Story")), ErrorCode.ROW_NOT_FOUND, 1},
                 {"Shared ITSS", rows(replace("Bug", "Alt SS"), remove("2")), ErrorCode.DUPLICATE_ROW, 1},
-                {"Shared ITSS", rows(replace("DEFAULT", "Alt SS"), add("DEFAULT", "HR SS")), ErrorCode.DUPLICATE_ROW, 1},
+                {"Shared ITSS", rows(replace("DEFAULT", "Alt SS"), add("DEFAULT", "HRX SS")), ErrorCode.DUPLICATE_ROW, 1},
                 {"Shared ITSS", rows(new Row("REMOVE", "Bug", "Alt SS")), ErrorCode.INVALID_ROW, 0},
                 {"Shared ITSS", rows(new Row("ADD", "Story", null)), ErrorCode.INVALID_ROW, 0},
                 {"Shared ITSS", rows(new Row("REPLACE", "Bug", "  ")), ErrorCode.INVALID_ROW, 0},
@@ -282,7 +282,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
         IssueTypeScreenScheme before = world.topCatalog.get(20L);
         Map<Long, Set<Long>> usersBefore = copyUsers();
         SetIssueTypeScreenSchemeMappingsResponse preview = service.edit(request("Shared ITSS", Arrays.asList(
-                remove("Vacation"), replace("Bug", "32"), add("Story", "HR SS"), replace("DEFAULT", "Alt SS"))));
+                remove("Vacation"), replace("Bug", "32"), add("Story", "HRX SS"), replace("DEFAULT", "Alt SS"))));
         assertEquals(Status.WOULD_CHANGE, preview.getStatus());
         SetIssueTypeScreenSchemeMappingsResponse done = apply(preview);
         assertEquals(done.getMessage(), Status.CHANGED, done.getStatus());
@@ -309,7 +309,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
     @Test
     public void sameRequestAppliedFromTheOtherRowOrderEndsInTheSameTable() {
         SetIssueTypeScreenSchemeMappingsResponse preview = service.edit(request("Shared ITSS", Arrays.asList(
-                add("Story", "HR SS"), replace("DEFAULT", "Alt SS"), remove("Vacation"))));
+                add("Story", "HRX SS"), replace("DEFAULT", "Alt SS"), remove("Vacation"))));
         assertEquals(Status.CHANGED, apply(preview).getStatus());
         Map<String, Long> expected = new TreeMap<String, Long>();
         expected.put("DEFAULT", 33L); expected.put("2", 32L); expected.put("3", 31L);
@@ -337,7 +337,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
             IssueTypeScreenSchemeMappingEditorImplTest fresh = new IssueTypeScreenSchemeMappingEditorImplTest();
             fresh.setUp();
             SetIssueTypeScreenSchemeMappingsResponse preview = fresh.service.edit(fresh.request("Shared ITSS", Arrays.asList(
-                    fresh.replace("Bug", "Alt SS"), fresh.add("Story", "HR SS"), fresh.remove("Vacation"))));
+                    fresh.replace("Bug", "Alt SS"), fresh.add("Story", "HRX SS"), fresh.remove("Vacation"))));
             assertEquals("drift " + i + ": " + preview.getMessage(), Status.WOULD_CHANGE, preview.getStatus());
             fresh.drifts().get(i).run();
             SetIssueTypeScreenSchemeMappingsResponse result = fresh.service.edit(fresh.applyRequest(preview.getPlanId()));
@@ -385,7 +385,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
     public void failureOfARowStopsTheRestKeepsEarlierRowsAndReportsPartial() {
         world.failRemoveNumber = 1;
         SetIssueTypeScreenSchemeMappingsResponse preview = service.edit(request("Shared ITSS", Arrays.asList(
-                remove("Vacation"), add("Story", "HR SS"), replace("DEFAULT", "Alt SS"))));
+                remove("Vacation"), add("Story", "HRX SS"), replace("DEFAULT", "Alt SS"))));
         SetIssueTypeScreenSchemeMappingsResponse done = apply(preview);
         assertEquals(done.getMessage(), Status.PARTIALLY_CHANGED, done.getStatus());
         assertEquals(ErrorCode.JIRA_ERROR, done.getErrorCode());
@@ -403,7 +403,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
     public void failureOfTheFirstWriteChangesNothingAndTheCachedRowIsNotTakenForTheNewValue() {
         world.failUpdateNumber = 1;
         SetIssueTypeScreenSchemeMappingsResponse done = apply(service.edit(request("Shared ITSS", Arrays.asList(
-                replace("Bug", "Alt SS"), add("Story", "HR SS")))));
+                replace("Bug", "Alt SS"), add("Story", "HRX SS")))));
         assertEquals(done.getMessage(), Status.FAILED, done.getStatus());
         assertEquals(Arrays.asList(RowResult.NOT_APPLIED, RowResult.NOT_ATTEMPTED), results(done));
         assertTrue(world.writes.isEmpty());
@@ -446,7 +446,7 @@ public class IssueTypeScreenSchemeMappingEditorImplTest {
     public void successfulWritesAreReadBackFromJiraAfterTheCacheIsDropped() {
         // The model keeps returning the pre-write table until refresh(): a read-back without it would show REPLACE/ADD/REMOVE as not applied.
         SetIssueTypeScreenSchemeMappingsResponse done = apply(service.edit(request("Shared ITSS", Arrays.asList(
-                replace("Bug", "Alt SS"), add("Story", "HR SS"), remove("Vacation")))));
+                replace("Bug", "Alt SS"), add("Story", "HRX SS"), remove("Vacation")))));
         assertEquals(done.getMessage(), Status.CHANGED, done.getStatus());
         assertEquals(Boolean.TRUE, done.getReadBack());
         assertEquals(Arrays.asList(RowResult.APPLIED, RowResult.APPLIED, RowResult.APPLIED), results(done));

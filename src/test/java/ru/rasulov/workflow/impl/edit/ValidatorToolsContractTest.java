@@ -9,7 +9,7 @@ import ru.rasulov.common.api.exception.InvalidRequestException;
 import ru.rasulov.common.impl.ActionPlanCodec;
 import ru.rasulov.common.impl.tools.ToolCatalog;
 import ru.rasulov.common.impl.tools.ToolRegistry;
-import ru.rasulov.common.rest.RequestBodies;
+import ru.rasulov.common.impl.tools.RequestBodies;
 import ru.rasulov.workflow.api.*;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowResponse;
@@ -152,8 +152,11 @@ public class ValidatorToolsContractTest {
                 "SYSTEM_WORKFLOW", "PREVIEW_STALE", "JIRA_ERROR", "no Undo", "get_workflow_validators"))
             assertTrue(word, configure.contains(word));
         String read = tool("get_workflow_validators").get("description").textValue();
-        for (String word : Arrays.asList("revision", "configure_workflow", "COMMENT_REQUIRED", "problem"))
+        for (String word : Arrays.asList("revision", "configure_workflow", "COMMENT_REQUIRED", "problem",
+                "fingerprint", "functionId", "details", "otherDetailsTruncated"))
             assertTrue(word, read.contains(word));
+        assertTrue("forbids blind removal of OTHER validators",
+                read.toLowerCase().contains("never recommend removing") || read.toLowerCase().contains("do not recommend removing"));
     }
 
 
@@ -183,11 +186,11 @@ public class ValidatorToolsContractTest {
                                 Arrays.asList(new ValidatorFieldRef("assignee", "Assignee")), Boolean.FALSE, null, null, null, null),
                         new WorkflowValidatorsView.ValidatorView(2, "OTHER", null, null, null, "class", "c", "s", null)))));
         JsonNode json = MAPPER.readTree(GETTER_BLIND.writeValueAsString(view));
-        assertEquals(set("workflow", "version", "revision", "scriptRunner", "transitions"), names(json));
+        assertEquals(set("workflow", "version", "revision", "scriptRunner", "otherDetailsTruncated", "transitions"), names(json));
         assertEquals(set("installed", "enabled", "version", "supported", "reason"), names(json.get("scriptRunner")));
         JsonNode transition = json.get("transitions").get(0);
         assertEquals(set("actionId", "name", "screenId", "screenName", "validators"), names(transition));
-        Set<String> keys = set("position", "kind", "fieldIds", "fields", "conditional", "type", "className", "cannedScript", "problem");
+        Set<String> keys = set("position", "kind", "fieldIds", "fields", "conditional", "type", "className", "cannedScript", "problem", "fingerprint");
         assertEquals(keys, names(transition.get("validators").get(0)));
         assertEquals(keys, names(transition.get("validators").get(1)));
         assertEquals(set("id", "name"), names(transition.get("validators").get(0).get("fields").get(0)));

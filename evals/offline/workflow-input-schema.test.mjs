@@ -503,7 +503,7 @@ test('condition rule trees and parameters are closed and only support additive A
   }
   for (const addConditions of [null, [], {operator: 'OR', rules: []}, {rules: []}, {operator: 'AND'},
     {operator: 'AND', rules: [], unknown: true}]) rejects(existingPreview({addConditions}));
-  for (const key of ['removeValidators', 'replaceValidators', 'removeConditions', 'replaceConditions']) {
+  for (const key of ['replaceValidators', 'replaceConditions', 'replacePostFunctions']) {
     rejects(existingPreview({[key]: []}));
   }
 });
@@ -517,6 +517,88 @@ test('one create preview carries both validators, both AND conditions and one ne
   const existing = {...request, existing: target(), transitionRules: [{...request.transitionRules[0], actionId: 21}]};
   delete existing.create; delete existing.transitionRules[0].transitionKey;
   accepts(existing);
+});
+
+// GH-3: validators are removed by position and fingerprint or by field; post-functions stay additive.
+const fingerprint = 'a'.repeat(64);
+const removeRule = rule => existingPreview(rule);
+test('removeValidators and removeRequiredFields accept the documented forms with their limits', () => {
+  accepts(removeRule({removeValidators: [{position: 1, expectedFingerprint: fingerprint}]}));
+  accepts(removeRule({removeValidators: []}));
+  accepts(removeRule({removeRequiredFields: ['customfield_10100']}));
+  accepts(removeRule({removeRequiredFields: []}));
+  accepts(removeRule({removeValidators: [{position: 2, expectedFingerprint: fingerprint}], removeRequiredFields: ['description'],
+    addValidators: [{template: 'comment_required'}], screen: 'KEEP'}));
+  const twenty = Array.from({length: 20}, (_, i) => ({position: i + 1, expectedFingerprint: fingerprint}));
+  accepts(removeRule({removeValidators: twenty}));
+  rejects(removeRule({removeValidators: [...twenty, {position: 21, expectedFingerprint: fingerprint}]}));
+  const fifty = Array.from({length: 50}, (_, i) => `customfield_${10000 + i}`);
+  accepts(removeRule({removeRequiredFields: fifty}));
+  rejects(removeRule({removeRequiredFields: [...fifty, 'customfield_99999']}));
+});
+
+test('removeValidators and removeRequiredFields reject malformed addresses, extra keys, nulls and wrong types', () => {
+  const address = (overrides = {}) => ({position: 1, expectedFingerprint: fingerprint, ...overrides});
+  for (const bad of [address({position: 0}), address({position: -1}), address({position: 1.5}), address({position: '1'}),
+    address({position: null}), address({expectedFingerprint: 'abc'}), address({expectedFingerprint: fingerprint.slice(1)}),
+    address({expectedFingerprint: fingerprint + 'a'}), address({expectedFingerprint: null}), address({expectedFingerprint: 5}),
+    address({extraKey: true}), {position: 1}, {expectedFingerprint: fingerprint}, {}, null, 'x']) {
+    rejects(removeRule({removeValidators: [bad]}));
+  }
+  for (const value of [null, {}, 'customfield_10100', address()]) rejects(removeRule({removeValidators: value}));
+  for (const value of [null, {}, 'customfield_10100']) rejects(removeRule({removeRequiredFields: value}));
+  for (const bad of ['', 5, null, ['customfield_10100']]) rejects(removeRule({removeRequiredFields: [bad]}));
+  rejects(removeRule({removeRequiredFields: ['customfield_10100', 'customfield_10100']}));
+});
+
+// GH-4: condition nodes are removed by path and fingerprint of get_workflow_conditions.
+const conditionAddress = (overrides = {}) => ({path: [1], expectedFingerprint: fingerprint, ...overrides});
+test('removeConditions accepts the documented forms with their limits', () => {
+  accepts(removeRule({removeConditions: [conditionAddress()]}));
+  accepts(removeRule({removeConditions: []}));
+  accepts(removeRule({removeConditions: [conditionAddress({path: [2, 1]}), conditionAddress({path: [3]})],
+    addConditions: {operator: 'AND', rules: [roleRule()]}, removeValidators: [{position: 1, expectedFingerprint: fingerprint}]}));
+  const twenty = Array.from({length: 20}, (_, i) => conditionAddress({path: [i + 1]}));
+  accepts(removeRule({removeConditions: twenty}));
+  rejects(removeRule({removeConditions: [...twenty, conditionAddress({path: [21]})]}));
+  accepts(removeRule({removeConditions: [conditionAddress({path: Array.from({length: 20}, () => 1)})]}));
+  rejects(removeRule({removeConditions: [conditionAddress({path: Array.from({length: 21}, () => 1)})]}));
+});
+
+test('removeConditions rejects malformed addresses, extra keys, nulls and wrong types', () => {
+  accepts(removeRule({removeConditions: [conditionAddress()]}));
+  for (const bad of [conditionAddress({path: []}), conditionAddress({path: [0]}), conditionAddress({path: [-1]}),
+    conditionAddress({path: [1.5]}), conditionAddress({path: ['1']}), conditionAddress({path: [null]}), conditionAddress({path: 1}),
+    conditionAddress({path: null}), conditionAddress({expectedFingerprint: 'abc'}), conditionAddress({expectedFingerprint: fingerprint.slice(1)}),
+    conditionAddress({expectedFingerprint: fingerprint + 'a'}), conditionAddress({expectedFingerprint: null}), conditionAddress({expectedFingerprint: 5}),
+    conditionAddress({extraKey: true}), {path: [1]}, {expectedFingerprint: fingerprint}, {}, null, 'x', [1]]) {
+    rejects(removeRule({removeConditions: [bad]}));
+  }
+  for (const value of [null, {}, 'x', conditionAddress()]) rejects(removeRule({removeConditions: value}));
+});
+
+// GH-5: post-functions are removed by position and fingerprint of get_workflow_postfunctions.
+const postFunctionAddress = (overrides = {}) => ({position: 1, expectedFingerprint: fingerprint, ...overrides});
+test('removePostFunctions accepts the documented forms with their limits', () => {
+  accepts(removeRule({removePostFunctions: [postFunctionAddress()]}));
+  accepts(removeRule({removePostFunctions: []}));
+  accepts(removeRule({removePostFunctions: [postFunctionAddress({position: 3})],
+    addPostFunctions: [{template: 'assign_to_current_user'}], removeValidators: [{position: 1, expectedFingerprint: fingerprint}]}));
+  const twenty = Array.from({length: 20}, (_, i) => postFunctionAddress({position: i + 1}));
+  accepts(removeRule({removePostFunctions: twenty}));
+  rejects(removeRule({removePostFunctions: [...twenty, postFunctionAddress({position: 21})]}));
+});
+
+test('removePostFunctions rejects malformed addresses, extra keys, nulls and wrong types', () => {
+  accepts(removeRule({removePostFunctions: [postFunctionAddress()]}));
+  for (const bad of [postFunctionAddress({position: 0}), postFunctionAddress({position: -1}), postFunctionAddress({position: 1.5}),
+    postFunctionAddress({position: '1'}), postFunctionAddress({position: null}), postFunctionAddress({expectedFingerprint: 'abc'}),
+    postFunctionAddress({expectedFingerprint: fingerprint.slice(1)}), postFunctionAddress({expectedFingerprint: fingerprint + 'a'}),
+    postFunctionAddress({expectedFingerprint: null}), postFunctionAddress({expectedFingerprint: 5}), postFunctionAddress({extraKey: true}),
+    {position: 1}, {expectedFingerprint: fingerprint}, {}, null, 'x', [1]]) {
+    rejects(removeRule({removePostFunctions: [bad]}));
+  }
+  for (const value of [null, {}, 'x', postFunctionAddress()]) rejects(removeRule({removePostFunctions: value}));
 });
 
 test('omitted and empty additive blocks are accepted without inventing removal semantics', () => {
@@ -600,10 +682,17 @@ test('get_workflow_postfunctions is a read-only reader with the schema of the ot
   assert.ok(workflowTools.find(tool => tool.name === 'configure_workflow').description.includes('get_workflow_postfunctions'));
 });
 
-test('the descriptions of the other readers and of get_workflow are unchanged', async () => {
+test('get_workflow description is unchanged and the three rule readers document stable addressing and OTHER details guardrails', async () => {
   const {createHash} = await import('node:crypto');
   const sha = name => createHash('sha256').update(validatorTool(name).description, 'utf8').digest('hex');
-  assert.equal(sha('get_workflow'), 'f6f84230df59b597de7607f656cde1f8b479e462267f4cccb2110cab083e1179');
-  assert.equal(sha('get_workflow_validators'), 'eedfb74805302fa34d0e31aec53521aabf6b9585266ec2724169557d3a981ccf');
-  assert.equal(sha('get_workflow_conditions'), '7423cf3f16a872b095785b4a0b26a606e6fd310f45589a2ccf220127d217ced7');
+  assert.equal(sha('get_workflow'), '69c50149a519abb4e7e24cbd3c035e69bcfcea04f5cec950cd68c67f88b24b0b');
+  for (const name of ['get_workflow_validators', 'get_workflow_conditions', 'get_workflow_postfunctions']) {
+    const desc = validatorTool(name).description;
+    for (const token of ['fingerprint', 'functionId', 'details', 'otherDetailsTruncated', 'Never recommend removing']) {
+      assert.ok(desc.includes(token), `${name} description must include ${token}`);
+    }
+  }
+  assert.ok(validatorTool('get_workflow_conditions').description.includes('path'));
+  assert.ok(validatorTool('get_workflow_postfunctions').description.includes('cannedScript'));
+  assert.ok(validatorTool('get_workflow_postfunctions').description.includes('removable'));
 });

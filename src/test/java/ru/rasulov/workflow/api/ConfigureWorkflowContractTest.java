@@ -132,7 +132,7 @@ public class ConfigureWorkflowContractTest {
     @Test
     public void transitionRuleAddressingAndScreenAreDescribedByProperties() throws Exception {
         JsonNode rule = schema().path("properties").path("transitionRules").path("items");
-        assertEquals(strings("transitionKey", "actionId", "screen", "addValidators", "addConditions", "addPostFunctions"),
+        assertEquals(strings("transitionKey", "actionId", "screen", "removeValidators", "removeRequiredFields", "removeConditions", "removePostFunctions", "addValidators", "addConditions", "addPostFunctions"),
                 names(rule.path("properties")));
         String key = rule.path("properties").path("transitionKey").path("description").asText();
         assertTrue(key, key.contains("create") && key.contains("actionId") && key.contains("ADD_TRANSITION"));
@@ -149,6 +149,187 @@ public class ConfigureWorkflowContractTest {
             assertTrue(word + " in " + screenText, screenText.contains(word));
         }
         assertTrue(screenText, screenText.contains("exactly one"));
+    }
+
+    /** A validator is removed by the position and fingerprint that get_workflow_validators returned; the blocks are closed and typed. */
+    @Test
+    public void validatorRemovalBlocksAreClosedTypedAndDescribedByProperties() throws Exception {
+        JsonNode properties = schema().path("properties").path("transitionRules").path("items").path("properties");
+        JsonNode removeValidators = properties.path("removeValidators");
+        assertEquals("array", removeValidators.path("type").asText());
+        assertEquals(20, removeValidators.path("maxItems").asInt());
+        JsonNode item = removeValidators.path("items");
+        assertEquals("object", item.path("type").asText());
+        assertFalse(item.path("additionalProperties").asBoolean(true));
+        assertEquals(strings("position", "expectedFingerprint"), names(item.path("properties")));
+        assertEquals(strings("position", "expectedFingerprint"), strings(item.path("required")));
+        assertEquals("integer", item.path("properties").path("position").path("type").asText());
+        assertEquals(1, item.path("properties").path("position").path("minimum").asInt());
+        JsonNode fingerprint = item.path("properties").path("expectedFingerprint");
+        assertEquals("string", fingerprint.path("type").asText());
+        assertEquals("a SHA-256 hex digest is exactly 64 characters", 64, fingerprint.path("minLength").asInt());
+        assertEquals(64, fingerprint.path("maxLength").asInt());
+        JsonNode removeFields = properties.path("removeRequiredFields");
+        assertEquals("array", removeFields.path("type").asText());
+        assertEquals(50, removeFields.path("maxItems").asInt());
+        assertTrue(removeFields.path("uniqueItems").asBoolean());
+        assertEquals("string", removeFields.path("items").path("type").asText());
+        assertEquals(1, removeFields.path("items").path("minLength").asInt());
+        String text = removeValidators.path("description").asText() + " " + item.path("description").asText();
+        for (String word : new String[]{"get_workflow_validators", "position", "fingerprint", "existing", "actionId", "before", "OTHER"}) {
+            assertTrue(word + " in " + text, text.contains(word));
+        }
+        String fieldsText = removeFields.path("description").asText();
+        for (String word : new String[]{"get_workflow_validators", "conditional", "removeValidators", "existing", "actionId"}) {
+            assertTrue(word + " in " + fieldsText, fieldsText.contains(word));
+        }
+        String adding = properties.path("addValidators").path("description").asText();
+        assertTrue(adding, adding.contains("after the removals"));
+    }
+
+    /** The tool description names the removal, its refusals and the weakening of checks; post-functions stay additive. */
+    @Test
+    public void toolDescriptionAndRulesDescribeValidatorRemoval() throws Exception {
+        JsonNode configure = null;
+        try (InputStream input = getClass().getResourceAsStream("/llm/workflow-tools.json")) {
+            for (JsonNode tool : new ObjectMapper().readTree(input)) if ("configure_workflow".equals(tool.path("name").asText())) configure = tool;
+        }
+        assertNotNull(configure);
+        String description = configure.path("description").asText();
+        for (String word : new String[]{"removeValidators", "removeRequiredFields", "VALIDATION_ERROR", "UNSUPPORTED_DESCRIPTOR",
+                "PREVIEW_STALE", "weakens", "publish_workflow_draft", "OTHER", "get_workflow_validators"}) {
+            assertTrue(word + " in the tool description", description.contains(word));
+        }
+        JsonNode properties = schema().path("properties").path("transitionRules").path("items").path("properties");
+        assertFalse("post-functions are removable by an explicit address now", properties.path("addPostFunctions").path("description").asText().contains("Nothing is removed"));
+        String transitionRules = schema().path("properties").path("transitionRules").path("description").asText()
+                + " " + schema().path("properties").path("transitionRules").path("items").path("description").asText();
+        assertTrue(transitionRules, transitionRules.contains("removeValidators") && transitionRules.contains("removeRequiredFields"));
+        String rules;
+        try (InputStream input = getClass().getResourceAsStream("/llm/rules.md")) {
+            rules = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertFalse("remove is no longer forbidden outright", rules.contains("Rules remain additive: never translate replace/remove/only into additions."));
+        for (String word : new String[]{"removeValidators", "removeRequiredFields", "get_workflow_validators", "never translate replace/remove/only into additions", "publish_workflow_draft"}) {
+            assertTrue(word + " in rules.md", rules.contains(word));
+        }
+    }
+
+    /** A condition node is removed by the path and fingerprint that get_workflow_conditions returned; the block is closed and typed. */
+    @Test
+    public void conditionRemovalBlockIsClosedTypedAndDescribedByProperties() throws Exception {
+        JsonNode properties = schema().path("properties").path("transitionRules").path("items").path("properties");
+        JsonNode removeConditions = properties.path("removeConditions");
+        assertEquals("array", removeConditions.path("type").asText());
+        assertEquals(20, removeConditions.path("maxItems").asInt());
+        JsonNode item = removeConditions.path("items");
+        assertEquals("object", item.path("type").asText());
+        assertFalse(item.path("additionalProperties").asBoolean(true));
+        assertEquals(strings("path", "expectedFingerprint"), names(item.path("properties")));
+        assertEquals(strings("path", "expectedFingerprint"), strings(item.path("required")));
+        JsonNode path = item.path("properties").path("path");
+        assertEquals("array", path.path("type").asText());
+        assertEquals(1, path.path("minItems").asInt());
+        assertEquals(20, path.path("maxItems").asInt());
+        assertEquals("integer", path.path("items").path("type").asText());
+        assertEquals(1, path.path("items").path("minimum").asInt());
+        JsonNode fingerprint = item.path("properties").path("expectedFingerprint");
+        assertEquals("string", fingerprint.path("type").asText());
+        assertEquals(64, fingerprint.path("minLength").asInt());
+        assertEquals(64, fingerprint.path("maxLength").asInt());
+        String text = removeConditions.path("description").asText() + " " + item.path("description").asText() + " " + path.path("description").asText();
+        for (String word : new String[]{"get_workflow_conditions", "path", "fingerprint", "existing", "actionId", "before", "root", "OTHER", "group"}) {
+            assertTrue(word + " in " + text, text.contains(word));
+        }
+        assertTrue(properties.path("addConditions").path("description").asText(), properties.path("addConditions").path("description").asText().contains("after the removals"));
+    }
+
+    /** The tool description and the rules say how conditions are removed and no longer call them add-only. */
+    @Test
+    public void toolDescriptionAndRulesDescribeConditionRemoval() throws Exception {
+        JsonNode configure = null;
+        try (InputStream input = getClass().getResourceAsStream("/llm/workflow-tools.json")) {
+            for (JsonNode tool : new ObjectMapper().readTree(input)) if ("configure_workflow".equals(tool.path("name").asText())) configure = tool;
+        }
+        assertNotNull(configure);
+        String description = configure.path("description").asText();
+        for (String word : new String[]{"removeConditions", "get_workflow_conditions", "WIDENS", "NARROWS", "REMOVES_ALL", "REMOVE_CONDITION",
+                "CLEAR_CONDITIONS", "NORMALIZE_CONDITION_GROUP", "REMOVE_EMPTY_CONDITION_GROUP", "VALIDATION_ERROR", "UNSUPPORTED_DESCRIPTOR",
+                "PREVIEW_STALE", "restrict-to", "publish_workflow_draft"}) {
+            assertTrue(word + " in the tool description", description.contains(word));
+        }
+        assertFalse("conditions are removable now", description.contains("conditions and post-functions only ADD"));
+        JsonNode properties = schema().path("properties").path("transitionRules").path("items").path("properties");
+        assertFalse("post-functions are removable by an explicit address now", properties.path("addPostFunctions").path("description").asText().contains("Nothing is removed"));
+        String transitionRules = schema().path("properties").path("transitionRules").path("description").asText()
+                + " " + schema().path("properties").path("transitionRules").path("items").path("description").asText();
+        assertTrue(transitionRules, transitionRules.contains("removeConditions"));
+        String rules;
+        try (InputStream input = getClass().getResourceAsStream("/llm/rules.md")) {
+            rules = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertFalse(rules.contains("Conditions and post-functions stay add-only."));
+        assertFalse(rules.contains("Removing, replacing, reordering or \"leave only\" rules is unsupported"));
+        for (String word : new String[]{"removeConditions", "get_workflow_conditions", "never translate replace/remove/only into additions", "WIDENS", "NARROWS", "REMOVES_ALL"}) {
+            assertTrue(word + " in rules.md", rules.contains(word));
+        }
+    }
+
+    /** A post-function is removed by the position and fingerprint that get_workflow_postfunctions returned; the block is closed and typed. */
+    @Test
+    public void postFunctionRemovalBlockIsClosedTypedAndDescribedByProperties() throws Exception {
+        JsonNode properties = schema().path("properties").path("transitionRules").path("items").path("properties");
+        JsonNode removePostFunctions = properties.path("removePostFunctions");
+        assertEquals("array", removePostFunctions.path("type").asText());
+        assertEquals(20, removePostFunctions.path("maxItems").asInt());
+        JsonNode item = removePostFunctions.path("items");
+        assertEquals("object", item.path("type").asText());
+        assertFalse(item.path("additionalProperties").asBoolean(true));
+        assertEquals(strings("position", "expectedFingerprint"), names(item.path("properties")));
+        assertEquals(strings("position", "expectedFingerprint"), strings(item.path("required")));
+        assertEquals("integer", item.path("properties").path("position").path("type").asText());
+        assertEquals(1, item.path("properties").path("position").path("minimum").asInt());
+        JsonNode fingerprint = item.path("properties").path("expectedFingerprint");
+        assertEquals("string", fingerprint.path("type").asText());
+        assertEquals(64, fingerprint.path("minLength").asInt());
+        assertEquals(64, fingerprint.path("maxLength").asInt());
+        assertFalse("the format is checked by the server, like removeValidators", fingerprint.has("pattern"));
+        String text = removePostFunctions.path("description").asText() + " " + item.path("description").asText();
+        for (String word : new String[]{"get_workflow_postfunctions", "position", "fingerprint", "existing", "actionId", "before", "STANDARD",
+                "UNSUPPORTED_DESCRIPTOR", "UPDATE_TRANSITION", "resolution", "addPostFunctions", "removable", "OTHER"}) {
+            assertTrue(word + " in " + text, text.contains(word));
+        }
+        String adding = properties.path("addPostFunctions").path("description").asText();
+        assertTrue(adding, adding.contains("removePostFunctions") && adding.contains("after"));
+    }
+
+    /** The tool description and the rules say how post-functions are removed and no longer call them add-only. */
+    @Test
+    public void toolDescriptionAndRulesDescribePostFunctionRemoval() throws Exception {
+        JsonNode configure = null;
+        try (InputStream input = getClass().getResourceAsStream("/llm/workflow-tools.json")) {
+            for (JsonNode tool : new ObjectMapper().readTree(input)) if ("configure_workflow".equals(tool.path("name").asText())) configure = tool;
+        }
+        assertNotNull(configure);
+        String description = configure.path("description").asText();
+        for (String word : new String[]{"removePostFunctions", "get_workflow_postfunctions", "REMOVE_POST_FUNCTION", "postFunctions", "STANDARD",
+                "UPDATE_TRANSITION", "VALIDATION_ERROR", "UNSUPPORTED_DESCRIPTOR", "PREVIEW_STALE", "publish_workflow_draft"}) {
+            assertTrue(word + " in the tool description", description.contains(word));
+        }
+        assertFalse(description.contains("post-functions only ADD"));
+        assertFalse(description.contains("Nothing is removed, replaced or reordered"));
+        String transitionRules = schema().path("properties").path("transitionRules").path("description").asText()
+                + " " + schema().path("properties").path("transitionRules").path("items").path("description").asText();
+        assertTrue(transitionRules, transitionRules.contains("removePostFunctions"));
+        String rules;
+        try (InputStream input = getClass().getResourceAsStream("/llm/rules.md")) {
+            rules = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertFalse(rules.contains("Post-functions stay add-only."));
+        for (String word : new String[]{"removePostFunctions", "get_workflow_postfunctions", "never translate replace/remove/only into additions", "STANDARD",
+                "UPDATE_TRANSITION"}) {
+            assertTrue(word + " in rules.md", rules.contains(word));
+        }
     }
 
     /** Validators are one object type; the template decides which parameters are allowed. */

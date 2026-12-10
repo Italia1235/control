@@ -37,7 +37,7 @@ public class PostFunctionConfigureTest {
     }
 
     private static TransitionRule rule(int id, PostFunction... functions) {
-        return new TransitionRule(null, id, null, null, null, Arrays.asList(functions));
+        return new TransitionRule(null, id, null,null,null,null, null, null, null, Arrays.asList(functions));
     }
 
     private static ConfigureWorkflowRequest request(WorkflowConfigurationFixture f, TransitionRule... rules) {
@@ -176,7 +176,7 @@ public class PostFunctionConfigureTest {
         try (WorkflowConfigurationFixture f = fixture(false)) {
             List<PostFunction> eleven = new ArrayList<PostFunction>();
             for (int i = 0; i < 11; i++) eleven.add(update("summary", "S" + i));
-            refused(f, request(f, new TransitionRule(null, 10, null, null, null, eleven)), "VALIDATION_ERROR", "addPostFunctions");
+            refused(f, request(f, new TransitionRule(null, 10, null,null,null,null, null, null, null, eleven)), "VALIDATION_ERROR", "addPostFunctions");
         }
     }
 
@@ -414,8 +414,8 @@ public class PostFunctionConfigureTest {
                     new TransitionDefinition("start", "Start", "Open", false, "In Progress", null, null),
                     new TransitionDefinition("back", "Back", null, true, "Open", null, null)));
             ConfigureWorkflowRequest request = new ConfigureWorkflowRequest(true, graph, null, null, List.of(
-                    new TransitionRule("start", null, null, null, null, List.of(REPORTER_FN, update("priority", "3"))),
-                    new TransitionRule("back", null, null, null, null, List.of(CURRENT_FN))), null);
+                    new TransitionRule("start", null, null,null,null,null, null, null, null, List.of(REPORTER_FN, update("priority", "3"))),
+                    new TransitionRule("back", null, null,null,null,null, null, null, null, List.of(CURRENT_FN))), null);
             ConfigureWorkflowResponse preview = f.preview(request);
             assertEquals(preview.getMessage(), "WOULD_CREATE", preview.getStatus());
             assertEquals(preview.getMessage(), "CREATED", f.apply(preview).getStatus());
@@ -429,7 +429,7 @@ public class PostFunctionConfigureTest {
                     List.of(rule(1, REPORTER_FN)), null);
             refused(f, byAction, "UNKNOWN_TRANSITION");
             ConfigureWorkflowRequest byKey = new ConfigureWorkflowRequest(true, f.createGraph("Fresh"), null, null,
-                    List.of(new TransitionRule("create", null, null, null, null, List.of(REPORTER_FN))), null);
+                    List.of(new TransitionRule("create", null, null,null,null,null, null, null, null, List.of(REPORTER_FN))), null);
             refused(f, byKey, "UNKNOWN_TRANSITION");
         }
     }
@@ -461,7 +461,7 @@ public class PostFunctionConfigureTest {
     public void postFunctionsDoNotChangeWhatValidatorsAndConditionsDo() {
         try (WorkflowConfigurationFixture f = new WorkflowConfigurationFixture()) {
             f.putWorkflow("W", ConditionFixtures.workflow(), false);
-            ConfigureWorkflowRequest request = f.existing("W", "ACTIVE", List.of(new TransitionRule(null, 13, null, null,
+            ConfigureWorkflowRequest request = f.existing("W", "ACTIVE", List.of(new TransitionRule(null, 13, null,null,null,null, null, null,
                     new ConfigureWorkflowRequest.Conditions("AND", List.of(new ConfigureWorkflowRequest.Condition("group",
                             new ConfigureWorkflowRequest.Parameters(null, "admins", null, null, null)))), List.of(REPORTER_FN))));
             ConfigureWorkflowResponse preview = f.preview(request);
@@ -470,6 +470,351 @@ public class PostFunctionConfigureTest {
             ActionDescriptor plain = action(f.main.get("W"), 13);
             assertNotNull(plain.getRestriction());
             assertTrue(classes(plain).contains(PostFunctionDescriptors.REPORTER_CLASS));
+        }
+    }
+
+    // ---- GH-5: removePostFunctions -------------------------------------------------------------------------------------
+
+    private static final String[] MODES = {"inactive", "active", "draft"};
+    private static final String PLUGIN_CLASS = "com.onresolve.jira.groovy.GroovyFunctionPlugin";
+    private static final String PLUGIN_CANNED = "com.onresolve.scriptrunner.canned.jira.workflow.postfunctions.CustomScriptFunction";
+    private static final String PLUGIN = EditFixtures.fn(PLUGIN_CLASS, "FIELD_NOTES", "Sync external",
+            "FIELD_SCRIPT_FILE_OR_SCRIPT", "TOP-SECRET-BODY", "canned-script", PLUGIN_CANNED);
+
+    private static WorkflowConfigurationFixture world(String mode) {
+        WorkflowConfigurationFixture f = fixture(!mode.equals("inactive"));
+        if (mode.equals("draft")) f.drafts.put("W", WorkflowConfigurationFixture.copy(f.main.get("W")));
+        return f;
+    }
+
+    private static WorkflowDescriptor savedOf(WorkflowConfigurationFixture f, String mode) {
+        return mode.equals("inactive") ? f.main.get("W") : f.drafts.get("W");
+    }
+
+    private static WorkflowDescriptor sourceOf(WorkflowConfigurationFixture f, String mode) {
+        return mode.equals("draft") ? f.drafts.get("W") : f.main.get("W");
+    }
+
+    private static String applied(String mode) {
+        return mode.equals("inactive") ? "UPDATED_INACTIVE" : "DRAFT_SAVED";
+    }
+
+    private static TransitionRule removing(int id, ConfigureWorkflowRequest.RemovePostFunction... removals) {
+        return new TransitionRule(null, id, null, null, null, null, Arrays.asList(removals), null, null, null);
+    }
+
+    private static TransitionRule replacing(int id, List<ConfigureWorkflowRequest.RemovePostFunction> removals, PostFunction... added) {
+        return new TransitionRule(null, id, null, null, null, null, removals, null, null, Arrays.asList(added));
+    }
+
+    private static ConfigureWorkflowRequest in(WorkflowConfigurationFixture f, String mode, TransitionRule... rules) {
+        return f.existing("W", WorkflowConfigurationFixture.version(mode), Arrays.asList(rules));
+    }
+
+    private static List<String> lines(ConfigureWorkflowResponse response, String prefix) {
+        List<String> lines = new ArrayList<String>();
+        for (String line : response.getDiff()) if (line.startsWith(prefix)) lines.add(line);
+        return lines;
+    }
+
+    private static Map<Integer, DescriptorFacts.ResolutionRule> resolutionRules(WorkflowDescriptor d) {
+        Map<Integer, DescriptorFacts.ResolutionRule> rules = new LinkedHashMap<Integer, DescriptorFacts.ResolutionRule>();
+        for (DescriptorFacts.Located l : DescriptorFacts.locate(d).values()) rules.put(l.id(), DescriptorFacts.rule(l.action()));
+        return rules;
+    }
+
+    /** AC-6: the saved definition survives Jira's XML round trip and the functions read back identically. */
+    private static void assertRoundTrip(WorkflowDescriptor saved) throws Exception {
+        WorkflowDescriptor again = WorkflowConfigurationFixture.copy(saved);
+        assertEquals(DescriptorFacts.definition(saved), DescriptorFacts.definition(again));
+        for (DescriptorFacts.Located l : DescriptorFacts.locate(saved).values()) {
+            List<PostFunctionDescriptors.Entry> left = PostFunctionDescriptors.read(l.action());
+            List<PostFunctionDescriptors.Entry> right = PostFunctionDescriptors.read(action(again, l.id()));
+            assertEquals(left.size(), right.size());
+            for (int i = 0; i < left.size(); i++) {
+                assertEquals(left.get(i).position(), right.get(i).position());
+                assertEquals(left.get(i).kind(), right.get(i).kind());
+                assertEquals(left.get(i).className(), right.get(i).className());
+                assertEquals(RuleDescriptorSupport.functionFingerprint(left.get(i).function()),
+                        RuleDescriptorSupport.functionFingerprint(right.get(i).function()));
+            }
+        }
+    }
+
+    private static void assertTransitionViewEqualsTheReader(ConfigureWorkflowResponse preview, WorkflowConfigurationFixture f, String mode, int actionId) {
+        Map<String, Object> view = null;
+        for (Map<String, Object> t : preview.getTransitions()) if (((Number) t.get("actionId")).intValue() == actionId) view = t;
+        assertNotNull(preview.getTransitions().toString(), view);
+        @SuppressWarnings("unchecked") List<Map<String, Object>> shown = (List<Map<String, Object>>) view.get("postFunctions");
+        assertNotNull(shown);
+        List<ru.rasulov.workflow.api.dto.edit.WorkflowPostFunctionsView.PostFunctionNode> read = f.postFunctions("W",
+                WorkflowConfigurationFixture.savedVersion(mode)).getTransitions().stream().filter(t -> t.getActionId() == actionId)
+                .findFirst().orElseThrow().getPostFunctions();
+        assertEquals(read.size(), shown.size());
+        for (int i = 0; i < read.size(); i++) {
+            Map<String, Object> one = shown.get(i);
+            assertEquals(read.get(i).getPosition(), ((Number) one.get("position")).intValue());
+            assertEquals(read.get(i).getKind(), one.get("kind"));
+            assertEquals(read.get(i).getClassName(), one.get("className"));
+            assertEquals(read.get(i).getCannedScript(), one.get("cannedScript"));
+            assertEquals(read.get(i).getFieldId(), one.get("fieldId"));
+            assertEquals(read.get(i).getValue(), one.get("value"));
+        }
+    }
+
+    @Test
+    public void supportedFunctionsAreRemovedInEverySaveModeWithDetailsWarningFinalListAndNothingElseChanged() throws Exception {
+        for (String mode : MODES) {
+            try (WorkflowConfigurationFixture f = world(mode)) {
+                f.screen(9, "Form", List.of());
+                String version = WorkflowConfigurationFixture.version(mode);
+                WorkflowDescriptor source = sourceOf(f, mode);
+                Map<Integer, String> untouched = others(source, 12);
+                untouched.remove(13);
+                Map<Integer, DescriptorFacts.ResolutionRule> rulesBefore = resolutionRules(source);
+                List<String> before = xml(action(source, 12));
+                ConfigureWorkflowRequest.RemovePostFunction reporter = f.removePostFunction("W", version, 12, 2);
+                ConfigureWorkflowRequest.RemovePostFunction priority = f.removePostFunction("W", version, 12, 3);
+                TransitionRule screenOnly = new TransitionRule(null, 13, new ConfigureWorkflowRequest.ScreenChoice("SET", "9", null, null),
+                        null, null, null, null, null, null, null);
+
+                ConfigureWorkflowResponse preview = f.preview(in(f, mode, removing(12, priority, reporter), screenOnly));
+                assertEquals(mode + ": " + preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+                assertEquals(mode, List.of(
+                        "REMOVE_POST_FUNCTION: 12 position 2 ASSIGN_TO_REPORTER fingerprint " + reporter.expectedFingerprint(),
+                        "REMOVE_POST_FUNCTION: 12 position 3 UPDATE_ISSUE_FIELD fingerprint " + priority.expectedFingerprint()
+                                + " fieldId priority value '3'"), lines(preview, "REMOVE_POST_FUNCTION"));
+                String warning = preview.getWarnings().stream().filter(w -> w.startsWith("Removing post-functions changes what transition(s)"))
+                        .findFirst().orElse("");
+                assertTrue(mode + ": " + preview.getWarnings(), warning.contains("[12]") && warning.contains("every project that uses or will use this workflow")
+                        && warning.contains("consumers"));
+                assertEquals(mode, !mode.equals("inactive"), warning.contains("publish_workflow_draft"));
+                assertNotNull(preview.getConsumers());
+                for (Map<String, Object> t : preview.getTransitions()) {
+                    assertEquals(t.toString(), ((Number) t.get("actionId")).intValue() == 12, t.containsKey("postFunctions"));
+                }
+
+                assertEquals(mode, applied(mode), f.apply(preview).getStatus());
+                WorkflowDescriptor saved = savedOf(f, mode);
+                ActionDescriptor mixed = action(saved, 12);
+                assertEquals(Arrays.asList(STATUS_CLASS, SCRIPTRUNNER_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(mixed));
+                List<String> expected = new ArrayList<String>(before);
+                expected.remove(2);
+                expected.remove(1);
+                assertEquals(expected, xml(mixed));
+                Map<Integer, String> after = others(saved, 12);
+                after.remove(13);
+                assertEquals(untouched, after);
+                assertEquals("the resolution rule of every transition is as it was", rulesBefore, resolutionRules(saved));
+                assertTransitionViewEqualsTheReader(preview, f, mode, 12);
+                assertRoundTrip(saved);
+                if (!mode.equals("inactive")) assertEquals("the active version stays", DescriptorFacts.definition(source), DescriptorFacts.definition(sourceOf(f, "inactive")));
+            }
+        }
+    }
+
+    @Test
+    public void anUnrecognizedFunctionIsRemovedWithItsClassAndCannedScriptAndNeverItsRawArguments() {
+        try (WorkflowConfigurationFixture f = new WorkflowConfigurationFixture()) {
+            f.putWorkflow("W", single(REPORTER + PLUGIN + UPDATE_EXTRA), false);
+            ConfigureWorkflowRequest.RemovePostFunction plugin = f.removePostFunction("W", "ACTIVE", 10, 3);
+            ConfigureWorkflowRequest.RemovePostFunction extra = f.removePostFunction("W", "ACTIVE", 10, 4);
+            ConfigureWorkflowResponse preview = f.preview(request(f, removing(10, plugin, extra)));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            assertEquals(List.of(
+                    "REMOVE_POST_FUNCTION: 10 position 3 OTHER fingerprint " + plugin.expectedFingerprint() + " className " + PLUGIN_CLASS
+                            + " cannedScript " + PLUGIN_CANNED + " note \"Sync external\"",
+                    "REMOVE_POST_FUNCTION: 10 position 4 OTHER fingerprint " + extra.expectedFingerprint() + " className "
+                            + PostFunctionDescriptors.UPDATE_CLASS), lines(preview, "REMOVE_POST_FUNCTION"));
+            String everything = preview.getDiff() + " " + preview.getWarnings() + " " + preview.getTransitions();
+            assertFalse(everything, everything.contains("TOP-SECRET"));
+            assertEquals("UPDATED_INACTIVE", f.apply(preview).getStatus());
+            assertEquals(Arrays.asList(STATUS_CLASS, PostFunctionDescriptors.REPORTER_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS),
+                    classes(action(f.main.get("W"), 10)));
+        }
+    }
+
+    @Test
+    public void aGlobalTransitionTakesTheRemovalWithoutScriptRunnerAndTheAssignFunctionsShowTheirKind() throws Exception {
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            saved(f, request(f, rule(31, REPORTER_FN)));
+            when(f.gate.status()).thenReturn(new ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus(false, false, null, false, "not installed"));
+            when(f.gate.conditionStatus()).thenReturn(new ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus(false, false, null, false, "not installed"));
+            ConfigureWorkflowRequest.RemovePostFunction reporter = f.removePostFunction("W", "ACTIVE", 31, 2);
+            ConfigureWorkflowRequest.RemovePostFunction current = f.removePostFunction("W", "ACTIVE", 15, 2);
+            ConfigureWorkflowResponse preview = f.preview(request(f, removing(31, reporter), removing(15, current)));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            assertEquals(List.of("REMOVE_POST_FUNCTION: 15 position 2 ASSIGN_TO_CURRENT_USER fingerprint " + current.expectedFingerprint(),
+                    "REMOVE_POST_FUNCTION: 31 position 2 ASSIGN_TO_REPORTER fingerprint " + reporter.expectedFingerprint()), sortedByAction(lines(preview, "REMOVE_POST_FUNCTION")));
+            assertTrue(preview.getWarnings().toString(), preview.getWarnings().stream().anyMatch(w -> w.contains("transition(s) [31, 15]") || w.contains("transition(s) [15, 31]")));
+            assertEquals("UPDATED_INACTIVE", f.apply(preview).getStatus());
+            assertEquals(Arrays.asList(STATUS_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(action(f.main.get("W"), 31)));
+            assertEquals(Arrays.asList(STATUS_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(action(f.main.get("W"), 15)));
+            assertRoundTrip(f.main.get("W"));
+        }
+    }
+
+    private static List<String> sortedByAction(List<String> lines) {
+        List<String> sorted = new ArrayList<String>(lines);
+        java.util.Collections.sort(sorted);
+        return sorted;
+    }
+
+    @Test
+    public void everySystemFunctionIsRefusedAloneOrNextToAnAllowedRemovalAndNothingIsPlanned() {
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            String before = DescriptorFacts.definition(f.main.get("W"));
+            Object[][] rows = {{12, 1, "UpdateIssueStatusFunction"}, {12, 5, "GenerateChangeHistoryFunction"}, {12, 6, "IssueReindexFunction"},
+                    {12, 7, "FireIssueEventFunction"}, {10, 2, "CreateCommentFunction"}};
+            for (Object[] row : rows) {
+                int id = (Integer) row[0];
+                ConfigureWorkflowRequest.RemovePostFunction system = f.removePostFunction("W", "ACTIVE", id, (Integer) row[1]);
+                String name = (String) row[2];
+                refused(f, request(f, removing(id, system)), "UNSUPPORTED_DESCRIPTOR", name);
+                if (id == 12) {
+                    refused(f, request(f, removing(id, f.removePostFunction("W", "ACTIVE", 12, 2), system)), "UNSUPPORTED_DESCRIPTOR", name);
+                    refused(f, request(f, removing(id, system, f.removePostFunction("W", "ACTIVE", 12, 3))), "UNSUPPORTED_DESCRIPTOR", name);
+                }
+            }
+            refused(f, request(f, removing(1, f.removePostFunction("W", "ACTIVE", 1, 1))), "UNSUPPORTED_DESCRIPTOR");
+            assertEquals(before, DescriptorFacts.definition(f.main.get("W")));
+        }
+    }
+
+    @Test
+    public void theResolutionWriterIsNeverRemovedHereAndTheResolutionChangeOfTheSameTransitionIsNotCombined() {
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            f.status("5", "Resolved", "DONE");
+            ConfigureWorkflowRequest.RemovePostFunction writer = f.removePostFunction("W", "ACTIVE", 11, 2);
+            refused(f, request(f, removing(11, writer)), "VALIDATION_ERROR", "UPDATE_TRANSITION", "resolution");
+            refused(f, request(f, removing(11, writer), removing(12, f.removePostFunction("W", "ACTIVE", 12, 2))), "VALIDATION_ERROR", "UPDATE_TRANSITION");
+
+            ConfigureWorkflowRequest.RemovePostFunction reporter = f.removePostFunction("W", "ACTIVE", 12, 2);
+            ConfigureWorkflowRequest.RemovePostFunction current = f.removePostFunction("W", "ACTIVE", 15, 2);
+            ConfigureWorkflowRequest.Existing existing = new ConfigureWorkflowRequest.Existing("W", "ACTIVE", f.revision("W"),
+                    List.of(EditFixtures.resolution(12, "SET", "1")));
+            ConfigureWorkflowResponse alone = f.preview(new ConfigureWorkflowRequest(true, null, existing, null, null, null));
+            assertEquals("the resolution change alone is a valid plan: " + alone.getMessage(), "WOULD_CHANGE", alone.getStatus());
+            refused(f, new ConfigureWorkflowRequest(true, null, existing, null, List.of(removing(12, reporter)), null), "VALIDATION_ERROR",
+                    "get_workflow_postfunctions");
+            ConfigureWorkflowResponse other = f.preview(new ConfigureWorkflowRequest(true, null, existing, null, List.of(removing(15, current)), null));
+            assertEquals(other.getMessage(), "WOULD_CHANGE", other.getStatus());
+            assertEquals("UPDATED_INACTIVE", f.apply(other).getStatus());
+            assertEquals(Arrays.asList(STATUS_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(action(f.main.get("W"), 15)));
+            assertEquals("1", DescriptorFacts.rule(action(f.main.get("W"), 12)).value());
+        }
+    }
+
+    @Test
+    public void aReplacementIsOnePlanAndTheSameFunctionRemovedAndAddedIsARearrangement() throws Exception {
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            WorkflowDescriptor source = f.main.get("W");
+            Map<Integer, DescriptorFacts.ResolutionRule> rulesBefore = resolutionRules(source);
+            ConfigureWorkflowRequest.RemovePostFunction reporter = f.removePostFunction("W", "ACTIVE", 12, 2);
+            ConfigureWorkflowResponse preview = f.preview(request(f, replacing(12, List.of(reporter), CURRENT_FN)));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            int removed = -1, added = -1;
+            for (int i = 0; i < preview.getDiff().size(); i++) {
+                String line = preview.getDiff().get(i);
+                if (line.startsWith("REMOVE_POST_FUNCTION") && line.contains("ASSIGN_TO_REPORTER")) removed = i;
+                if (line.startsWith("ADD_POST_FUNCTION: 12 assign_to_current_user at position ")) added = i;
+            }
+            assertTrue(preview.getDiff().toString(), removed >= 0 && added > removed);
+            assertEquals("UPDATED_INACTIVE", f.apply(preview).getStatus());
+            assertEquals(Arrays.asList(STATUS_CLASS, PostFunctionDescriptors.UPDATE_CLASS, SCRIPTRUNNER_CLASS,
+                    PostFunctionDescriptors.CURRENT_USER_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(action(f.main.get("W"), 12)));
+            assertRoundTrip(f.main.get("W"));
+            assertEquals(rulesBefore, resolutionRules(f.main.get("W")));
+        }
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            ConfigureWorkflowRequest.RemovePostFunction current = f.removePostFunction("W", "ACTIVE", 15, 2);
+            ConfigureWorkflowResponse preview = f.preview(request(f, replacing(15, List.of(current), REPORTER_FN)));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            assertEquals("UPDATED_INACTIVE", f.apply(preview).getStatus());
+            assertEquals(Arrays.asList(STATUS_CLASS, PostFunctionDescriptors.REPORTER_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS),
+                    classes(action(f.main.get("W"), 15)));
+        }
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            ConfigureWorkflowRequest.RemovePostFunction priority = f.removePostFunction("W", "ACTIVE", 12, 3);
+            ConfigureWorkflowResponse preview = f.preview(request(f, replacing(12, List.of(priority), update("priority", "2"))));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            assertEquals("UPDATED_INACTIVE", f.apply(preview).getStatus());
+            ActionDescriptor mixed = action(f.main.get("W"), 12);
+            assertEquals(Arrays.asList(STATUS_CLASS, PostFunctionDescriptors.REPORTER_CLASS, SCRIPTRUNNER_CLASS,
+                    PostFunctionDescriptors.UPDATE_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(mixed));
+            assertEquals("2", PostFunctionDescriptors.read(mixed).get(3).value());
+            assertRoundTrip(f.main.get("W"));
+        }
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            refused(f, request(f, replacing(12, List.of(f.removePostFunction("W", "ACTIVE", 12, 2)), REPORTER_FN)), "VALIDATION_ERROR");
+            refused(f, request(f, replacing(15, List.of(f.removePostFunction("W", "ACTIVE", 15, 2)), CURRENT_FN)), "VALIDATION_ERROR");
+            refused(f, request(f, replacing(12, List.of(f.removePostFunction("W", "ACTIVE", 12, 3)), update("priority", "3"))), "VALIDATION_ERROR");
+            refused(f, request(f, rule(12, CURRENT_FN)), "VALIDATION_ERROR");
+            refused(f, request(f, rule(12, update("priority", "2"))), "VALIDATION_ERROR");
+        }
+    }
+
+    @Test
+    public void anAddressThatIsNotTheFunctionThatWasReadIsRefusedWithoutRevealingTheActualFingerprint() {
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            String reporter = f.postFunction("W", "ACTIVE", 12, 2).getFingerprint();
+            String priority = f.postFunction("W", "ACTIVE", 12, 3).getFingerprint();
+            ConfigureWorkflowRequest.RemovePostFunction neighbour = new ConfigureWorkflowRequest.RemovePostFunction(2, priority);
+            ConfigureWorkflowResponse wrong = f.preview(request(f, removing(12, neighbour)));
+            assertEquals(wrong.getMessage(), "VALIDATION_ERROR", wrong.getErrorCode());
+            assertFalse(wrong.getMessage(), wrong.getMessage().contains(reporter));
+            assertTrue(wrong.getMessage(), wrong.getMessage().contains("12") && wrong.getMessage().contains("2")
+                    && wrong.getMessage().contains("get_workflow_postfunctions"));
+            ConfigureWorkflowRequest.RemovePostFunction good = new ConfigureWorkflowRequest.RemovePostFunction(2, reporter);
+            ConfigureWorkflowRequest.RemovePostFunction[] bad = {
+                    new ConfigureWorkflowRequest.RemovePostFunction(0, reporter), new ConfigureWorkflowRequest.RemovePostFunction(8, reporter),
+                    new ConfigureWorkflowRequest.RemovePostFunction(-1, reporter), new ConfigureWorkflowRequest.RemovePostFunction(null, reporter),
+                    new ConfigureWorkflowRequest.RemovePostFunction(2, null), new ConfigureWorkflowRequest.RemovePostFunction(2, "abc"),
+                    new ConfigureWorkflowRequest.RemovePostFunction(2, reporter.toUpperCase()), new ConfigureWorkflowRequest.RemovePostFunction(2, reporter.substring(1)),
+                    new ConfigureWorkflowRequest.RemovePostFunction(2, "0".repeat(64))};
+            for (ConfigureWorkflowRequest.RemovePostFunction one : bad) refused(f, request(f, removing(12, one)), "VALIDATION_ERROR");
+            refused(f, request(f, removing(12, good, good)), "VALIDATION_ERROR", "more than once");
+            refused(f, request(f, removing(12, (ConfigureWorkflowRequest.RemovePostFunction) null)), "VALIDATION_ERROR");
+            refused(f, request(f, removing(41, new ConfigureWorkflowRequest.RemovePostFunction(1, reporter))), "UNSUPPORTED_DESCRIPTOR");
+            refused(f, request(f, removing(14, new ConfigureWorkflowRequest.RemovePostFunction(1, reporter))), "UNSUPPORTED_DESCRIPTOR");
+            refused(f, request(f, removing(1, new ConfigureWorkflowRequest.RemovePostFunction(1, reporter))), "UNSUPPORTED_DESCRIPTOR");
+            f.mutateWorkflowSource("W", d -> action(d, 13).setId(10));
+            refused(f, f.existing("W", "ACTIVE", List.of(removing(10, new ConfigureWorkflowRequest.RemovePostFunction(1, reporter)))), "UNSUPPORTED_DESCRIPTOR");
+        }
+    }
+
+    @Test
+    public void aChangeAfterThePreviewIsStaleAndAnOldAddressIsRefusedAfterTheApply() {
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            ConfigureWorkflowRequest.RemovePostFunction reporter = f.removePostFunction("W", "ACTIVE", 12, 2);
+            ConfigureWorkflowResponse preview = f.preview(request(f, removing(12, reporter)));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            f.mutateWorkflowSource("W", d -> DescriptorFacts.postFunctions(action(d, 12).getUnconditionalResult()).remove(2));
+            ConfigureWorkflowResponse result = f.apply(preview);
+            assertEquals(result.getMessage(), "PREVIEW_STALE", result.getErrorCode());
+            assertTrue(f.nativeCalls.isEmpty());
+        }
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            ConfigureWorkflowRequest.RemovePostFunction reporter = f.removePostFunction("W", "ACTIVE", 12, 2);
+            saved(f, request(f, removing(12, reporter)));
+            refused(f, request(f, removing(12, reporter)), "VALIDATION_ERROR", "get_workflow_postfunctions");
+        }
+    }
+
+    @Test
+    public void createAndTransitionKeyRulesCannotRemoveAndAnAddedFunctionIsShownInTheFinalList() {
+        try (WorkflowConfigurationFixture f = new WorkflowConfigurationFixture()) {
+            ConfigureWorkflowRequest.RemovePostFunction any = new ConfigureWorkflowRequest.RemovePostFunction(1, "0".repeat(64));
+            refused(f, new ConfigureWorkflowRequest(true, f.createGraph("Fresh"), null, null, List.of(new TransitionRule("start", null, null, null, null, null,
+                    List.of(any), null, null, null)), null), "VALIDATION_ERROR", "get_workflow_postfunctions");
+        }
+        try (WorkflowConfigurationFixture f = fixture(false)) {
+            ConfigureWorkflowResponse preview = f.preview(request(f, rule(10, REPORTER_FN)));
+            Map<String, Object> view = preview.getTransitions().stream().filter(t -> ((Number) t.get("actionId")).intValue() == 10).findFirst().orElseThrow();
+            @SuppressWarnings("unchecked") List<Map<String, Object>> shown = (List<Map<String, Object>>) view.get("postFunctions");
+            assertEquals(6, shown.size());
+            assertEquals("ASSIGN_TO_REPORTER", shown.get(2).get("kind"));
+            assertTrue(preview.getWarnings().toString(), preview.getWarnings().stream().noneMatch(w -> w.startsWith("Removing post-functions")));
         }
     }
 }

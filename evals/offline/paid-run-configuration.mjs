@@ -20,11 +20,17 @@ export const WORKFLOW_READ_NO_COUNTS_PAID_RUNS = Object.freeze(['assign', 'clone
 
 export const WORKFLOW_DRAFT_PUBLISH_PAID_RUN = Object.freeze({ ...LAB_PAID_RUN, scenario: 'workflow_draft_publish' });
 
+// GH-7: protocol evals from manual dialogues (simulated Jira, real model). The fallback model is accepted only when the
+// approved one is unavailable (provider usage limit); run-paid.mjs --model selects it, nothing selects it implicitly.
+export const GH7_PAID_RUNS = Object.freeze(['workflow_validators_status_message', 'screen_layout_remove_one_screen']
+  .map(scenario => Object.freeze({ ...LAB_PAID_RUN, scenario, fallbackModels: Object.freeze(['anthropic/claude-sonnet-5-5']) })));
+
 export const PAID_RUNS = Object.freeze({
   [LAB_PAID_RUN.scenario]: LAB_PAID_RUN,
   [CREATE_SCREEN_NAMES_PAID_RUN.scenario]: CREATE_SCREEN_NAMES_PAID_RUN,
   [ISSUE_TYPES_PARTIAL_PAID_RUN.scenario]: ISSUE_TYPES_PARTIAL_PAID_RUN,
   ...Object.fromEntries(WORKFLOW_READ_NO_COUNTS_PAID_RUNS.map(run => [run.scenario, run])),
+  ...Object.fromEntries(GH7_PAID_RUNS.map(run => [run.scenario, run])),
   [WORKFLOW_DRAFT_PUBLISH_PAID_RUN.scenario]: WORKFLOW_DRAFT_PUBLISH_PAID_RUN,
 });
 
@@ -37,7 +43,7 @@ export function getPaidRun(scenario = LAB_PAID_RUN.scenario) {
 
 export function assertPaidConfiguration(config, scenario = LAB_PAID_RUN.scenario) {
   const approved = getPaidRun(scenario);
-  if (config.provider !== 'omp' || config.ompModel !== approved.model) {
+  if (config.provider !== 'omp' || ![approved.model, ...(approved.fallbackModels ?? [])].includes(config.ompModel)) {
     throw new Error(`PAID_RUN_CONFIG: require OMP model ${approved.model}; aliases and API transport are not allowed`);
   }
   if (config.tokenLimit?.mode !== approved.mode || config.tokenLimit?.limit !== approved.limit) {

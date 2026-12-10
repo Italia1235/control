@@ -237,4 +237,77 @@ public class PostFunctionDescriptorsTest {
             assertTrue(check.reason(), !check.reason().contains("TOP-SECRET"));
         }
     }
+
+    /** AC-2 at descriptor level: all six system classes are refused, in any form, and the resolution writer of any kind too. */
+    @Test
+    public void everySystemClassAndEveryResolutionWriterIsRefusedForRemoval() {
+        WorkflowDescriptor d = workflow();
+        java.util.Set<String> standard = new java.util.TreeSet<String>();
+        for (int id : new int[]{1, 10, 11, 12, 16}) {
+            for (Entry e : PostFunctionDescriptors.read(action(d, id))) {
+                if (e.kind() != Kind.STANDARD) continue;
+                standard.add(e.className());
+                assertEquals(e.className(), PostFunctionDescriptors.Refusal.STANDARD, PostFunctionDescriptors.removalRefusal(e));
+            }
+        }
+        assertEquals(java.util.Set.of(CREATE_CLASS, STATUS_CLASS, COMMENT_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), standard);
+
+        List<Entry> resolve = PostFunctionDescriptors.read(action(d, 11));
+        assertEquals(PostFunctionDescriptors.Refusal.RESOLUTION_WRITER, PostFunctionDescriptors.removalRefusal(resolve.get(1)));
+        Entry foreign = PostFunctionDescriptors.read(action(single(EditFixtures.fn("com.acme.jira.WriteFunction",
+                "field.name", "resolution", "field.value", "1")), 10)).get(1);
+        assertEquals(Kind.OTHER, foreign.kind());
+        assertEquals("a resolution writer of any kind is refused", PostFunctionDescriptors.Refusal.RESOLUTION_WRITER,
+                PostFunctionDescriptors.removalRefusal(foreign));
+
+        for (Entry e : PostFunctionDescriptors.read(action(d, 12))) {
+            if (e.kind() == Kind.STANDARD) continue;
+            assertEquals(e.kind().name(), PostFunctionDescriptors.Refusal.NONE, PostFunctionDescriptors.removalRefusal(e));
+        }
+        assertEquals(PostFunctionDescriptors.Refusal.NONE,
+                PostFunctionDescriptors.removalRefusal(PostFunctionDescriptors.read(action(d, 15)).get(1)));
+    }
+
+    /** AC-6 at descriptor level: removal by descending position keeps the rest as it was and survives the XML round trip. */
+    @Test
+    public void removalKeepsTheOtherFunctionsInTheirOrderAndSurvivesTheXmlRoundTrip() throws Exception {
+        WorkflowDescriptor d = workflow();
+        ActionDescriptor mixed = action(d, 12);
+        List<String> before = xml(mixed);
+        List<Entry> removed = PostFunctionDescriptors.remove(mixed, java.util.Set.of(4, 2));
+        assertEquals(Arrays.asList(2, 4), Arrays.asList(removed.get(0).position(), removed.get(1).position()));
+        assertEquals(Arrays.asList(Kind.ASSIGN_TO_REPORTER, Kind.OTHER), kinds(removed));
+        List<String> expected = new ArrayList<String>(before);
+        expected.remove(3);
+        expected.remove(1);
+        assertEquals(expected, xml(mixed));
+        assertEquals(Arrays.asList(STATUS_CLASS, PostFunctionDescriptors.UPDATE_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(mixed));
+
+        WorkflowDescriptor again = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(
+                com.atlassian.jira.workflow.WorkflowUtil.convertDescriptorToXML(d));
+        List<Entry> left = PostFunctionDescriptors.read(mixed);
+        List<Entry> roundTripped = PostFunctionDescriptors.read(action(again, 12));
+        assertEquals(left.size(), roundTripped.size());
+        for (int i = 0; i < left.size(); i++) {
+            assertEquals(left.get(i).position(), roundTripped.get(i).position());
+            assertEquals(left.get(i).kind(), roundTripped.get(i).kind());
+            assertEquals(left.get(i).className(), roundTripped.get(i).className());
+            assertEquals(RuleDescriptorSupport.functionFingerprint(left.get(i).function()),
+                    RuleDescriptorSupport.functionFingerprint(roundTripped.get(i).function()));
+        }
+    }
+
+    /** Nothing is removed when one of the addressed functions is refused: the refusal comes before the first mutation. */
+    @Test
+    public void aRefusedAddressLeavesTheDescriptorUntouched() {
+        ActionDescriptor mixed = action(workflow(), 12);
+        List<String> before = xml(mixed);
+        try {
+            PostFunctionDescriptors.remove(mixed, java.util.Set.of(2, 1));
+            org.junit.Assert.fail("position 1 is UpdateIssueStatusFunction");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("UpdateIssueStatusFunction"));
+        }
+        assertEquals(before, xml(mixed));
+    }
 }

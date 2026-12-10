@@ -3,6 +3,7 @@ package ru.rasulov.common.impl.tools;
 import com.atlassian.plugin.PluginAccessor;
 import org.junit.Test;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -16,7 +17,11 @@ public class InstructionsDeliveryTest {
 
     @Test
     public void theRulesThatMustNeverBeLostAreInsideTheFirst4000Characters() {
-        String head = new ToolCatalog(mock(PluginAccessor.class)).instructions().substring(0, CLIENT_LIMIT);
+        String instructions = new ToolCatalog(mock(PluginAccessor.class)).instructions();
+        int previewIndex = instructions.indexOf("PREVIEW, CONFIRM, THEN WRITE");
+        assertTrue("PREVIEW, CONFIRM, THEN WRITE must start at <= 3950, was " + previewIndex,
+                previewIndex >= 0 && previewIndex <= 3950);
+        String head = instructions.substring(0, CLIENT_LIMIT);
         String[] mustSurvive = {
                 "planId is not approval",          // a yes to the shown preview is the only approval
                 "start_operation",                  // the only way to write
@@ -30,9 +35,27 @@ public class InstructionsDeliveryTest {
                 "publishing a draft",               // global effects named before the yes
                 "never guess them",                 // mappings of occupied statuses and types
                 "Never make a field required",
+                "set_field_required",
+                "configure_workflow",
+                "dryRun=true",
+                "search_scriptrunner_knowledge",
+                "check_scriptrunner_draft",
+                "select",
+                "assurance",
+                "VERIFIED_ON_PAIR",
+                "DOCUMENTED_ONLY",
+                "SCRIPTRUNNER GROUNDING",
+                "list_priorities",
+                "list_issue_link_types",
+                "list_issue_events",
+                "lookup_principals",
+                "exactly one exact match",
+                "unless the user targets another Jira",
         };
         for (String rule : mustSurvive) {
             assertTrue("missing from the first " + CLIENT_LIMIT + " characters: " + rule, head.contains(rule));
         }
+        assertFalse("legacy single-kind routing workaround must be gone",
+                instructions.contains("kind: listener (catalog key)"));
     }
 }

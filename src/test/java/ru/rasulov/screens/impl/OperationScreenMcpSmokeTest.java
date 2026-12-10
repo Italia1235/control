@@ -61,7 +61,8 @@ public class OperationScreenMcpSmokeTest {
                             mock(ru.rasulov.screens.api.IssueTypeScreenSchemeMappingEditor.class),
                             mock(ru.rasulov.screens.api.ScreenSchemeOperationEditor.class),
                             mock(ru.rasulov.screens.api.IssueTypeScreenSchemeAssigner.class),
-                            mock(ru.rasulov.screens.api.ScreenSchemeCreator.class)),
+                            mock(ru.rasulov.screens.api.ScreenSchemeCreator.class),
+                            mock(ru.rasulov.screens.impl.ScreenCatalog.class)),
                     new ChangeTools(f.journal, f.guard, runner, f.plans, applies)));
             McpServer server = new McpServer(f.guard, catalog, registry[0]);
 

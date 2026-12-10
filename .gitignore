@@ -27,6 +27,3 @@ pgdata/
 *.trace.db
 .atlas*
 /AGENTS.md
-# Local SDD workflow tooling (omp commands, skills, scripts, spec templates); task specs stay tracked.
-/.omp/
-/specs/_templates/

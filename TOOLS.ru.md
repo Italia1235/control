@@ -2,7 +2,7 @@
 
 [English](TOOLS.md) | Русский
 
-Контракт каждого из 49 MCP-инструментов: входы, результаты, коды ошибок и границы. Цикл «превью → подтверждение → применение» описан в [README](README.ru.md#как-работают-изменения), правила поведения модели — в [`rules.md`](src/main/resources/llm/rules.md), внутреннее устройство — в [howitworks](howitworks/) (на английском). Здесь они не повторяются.
+Контракт каждого из 57 MCP-инструментов: входы, результаты, коды ошибок и границы. Цикл «превью → подтверждение → применение» описан в [README](README.ru.md#как-работают-изменения), правила поведения модели — в [`rules.md`](src/main/resources/llm/rules.md), внутреннее устройство — в [howitworks](howitworks/) (на английском). Здесь они не повторяются.
 
 ## Общие правила
 
@@ -301,9 +301,17 @@ Id схемы — `result.scheme.id` (и `result.report.created`, `kind: FIELD_C
 
 Читает полную эффективную иерархию экранов одного проекта: Issue Type Screen Scheme → Screen Scheme каждого типа задач → экраны CREATE/EDIT/VIEW, а также другие проекты, использующие эти объекты. Вкладки и поля экрана читает `get_screen_contents`.
 
+### `list_screens`
+
+Ищет в каталоге экранов Jira: `{"query":"comment","limit":20}`, оба аргумента необязательны. В отличие от `get_project_screens`, находит и экраны, которых нет ни в одной схеме экранов проекта: отдельные и экраны переходов (например, существующий экран комментария). Перед `create_screen` проверьте, нет ли подходящего экрана.
+
+- `query` — подстрока id или имени без учёта регистра, пробелы по краям обрезаются; без него — все экраны. `limit` — 1–100, по умолчанию 20.
+- Ответ: `{total, screens:[{id, name, description, tabCount, fieldCount}]}` по имени без учёта регистра, затем по id. `total` — все совпадения; если он больше длины `screens`, сузьте `query`. Поля экрана читает `get_screen_contents`.
+- Имена экранов не уникальны: при нескольких совпадениях спросите, какой нужен. Использование проектами — `get_project_screens`, на переходах workflow — `workflowUsage` в превью `edit_screen_layout` и `remove_field_from_screens`.
+
 ### `get_screen_contents`
 
-Читает один экран: `{"screenId":123}`. Id берётся из `get_project_screens`: имена экранов не уникальны. Использование экрана проектами здесь не читается.
+Читает один экран: `{"screenId":123}`. Id берётся из `get_project_screens` или `list_screens`: имена экранов не уникальны. Использование экрана проектами здесь не читается.
 
 - Ответ: `READ`, `screen {id, name, description}`, полные `totalTabs`/`totalFields`, `tabs [{id, name, position, fieldCount, fields}]` по фактическому `position`.
 - Поле: `layoutItemId`, `fieldId`, `name`, `kind` (`SYSTEM`, `CUSTOM`, `UNKNOWN`), `position`, `shownWhenEmpty`. Неразрешимое поле остаётся в ответе с `UNKNOWN` и `name:null`.
@@ -340,6 +348,7 @@ Id схемы — `result.scheme.id` (и `result.report.created`, `kind: FIELD_C
 - `moves`: без `tab` поле остаётся на своей вкладке; `place` также `UP`/`DOWN` со `steps` 1–200 (по умолчанию 1), без `tab`/`anchor`. Выход за край — `CLAMPED`.
 - `remove`: отсутствующее поле — `NOT_PRESENT`; показываются прежние вкладка, позиция, соседи и предупреждения `HIDES_VALUES`, `EMPTY_TAB`, `REQUIRED_ON_CREATE` — как у `remove_field_from_screens`. `summary` на экране CREATE защищён.
 - Превью: `WOULD_EDIT`; `add[]`, `moves[]`, `remove[]` со статусами; `tabs[]` с `before`/`after` (окна ±5 для длинных вкладок, `truncated:true`), влияние и предупреждения общего/default экрана. Итог без изменений плана не даёт.
+- `impact.workflowUsage` — переходы workflow, на которых стоит экран (поля и предупреждения — как у `remove_field_from_screens`; предупреждения — в `impact.warnings` и общих `warnings`).
 - Отпечаток — весь экран с позициями и контексты добавляемых полей. Запись — один проход итоговой раскладки, затем перечитывание всего экрана.
 - Итог: `EDITED`, `PARTIAL`, `RESTORED`, `FAILED`, `UNKNOWN`, фактическая раскладка в `actual[]`. При неудачном переносе допускается одна попытка вернуть поле; `RESTORED` — весь экран совпал с `before`. `UNKNOWN` — перечитать не удалось.
 - Не стройте два плана на один экран до применения первого: они делают друг друга устаревшими.
@@ -356,6 +365,7 @@ Id схемы — `result.scheme.id` (и `result.report.created`, `kind: FIELD_C
 - Предупреждения: `SHARED_SCREEN` (число проектов, включая выбранный), `DEFAULT_SCREEN`, `HIDES_VALUES` (поле пропадёт из просмотра, значения остаются и ищутся), `EMPTY_TAB`, `REQUIRED_ON_CREATE`.
 - `REQUIRED_ON_CREATE` — предупреждение, а не отказ: поле обязательно для пар проект/тип, чьи экраны CREATE затронуты. `requiredPairs` — число пар, `requiredProjects[]` — до 50 проектов с типами (`requiredProjectsTruncated`). Пока поле обязательно, создание задач в этих парах перестанет работать; снять обязательность можно через `set_field_required` с `required:false` до удаления.
 - `PROTECTED_FIELD` — `summary` на экране CREATE: строка `FAILED`, остальные планируются. Прочие коды: `UNKNOWN_FIELD` (весь вызов), `UNKNOWN_SCREEN` (строки экрана), `VALIDATION_ERROR`, `JIRA_ERROR`.
+- **Переходы workflow.** `screens[].workflowUsage {status, workflows, transitions, projects, workflowItems, projectNames, truncated, reason?}` показывает, на каких переходах workflow (активных, неактивных и черновиках) стоит экран: `workflowItems[]` — `{name, draft, active, transitionCount, transitions[{id, name}]}`, `projectNames[]` — проекты, чьи схемы workflow используют эти workflow (без архивных). Числа точные, списки до 10 (`truncated`). `status`: `USED`, `NOT_USED` или `UNKNOWN` (`reason`: `READ_ERROR` или `ACTION_LIMIT_EXCEEDED` — проверено 100 000 переходов); при `UNKNOWN` найденное — нижняя граница. Предупреждения в `screens[].warnings`: `WORKFLOW_TRANSITION_SCREEN` (число workflow, переходов и проектов, первые имена) и `WORKFLOW_USAGE_UNKNOWN`. Это свойство экрана, а не поля; применение не блокируется, при применении использование проверяется заново.
 - Экраны независимы; индекс строки сверяется по `fieldId` перед каждым удалением. Итог: `REMOVED`, `PARTIAL`, `FAILED`, `UNKNOWN`; по паре — `REMOVED`, `FAILED`, `NOT_ATTEMPTED`, `UNKNOWN`. `actual[]` — перечитанный порядок вкладок (`layoutItemId`, `fieldId`, `position`, `shownWhenEmpty`).
 - Вернуть поле: `edit_screen_layout.add` на прежнюю вкладку с `place:AFTER` и `anchor` = сосед `before` из ответа (или `FIRST`). Вернувшаяся строка получает `shownWhenEmpty:false`.
 
@@ -466,40 +476,40 @@ Id схемы — `result.scheme.id` (и `result.report.created`, `kind: FIELD_C
 
 ### `get_workflow`
 
-Читает одну версию workflow: `{"workflow":"<точное имя>","version":"ACTIVE"|"DRAFT"}`. Для неактивного workflow `ACTIVE` — сохранённая версия. Отсутствующий черновик — ошибка, другая версия не подставляется.
+Читает одну версию workflow, включая встроенный `jira`: `{"workflow":"<точное имя>","version":"ACTIVE"|"DRAFT"}`. Для неактивного workflow `ACTIVE` — сохранённая версия. Отсутствующий черновик — ошибка, другая версия не подставляется.
 
 Ответ:
 - `revision` — вход для `configure_workflow.existing.expectedRevision`; охватывает активную версию, черновик, активность и описание;
 - steps: `stepId`, `statusId`, имя, категория и описание статуса, `initial`;
-- transitions: `actionId`, `kind` (`INITIAL`, `LOCAL`, `GLOBAL`, `COMMON`), `sourceStepIds`, `targetStepIds`, `screenId`, правило Resolution (`SET`, `CLEAR`, `PRESERVE`, `UNKNOWN` с причиной), `unsupported` — какие правки перехода будут отклонены;
+- transitions: `actionId`, `kind` (`INITIAL`, `LOCAL`, `GLOBAL`, `COMMON`), `sourceStepIds`, `targetStepIds`, `screenId`, правило Resolution (`SET`, `CLEAR`, `PRESERVE`, `UNKNOWN` с причиной), `event` — `{eventTypeId, eventTypeName}` штатной функции события безусловного результата или `null` (события перечисляет `list_issue_events`), `unsupported` — какие правки перехода будут отклонены;
 - `capabilities`; `consumers` — схемы (включая черновики схем), проекты и типы задач, полные счётчики и списки до 10; `draftDiff` — активная версия → черновик.
 
 XML и аргументы сторонних функций не возвращаются. Граф больше 1000 шагов и переходов отклоняется целиком.
 
 ### `get_workflow_validators`
 
-Читает validators всех переходов одной версии: `{"workflow":"<точное имя>","version":"ACTIVE"|"DRAFT"}`. Ответ: `revision` (как у `get_workflow`), `scriptRunner {installed, enabled, version, supported, reason}` и `transitions[]` (`actionId`, `name`, `screenId`/`screenName`, `validators[]` в порядке descriptor). Виды:
+Читает validators всех переходов одной версии: `{"workflow":"<точное имя>","version":"ACTIVE"|"DRAFT"}`. Ответ: `revision` (как у `get_workflow`), `scriptRunner {installed, enabled, version, supported, reason}`, `otherDetailsTruncated` и `transitions[]` (`actionId`, `name`, `screenId`/`screenName`, `validators[]` в порядке descriptor). У validator есть `position` (с 1), `kind`, `fingerprint` (детерминированный SHA-256 дескриптора, 64 hex), необязательный `functionId` и `problem`; `(actionId, position, fingerprint)` — адрес для `removeValidators` в `configure_workflow`. Виды:
 - `REQUIRED_FIELDS` — «Field(s) required» ScriptRunner в точной форме: `fieldIds`, `fields[{id, name}]`, `conditional`;
 - `COMMENT_REQUIRED` — «Comment required» в точной форме, без аргументов;
-- `OTHER` — всё прочее: только `type`, `className`, `cannedScript`.
+- `OTHER` — всё прочее, включая скриптовые validators: `type`, `className`, `cannedScript` и ограниченный `details` (`note`, `scriptPath`, `scriptPreview`, `scriptLength`, `scriptTruncated`, отсортированные `parameters`, `parametersTruncated`, `redacted`, `omittedDueToBudget`) со скрытыми секретами, без сырого XML и без чтения файлов скриптов. `otherDetailsTruncated:true` — исчерпан бюджет ответа на `details` (16 000 символов).
 
-У каждого validator есть `problem`: `null` или, для `COMMENT_REQUIRED`, диагноз «у перехода нет пригодного экрана — ScriptRunner завершит переход ошибкой» (экран не назначен или не существует, id не число, нет `view="fieldscreen"`). Чтение работает без ScriptRunner.
+`problem`: `null` или, для `COMMENT_REQUIRED`, диагноз «у перехода нет пригодного экрана — ScriptRunner завершит переход ошибкой» (экран не назначен или не существует, id не число, нет `view="fieldscreen"`). Чтение работает без ScriptRunner.
 
 ### `get_workflow_conditions`
 
-Читает conditions всех переходов одной версии: тот же вход, `revision`, `scriptRunner` и `transitions[]` (`actionId`, `name`, `root`). `root` — `null` или дерево в порядке descriptor. Узел: `position` (с 1 внутри родителя) и `kind`:
+Читает conditions всех переходов одной версии: тот же вход, `revision`, `scriptRunner`, `otherDetailsTruncated` и `transitions[]` (`actionId`, `name`, `root`). `root` — `null` или дерево в порядке descriptor. Узел: `position` (с 1 внутри родителя), `path` (индексы с 1 от корня: `[]` — корень, `[1]`, `[2, 1]`), `fingerprint` (SHA-256 листа или группы, 64 hex), необязательный `functionId` и `kind`; `(actionId, path, fingerprint)` — адрес для `removeConditions`. Виды:
 - `COMPOUND` — `operator` `AND`/`OR`, `children[]`; корень без типа — `AND`;
 - `GROUP` — `UserInGroupCondition` Jira: `group`;
 - `PROJECT_ROLE` — «Project role(s) condition» ScriptRunner: `roleIds[]`, `roles[{id, name}]` (`name:null` — роли нет), `inverted`;
 - `ONLY_REPORTER`, `ONLY_ASSIGNEE`, `HIDE_TRANSITION` — штатные условия Jira без параметров;
 - `USERS` — ключи пользователей Jira (`userKeys`) в ScriptRunner; `USER_IN_FIELDS` — id пользовательских или групповых полей (`fieldIds`). Оба возвращают `inverted`.
-- `OTHER` — всё прочее, включая эти условия в иной форме: `type`, `className`, `cannedScript`.
+- `OTHER` — всё прочее, включая эти условия в иной форме и скриптовые условия: `type`, `className`, `cannedScript` и ограниченный `details`, как у `get_workflow_validators`.
 
 Чтение работает без ScriptRunner. Для добавления условий ScriptRunner нужна проверенная версия 9.46.0; совместимость условий проверяется отдельно от validators.
 
 ### `get_workflow_postfunctions`
 
-Только чтение: `{"workflow":"<точное имя>","version":"ACTIVE"|"DRAFT"}`. Возвращает `revision` и все переходы (`actionId`, `name`, `kind`, `hasConditionalResults`) с `postFunctions[]` безусловного результата в порядке дескриптора. У каждой функции есть `position` (с 1), `kind` и `className`; у `UPDATE_ISSUE_FIELD` — также `fieldId` и `value`, в том числе у штатной записи Resolution. Другие виды: `ASSIGN_TO_REPORTER`, `ASSIGN_TO_CURRENT_USER`, `STANDARD`, `OTHER`. Условные результаты не анализируются. Функции ScriptRunner видны как `OTHER` по имени класса.
+Только чтение: `{"workflow":"<точное имя>","version":"ACTIVE"|"DRAFT"}`. Возвращает `revision`, `otherDetailsTruncated` и все переходы (`actionId`, `name`, `kind`, `hasConditionalResults`) с `postFunctions[]` безусловного результата в порядке дескриптора. У каждой функции есть `position` (с 1), `kind`, `className`, `cannedScript` (`null`, если нет), `fingerprint` (SHA-256 дескриптора, 64 hex), `removable` и необязательный `functionId`; у `UPDATE_ISSUE_FIELD` — также `fieldId` и `value`, в том числе у штатной записи Resolution. Другие виды: `ASSIGN_TO_REPORTER`, `ASSIGN_TO_CURRENT_USER`, `STANDARD` (собственные функции Jira: создание задачи, смена статуса, комментарий, история, переиндексация, событие) и `OTHER` (в том числе функции ScriptRunner) с ограниченным `details`, как у `get_workflow_validators`. `removable:false` — у `STANDARD`, у записи Resolution (её меняет только `UPDATE_TRANSITION` с `resolution`) и у функций неподдерживаемых переходов (INITIAL, COMMON, дублированных, с условными результатами или без безусловного). `(actionId, position, fingerprint)` — адрес для `removePostFunctions`: читайте непосредственно перед запросом и снова после применения. Pre-functions и условные результаты не читаются.
 
 ### `configure_workflow`
 
@@ -508,7 +518,7 @@ XML и аргументы сторонних функций не возвращ�
 - `create:{name, description?, statuses, initialStatus, transitions}` — новый workflow из текста или изображения графа; у каждого перехода уникальный `key`.
 - `existing:{workflow, version:"ACTIVE"|"DRAFT", expectedRevision, changes?}` — существующий workflow; `expectedRevision` — из `get_workflow`. `changes` — строгий массив 1–100; `null`, `[]`, null-элементы и неизвестные поля отклоняются.
 
-Общие блоки: `newScreens:[{key, name, description?, fieldIds}]` и `transitionRules:[{transitionKey | actionId, screen?, addValidators?, addConditions?, addPostFunctions?}]`, один блок на переход. Схема закрытая: неизвестные свойства, `null` вместо блоков и произвольные script/class/args не принимаются. Отсутствие или пустые `newScreens`/`transitionRules` ничего не меняют; если не меняется ничего — `UNCHANGED`.
+Общие блоки: `newScreens:[{key, name, description?, fieldIds}]` и `transitionRules:[{transitionKey | actionId, screen?, removeValidators?, removeRequiredFields?, removeConditions?, removePostFunctions?, addValidators?, addConditions?, addPostFunctions?}]`, один блок на переход. Схема закрытая: неизвестные свойства, `null` вместо блоков и произвольные script/class/args не принимаются. Отсутствующие или пустые блоки ничего не меняют; если не меняется ничего — `UNCHANGED`.
 
 ```json
 {
@@ -558,13 +568,13 @@ XML и аргументы сторонних функций не возвращ�
 
 Вместе с этим можно передать `newScreens` и `transitionRules` с `transitionKey:"enter"`. После успешного перечитывания результат возвращает `transitions` (`transitionKey → actionId`) и `objects` (`clientKey → stepId`, `newScreens.key → screenId`). Id из превью — плановые и в том же запросе как `actionId` не принимаются. При `FAILED`/`PARTIAL`/`UNKNOWN` фактически созданные id берутся из квитанции выполнения.
 
-**Правила только добавляются.** Существующие validators и conditions, их порядок и посторонние свойства сохраняются; удаление, замена и перестановка не поддерживаются.
+**Добавление правил.** Существующие validators и conditions, их порядок и посторонние свойства сохраняются. Правила удаляются только явно (см. «Удаление правил»); неявные замена, перестановка и «оставить только» не поддерживаются.
 - `required_fields`: недостающие поля добавляются **отдельным** validator в конец; покрытие считается по всем безусловным распознанным validators.
 - `comment_required` пропускается только при точной существующей форме.
 - Повтор `group` (без учёта регистра) или того же набора ролей с тем же `invert` распознаётся только у прямого листа корневого AND.
 - Нераспознанная форма запрошенного правила — `UNSUPPORTED_DESCRIPTOR`; прочие нераспознанные правила сохраняются.
 
-**Conditions.** Нет корня — создаётся AND; к AND новые листья добавляются в конец. Корень OR или неизвестный — отказ. Нужно выполнить **все** условия.
+**Conditions.** Нет корня — создаётся AND; к AND новые листья добавляются в конец. Корень OR или неизвестный (после удалений того же правила) — отказ. Нужно выполнить **все** условия.
 - `group` — член существующей группы Jira, без ScriptRunner. Пустая сейчас группа — предупреждение: этому условию никто не удовлетворит.
 - `project_role` — член **любой** из ролей (до 20 id или точных имён; неоднозначное — `AMBIGUOUS_ROLE`) в проекте задачи; `invert:true` — ни одной.
 - `only_reporter` и `only_assignee` разрешают переход автору или текущему исполнителю соответственно; `hide_transition` скрывает переход и запрещает обычное выполнение всем. Все три — штатные условия Jira с пустыми параметрами.
@@ -572,7 +582,17 @@ XML и аргументы сторонних функций не возвращ�
 - Validators и три условия ScriptRunner (`project_role`, `users`, `user_in_fields`) требуют включённый ScriptRunner проверенной версии (9.46.0).
 - Условия сужают доступ для **всех** проектов workflow.
 
-**Постфункции.** `addPostFunctions` добавляет до 10 штатных функций Jira на обычный локальный или глобальный переход. `update_issue_field` принимает `parameters:{fieldId,value}`: существующий id приоритета для `priority` или фиксированный текст для `summary`, `description`, `environment`. `assign_to_reporter` / `assign_to_current_user` не требуют параметров. Функции идут в порядке запроса перед первой функцией истории, переиндексации или события (либо в конце, если их нет). Совпавшая функция не дублируется. Другое значение для того же поля или две разные функции назначения вместе — отказ. Нет произвольных скриптов, подстановок, удаления, замены или перестановки. Начальный Create, общие, дублированные переходы и переходы с условными результатами эти добавления не поддерживают. Публикация черновика — отдельная операция.
+**Постфункции.** `addPostFunctions` добавляет до 10 штатных функций Jira на обычный локальный или глобальный переход. `update_issue_field` принимает `parameters:{fieldId,value}`: существующий id приоритета для `priority` (из `list_priorities`) или фиксированный текст для `summary`, `description`, `environment`. `assign_to_reporter` / `assign_to_current_user` не требуют параметров. Функции идут в порядке запроса перед первой функцией истории, переиндексации или события (либо в конце, если их нет). Совпавшая функция не дублируется. Другое значение для того же поля или две разные функции назначения вместе — отказ. Нет произвольных скриптов, подстановок и перестановки; удаление и замена — только через `removePostFunctions`. Начальный Create, общие, дублированные переходы и переходы с условными результатами эти добавления не поддерживают. Публикация черновика — отдельная операция.
+
+**Удаление правил.** Только для `existing` и перехода, адресованного прочитанным `actionId`: в `create` и по `transitionKey` — `VALIDATION_ERROR`, на COMMON и дублях `actionId` — `UNSUPPORTED_DESCRIPTOR`. Адрес берётся из чтения той же версии непосредственно перед запросом; правило удаляется, только если `expectedFingerprint` (64 строчных hex) точно совпал по этому адресу. Иначе, а также при адресе вне диапазона или повторе — `VALIDATION_ERROR`: сообщение называет переход и адрес, фактический fingerprint не раскрывается, соседние правила не ищутся, ничего не меняется. Изменение workflow между чтением и превью — `VERSION_CONFLICT`, после превью — `PREVIEW_STALE`. ScriptRunner для удаления не нужен. План с удалением никогда не `UNCHANGED`; черновик не публикуется, workflow проектам не назначается.
+- `removeValidators:[{position, expectedFingerprint}]` (до 20) — адреса из `get_workflow_validators`; INITIAL, LOCAL и GLOBAL.
+- `removeRequiredFields:[fieldId]` (до 50, без повторов) снимает поле из каждого безусловного распознанного «Field(s) required» перехода; меняется только список полей, validator без полей удаляется. Поле только в условном validator (его удаляют через `removeValidators`) или нераспознанный «Field(s) required» на переходе — `UNSUPPORTED_DESCRIPTOR`; поля нет в безусловных validators, оно только в удаляемом целиком или в `addValidators` того же правила — `VALIDATION_ERROR`.
+- `removeConditions:[{path, expectedFingerprint}]` (до 20) — адреса из `get_workflow_conditions`; INITIAL, LOCAL и GLOBAL; узел — лист или группа целиком. Корень (`[]`) не адресуется: чтобы снять все условия, удалите всех его детей. Путь внутри удаляемой группы и переход без условий — `VALIDATION_ERROR`. Опустевшая группа удаляется вместе с последним ребёнком (опустел корень — у перехода не остаётся условий); группа с одним оставшимся ребёнком становится AND, OR с двумя и более детьми остаётся OR. Эффект удаления: `WIDENS` (родитель AND — доступ расширяется), `NARROWS` (родитель OR — сужается), `REMOVES_ALL` (условий не осталось).
+- `removePostFunctions:[{position, expectedFingerprint}]` (до 20) — адреса из `get_workflow_postfunctions`; только LOCAL/GLOBAL с единственным безусловным результатом (INITIAL и условные результаты — `UNSUPPORTED_DESCRIPTOR`). Системные функции Jira (`STANDARD`) — `UNSUPPORTED_DESCRIPTOR`; запись Resolution (`removable:false`) — `VALIDATION_ERROR`: её меняет только `UPDATE_TRANSITION` с `resolution`. Если `existing.changes` того же запроса меняют post-functions перехода — `VALIDATION_ERROR`, нужен отдельный план. Удаление и добавление одной и той же функции в одном правиле — `VALIDATION_ERROR`.
+
+Порядок внутри правила: проверка всех адресов по прочитанному состоянию → `removeValidators`/`removeRequiredFields` → `removeConditions` → `removePostFunctions` → `screen` → `addValidators` → `addConditions` → `addPostFunctions`; добавления видят состояние после удаления. Поэтому один план заменяет правило: `removeValidators` + `addValidators:[{template:"comment_required"}]` + `screen` SET, `removeConditions` + `addConditions`, `removePostFunctions` (`assign_to_reporter`) + `addPostFunctions` (`assign_to_current_user`). Правило только с удалениями не запускает итоговую проверку экрана перехода.
+
+Превью: строки удаления перехода идут в `diff` перед его `ADD_*`, с исходными позициями и путями, без сырых аргументов и текста скриптов: `REMOVE_VALIDATOR`, `UPDATE_VALIDATOR_FIELDS` (поля до → после), `REMOVE_CONDITION` (с `effect`), `REMOVE_EMPTY_CONDITION_GROUP`, `CLEAR_CONDITIONS`, `NORMALIZE_CONDITION_GROUP`, `REMOVE_POST_FUNCTION`. `transitions[]` показывает итоговые `validators`, дерево `conditions` (`null` — условий не осталось; `path` и `fingerprint` совпадут с чтением после применения) и `postFunctions`. Предупреждения называют затронутые `actionId`: удаление validators ослабляет проверки, удаление conditions расширяет или сужает доступ (без условий переход доступен всем, кому права проекта разрешают Transition Issues), удаление post-functions меняет действие перехода — во **всех** проектах workflow. В черновике изменение действует только после `publish_workflow_draft`; отката нет. После применения адреса устаревают: прочитайте правила заново.
 
 **Экраны.** `transitionRules[].screen:{action:"SET", screenId | screenName | screenKey}` ставит ссылку и view `fieldscreen` вместе; `"KEEP"` ничего не проверяет. Неоднозначное имя — `AMBIGUOUS_SCREEN`. Новый экран объявляется в `newScreens` (одна вкладка `Field Tab` с существующими orderable-полями по порядку) и используется через `screenKey`; общий ключ на нескольких переходах — один экран. Повторы, неизвестное поле или ключ, неиспользуемый экран — отказ. Одноимённый существующий экран не переиспользуется (предупреждение).
 
@@ -681,6 +701,28 @@ XML и аргументы сторонних функций не возвращ�
 - Resolution и workflow — отдельные операции: после создания нужно новое превью workflow с реальным id; при сбое workflow значение остаётся.
 - Служебный откат не удаляет изменённое, используемое задачами или workflow либо установленное по умолчанию значение.
 
+## ScriptRunner
+
+Три read-only инструмента помогают модели написать Groovy для ScriptRunner в Jira Data Center и статически проверить черновик. Они не компилируют, не исполняют и не устанавливают скрипт и не обращаются к внешним сайтам; плагин работает и без ScriptRunner. Скрипты опираются на документированный HAPI, где его нет — на публичный Java API Jira; карточки каталога — примеры, а не список разрешённых API.
+
+Ответы указывают достоверность: `VERIFIED_ON_PAIR` (проверено на Jira Data Center 10.3.24 / ScriptRunner 9.47.0) или `DOCUMENTED_ONLY` (по документации, без проверки на стенде), и `instanceMatch` — совпадает ли установленная пара версий с каталогом. При несовпадении справка выдаётся с обеими парами версий, а не как подтверждение совместимости.
+
+### `search_scriptrunner_knowledge`
+
+Вход: `kind` — точка расширения (`listener`, `post_function`, `validator`, `condition`, `behaviour`, `scheduled_job`, `script_field`, `jql_function`, `mail_handler`, `rest_endpoint`, `fragment`, `console`) или `select`, если запрос её не называет; необязательные `target {jira, scriptRunner}` и `types` (`contract`, `recipe`, `pitfall`, `example`, `checklist`, `reference`). Без `target` берётся установленная проверенная пара или пара каталога; при `MISMATCH` используйте возвращённый `target`. Ответ: контракт точки расширения, обязательные предостережения, краткие карточки и `kbVersion`. Справочные карточки HAPI общие для всех скриптов: `reference.hapi.mail`, `reference.hapi.users`, `reference.hapi.groups`, `reference.hapi.issues`, `reference.hapi.fields`, `reference.hapi.links`.
+
+### `get_scriptrunner_knowledge`
+
+Читает до пяти карточек целиком (`ids`) с зависимостями. `kind`, `target` и `kbVersion` копируются из `search_scriptrunner_knowledge`; `KB_VERSION_CHANGED` — повторите поиск. Чтение карточки не устанавливает и не проверяет скрипт.
+
+### `check_scriptrunner_draft`
+
+Статически проверяет конкретный Groovy-черновик и его планируемую настройку в ScriptRunner до показа пользователю. Jira не запрашивает, код не компилирует и не исполняет.
+
+- Вход: `kind` (одна из 12 точек расширения, не `select`), `target` и `kbVersion` из поиска, точный `source` (1–50 000 символов UTF-16, без комментариев в коде) и необязательный `config` для этого `kind`: `listener` — `events`/`projects`/`excludeCreate`, `post_function` — `position`, `behaviour` — `hooks`/`controlledFields`, `script_field` — `viewerDependent`/`searcher`, `scheduled_job` — `actor`/`limit`, остальные — `{}` или без `config`.
+- Черновик готов, только если последний вызов для того же `source` и `config` вернул `CHECKED` с пустыми `errors`. Предупреждения устраняются, на вопросы отвечают, применимые непроверяемые пункты (`notCheckable`) кратко показываются. Не больше одного повтора после исправления; при `KB_VERSION_CHANGED` — один раз обновить через поиск.
+- Например, правило `HARDCODED_ADMIN` находит зашитого пользователя `admin` (`Users.getByName/getByKey('admin')`, `userManager.getUserByKey('admin')`); вызов несуществующего `ApplicationUsers.admin()` тоже отмечается.
+
 ## Типы задач
 
 ### `list_issue_types`
@@ -716,6 +758,26 @@ XML и аргументы сторонних функций не возвращ�
 - Превью: добавляемые и удаляемые типы, число переносимых задач, исходный и целевой workflow, преобразования статусов; с `newIssueTypes` — `issueTypeSet` (создание/переиспользование, default, влияние).
 - Общая или стандартная схема типов не меняется: проекту создаётся своя. Собственная схема проекта обновляется на месте.
 - С `newIssueTypes` сбой — результат, а не исключение: `PARTIALLY_CHANGED` (часть типов создана и остаётся либо исход `UNKNOWN`), набор не назначается (`assignment.state NOT_STARTED`) или назначение прервано (`PARTIALLY_CHANGED`/`UNKNOWN` с `execution`). Повторное превью переиспользует созданное.
+
+## Справочники
+
+Read-only, возвращают ограниченные порции: `query` — подстрока без учёта регистра, `limit` 1–100 (по умолчанию 20), `total` — все совпадения.
+
+### `list_priorities`
+
+Приоритеты: `id`, `name`, `sequence`; `query` — по id или имени. Без `project` — глобальный справочник Jira в порядке `sequence`, затем `id`; с ключом `project` — только приоритеты Priority Scheme этого проекта в порядке схемы. Id для `update_issue_field` с `priority` в `configure_workflow` берётся отсюда.
+
+### `list_issue_link_types`
+
+`linkingEnabled` (включены ли связи задач), `total` и типы связей: `id`, `name`, `inward`, `outward`, `style`. У системных типов (подзадачи, эпики) `style` непустой, у обычных (Relates, Blocks) — `null`. `query` — по id, имени, `inward` или `outward`; сортировка по имени, затем по id.
+
+### `list_issue_events`
+
+События задач Jira: `id` (числовой `eventTypeId`), `name`, `system`, по возрастанию `id`; `query` — по id или имени. Событие перехода показывает `get_workflow` (`event`).
+
+### `lookup_principals`
+
+Точечно проверяет явно названных пользователей (`usernames`), группы (`groups`) и проектные роли (`projectRoles`): всего 1–10 имён по 1–256 символов, без повторов внутри массива без учёта регистра. Ответ в порядке запроса: пользователь — `{name, exists, active}`, группа — `{name, exists}`, роль — `{id, name, exists}` (имя роли сравнивается без учёта регистра). Каталоги и персональные данные не выдаются. Модель вызывает его, только когда пользователь просит проверить логин, группу или роль либо скрипту нужен числовой id роли.
 
 ## Операции
 

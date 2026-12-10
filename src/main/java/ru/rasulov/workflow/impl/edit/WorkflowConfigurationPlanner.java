@@ -30,9 +30,13 @@ import ru.rasulov.workflow.api.dto.TransitionDefinition;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest.*;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowResponse;
+import ru.rasulov.workflow.api.dto.edit.OtherRuleDetails;
+import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView;
+import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
 import ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus;
 import ru.rasulov.workflow.api.dto.edit.ValidatorFieldRef;
 import ru.rasulov.workflow.api.dto.edit.WorkflowChange;
+import ru.rasulov.workflow.api.dto.edit.WorkflowValidatorsView;
 import ru.rasulov.workflow.impl.*;
 import ru.rasulov.workflow.impl.ResolvedWorkflow.WorkflowStatus;
 import ru.rasulov.workflow.impl.undo.WorkflowSnapshots;
@@ -206,7 +210,8 @@ public final class WorkflowConfigurationPlanner {
             for(int i=0;i<screen.fieldIds().size();i++) p.step("field:"+ordinal+":"+i,"SCREEN");
             objects.add(map("kind","SCREEN","receiptKey","screen:"+ordinal,"key",key,"name",name,"description",screen.description(),"tab","Field Tab","fieldIds",screen.fieldIds()));
         }
-        Set<Integer> seen=new HashSet<>();Set<String> usedScreens=new HashSet<>();
+        Set<Integer> seen=new HashSet<>(),weakened=new LinkedHashSet<>(),widened=new LinkedHashSet<>(),narrowed=new LinkedHashSet<>(),cleared=new LinkedHashSet<>(),open=new LinkedHashSet<>(),replaced=new LinkedHashSet<>();Set<String> usedScreens=new HashSet<>();
+        Set<Integer> removedPost=new LinkedHashSet<>(),postViews=new HashSet<>();
         for(TransitionRule rule:rules) {
             if(rule==null) fail("VALIDATION_ERROR","transitionRules cannot contain null.");
             int actionId;
@@ -224,6 +229,15 @@ public final class WorkflowConfigurationPlanner {
                 }
             }
             if(!seen.add(actionId)) fail("VALIDATION_ERROR","Only one transitionRules block is allowed per transition.");
+            List<RemoveValidator> removals=list(rule.removeValidators());limit(removals,20,"removeValidators");
+            List<String> removeFields=list(rule.removeRequiredFields());limit(removeFields,50,"removeRequiredFields");
+            List<RemoveCondition> conditionRemovals=list(rule.removeConditions());limit(conditionRemovals,20,"removeConditions");
+            List<RemovePostFunction> postRemovals=list(rule.removePostFunctions());limit(postRemovals,20,"removePostFunctions");
+            boolean removingValidators=!removals.isEmpty() || !removeFields.isEmpty(),removingConditions=!conditionRemovals.isEmpty(),removingPost=!postRemovals.isEmpty(),removing=removingValidators || removingConditions || removingPost;
+            if(removing && (r.create()!=null || rule.transitionKey()!=null)) fail("VALIDATION_ERROR",((removingConditions
+                    ?"removeConditions addresses condition nodes that were read with get_workflow_conditions (removeValidators and removeRequiredFields address validators that were read with get_workflow_validators): use existing with the actionId of a transition of that version; a transition created by this request has none."
+                    :removingValidators?"removeValidators and removeRequiredFields address validators that were read with get_workflow_validators: use existing with the actionId of a transition of that version; a transition created by this request has none.":"")
+                    +(removingPost?" removePostFunctions addresses post-functions that were read with get_workflow_postfunctions: use existing with the actionId of a transition of that version; a transition created by this request has none.":"")).strip());
             DescriptorFacts.Located located=DescriptorFacts.locate(p.descriptor).get(actionId);
             if(located==null) fail("UNKNOWN_TRANSITION","No transition has actionId "+actionId+".");
             ActionDescriptor action=located.action();
@@ -232,7 +246,11 @@ public final class WorkflowConfigurationPlanner {
             if(rule.addConditions()!=null && (!"AND".equals(rule.addConditions().operator()) || rule.addConditions().rules()==null)) fail("VALIDATION_ERROR","addConditions requires operator AND and rules array.");
             List<PostFunction> postFunctions=list(rule.addPostFunctions());limit(postFunctions,10,"addPostFunctions");
             boolean adding=!validators.isEmpty() || !conditions.isEmpty();
-            if(located.duplicated() || ((adding || !postFunctions.isEmpty()) && located.kind()==DescriptorFacts.Kind.COMMON)) fail("UNSUPPORTED_DESCRIPTOR","Transition "+actionId+" is duplicated or COMMON and cannot take rules exactly.");
+            if(located.duplicated() || ((adding || removing || !postFunctions.isEmpty()) && located.kind()==DescriptorFacts.Kind.COMMON)) fail("UNSUPPORTED_DESCRIPTOR","Transition "+actionId+" is duplicated or COMMON and cannot take rules exactly.");
+            if(removingValidators) removeValidators(action,actionId,removals,removeFields,validators,diff,warnings,weakened);
+            if(removingConditions) removeConditions(action,actionId,conditionRemovals,diff,widened,narrowed,cleared);
+            List<PostFunctionDescriptors.Entry> postRemoved=removingPost?removePostFunctions(p,located,postRemovals,diff):List.of();
+            if(removingPost) removedPost.add(actionId);
             if(rule.screen()!=null && !"KEEP".equals(rule.screen().action())) {
                 if(structuralScreens.contains(actionId)) fail("VALIDATION_ERROR","Both existing.changes and transitionRules explicitly set the screen of transition "+actionId+".");
                 if(!"SET".equals(rule.screen().action()) && !"CLEAR".equals(rule.screen().action())) fail("VALIDATION_ERROR","screen.action must be SET, CLEAR or KEEP.");
@@ -286,13 +304,23 @@ public final class WorkflowConfigurationPlanner {
                     }
                 }
             }
-            if(!postFunctions.isEmpty()) planPostFunctions(p,located,postFunctions,diff,warnings);
+            if(cleared.contains(actionId)) (ConditionDescriptors.hasConditions(action)?replaced:open).add(actionId);
+            if(!postFunctions.isEmpty()) planPostFunctions(p,located,postFunctions,postRemoved,diff,warnings);
+            if(removingPost || !postFunctions.isEmpty()) postViews.add(actionId);
             if(adding) finalChecks.add(actionId);
             transitions.add(transitionView(p,located));
         }
+        String draftTail=p.target!=null && (p.target.mode==EditTarget.Mode.DRAFT_CREATE || p.target.mode==EditTarget.Mode.DRAFT_SAVE)
+                ?" The change takes effect only after the draft is published with the separate publish_workflow_draft step; there is no automatic rollback.":"";
+        if(!weakened.isEmpty()) warnings.add("Removing validators weakens the checks of transition(s) "+weakened+" for every project that uses or will use this workflow."+draftTail);
+        if(!widened.isEmpty()) warnings.add("Removing conditions widens access to transition(s) "+widened+": users that the removed condition(s) kept out can execute them, in every project that uses or will use this workflow."+draftTail);
+        if(!narrowed.isEmpty()) warnings.add("Removing a branch of an OR group narrows access to transition(s) "+narrowed+" in every project that uses or will use this workflow."+draftTail);
+        if(!open.isEmpty()) warnings.add("Transition(s) "+open+" have no conditions left: everyone whom the permissions of the project allow (Transition Issues) can execute them, in every project that uses or will use this workflow."+draftTail);
+        if(!replaced.isEmpty()) warnings.add("All previous conditions of transition(s) "+replaced+" were replaced by the conditions that this plan adds."+draftTail);
+        if(!removedPost.isEmpty()) warnings.add("Removing post-functions changes what transition(s) "+removedPost+" do on every execution, in every project that uses or will use this workflow (see consumers)."+draftTail);
         for(Integer id:finalChecks) {
             DescriptorFacts.Located located=DescriptorFacts.locate(p.descriptor).get(id);
-            if(located!=null) checkFinalScreen(p,located.action(),id,warnings);
+            if(located!=null) checkFinalScreen(p,located,warnings);
         }
         if(p.graph==null) {
             Set<Integer> included=new HashSet<>();
@@ -310,6 +338,10 @@ public final class WorkflowConfigurationPlanner {
                 transitions.add(view);
             }
             consumers=map("projects",List.of(),"schemes",List.of());
+        }
+        for(Map<String,Object> transition:transitions) {
+            int id=((Number)transition.get("actionId")).intValue();
+            if(postViews.contains(id)) transition.put("postFunctions",postFunctionsView(DescriptorFacts.locate(p.descriptor).get(id).action()));
         }
         if(p.target!=null && r.existing().changes()!=null) {
             WorkflowDescriptor references=WorkflowUtil.convertXMLtoWorkflowDescriptor(WorkflowUtil.convertDescriptorToXML(p.descriptor));
@@ -330,6 +362,104 @@ public final class WorkflowConfigurationPlanner {
         p.response=response(p,p.graph!=null?"WOULD_CREATE":"WOULD_CHANGE",consumers,diff,warnings,transitions,objects,null);
         p.fingerprint=codec.fingerprint(map("request",r,"dependencies",p.dependencies,"after",p.after,
                 "diff",diff,"transitions",transitions,"objects",objects,"consumers",consumers));
+    }
+    /**
+     * Checks every removal of one transition against its validators as they were read, then removes: nothing changes before
+     * the last check has passed. Positions and fingerprints are of the version in existing.version; only an exact
+     * fingerprint match on the named position removes a validator.
+     */
+    private void removeValidators(ActionDescriptor action,int actionId,List<RemoveValidator> removals,List<String> removeFields,
+            List<Validator> adding,List<String> diff,List<String> warnings,Set<Integer> weakened) {
+        String label="Transition "+actionId+" '"+action.getName()+"'";
+        List<RequiredFieldsDescriptor.Entry> entries=RequiredFieldsDescriptor.scan(action);
+        Set<Integer> explicit=new HashSet<>();
+        for(RemoveValidator removal:removals) {
+            if(removal==null || removal.position()==null || removal.expectedFingerprint()==null) fail("VALIDATION_ERROR","removeValidators entries require position and expectedFingerprint.");
+            int position=removal.position();
+            if(position<1 || position>entries.size()) fail("VALIDATION_ERROR",label+": removeValidators position "+position+" is outside 1.."+entries.size()+", the validators of this transition. Read get_workflow_validators again.");
+            if(!removal.expectedFingerprint().matches("[0-9a-f]{64}")) fail("VALIDATION_ERROR",label+": expectedFingerprint of position "+position+" must be the 64 lowercase hex characters that get_workflow_validators returned.");
+            if(!explicit.add(position)) fail("VALIDATION_ERROR",label+": position "+position+" is listed more than once in removeValidators.");
+            if(!RuleDescriptorSupport.validatorFingerprint(entries.get(position-1).validator()).equals(removal.expectedFingerprint()))
+                fail("VALIDATION_ERROR",label+": the validator at position "+position+" is not the one that was read. Nothing is removed. Read get_workflow_validators again for this version and send the position and fingerprint it returns.");
+        }
+        Set<String> fieldIds=new HashSet<>();
+        for(String id:removeFields) {
+            nonblank(id,"removeRequiredFields entry");
+            if(!id.equals(id.trim()) || !fieldIds.add(id)) fail("VALIDATION_ERROR","removeRequiredFields must hold unique field IDs without surrounding spaces.");
+        }
+        for(Validator validator:adding) if(validator!=null && "required_fields".equals(validator.template()) && validator.parameters()!=null && validator.parameters().fieldIds()!=null)
+            for(String id:validator.parameters().fieldIds()) if(fieldIds.contains(id))
+                fail("VALIDATION_ERROR",label+": field '"+id+"' is in removeRequiredFields and in addValidators required_fields of the same rule. Remove the old requirement or add the new one, not both.");
+        RequiredFieldsDescriptor.Removal removal=RequiredFieldsDescriptor.planRemoval(action,explicit,removeFields);
+        for(RequiredFieldsDescriptor.Effect effect:removal.effects()) {
+            RequiredFieldsDescriptor.Entry entry=effect.entry();
+            String head=actionId+" position "+entry.position(),fingerprint=RuleDescriptorSupport.validatorFingerprint(entry.validator());
+            if(effect.fate()==RequiredFieldsDescriptor.Fate.REWRITTEN) {
+                diff.add("UPDATE_VALIDATOR_FIELDS: "+head+" REQUIRED_FIELDS fingerprint "+fingerprint+" fields "+entry.fieldIds()+" -> "+effect.remaining());
+                continue;
+            }
+            StringBuilder line=new StringBuilder("REMOVE_VALIDATOR: ").append(head).append(' ');
+            if(entry.requiredFields()) {
+                line.append(WorkflowValidatorsView.REQUIRED_FIELDS).append(" fingerprint ").append(fingerprint).append(" fields ").append(entry.fieldIds());
+                if(entry.conditional()) line.append(" conditional");
+                if(effect.fate()==RequiredFieldsDescriptor.Fate.EMPTIED) line.append(" (all of its fields were removed by removeRequiredFields)");
+            } else if(entry.commentRequired()) {
+                line.append(WorkflowValidatorsView.COMMENT_REQUIRED).append(" fingerprint ").append(fingerprint);
+            } else {
+                line.append(WorkflowValidatorsView.OTHER).append(" fingerprint ").append(fingerprint);
+                if(entry.className()!=null && !entry.className().isEmpty()) line.append(" className ").append(entry.className());
+                if(entry.cannedScript()!=null && !entry.cannedScript().isEmpty()) line.append(" cannedScript ").append(entry.cannedScript());
+                OtherRuleDetails details=RuleDescriptorSupport.extractOtherDetails(entry.validator().getArgs(),new RuleDescriptorSupport.Budget());
+                if(details!=null && details.getNote()!=null) line.append(" note \"").append(details.getNote()).append('"');
+            }
+            diff.add(line.toString());
+        }
+        if(!removal.effects().isEmpty()) weakened.add(actionId);
+        for(Map.Entry<String,List<Integer>> held:removal.conditionalHolders().entrySet())
+            warnings.add(label+": field '"+held.getKey()+"' was removed from the unconditional validators but conditional validator(s) at "+(held.getValue().size()==1?"position ":"positions ")
+                    +held.getValue().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(", "))+" still require it; conditional validators are never rewritten, remove one with removeValidators.");
+        if(!removeFields.isEmpty() && removal.untouchedOthers()>0)
+            warnings.add(label+": "+removal.untouchedOthers()+" validator(s) of other kinds remain; they were not analyzed and may still require "+removeFields+".");
+        RequiredFieldsDescriptor.applyRemoval(action,removal);
+    }
+    /**
+     * Removes the conditions of one transition that the request addresses by path and fingerprint of get_workflow_conditions,
+     * after checking all of them: nothing changes before the last check has passed. Diff lines name only what the tree
+     * reader shows, never raw arguments or script text.
+     */
+    private void removeConditions(ActionDescriptor action,int actionId,List<RemoveCondition> removals,List<String> diff,
+            Set<Integer> widened,Set<Integer> narrowed,Set<Integer> cleared) {
+        String label="Transition "+actionId+" '"+action.getName()+"'";
+        List<ConditionDescriptors.Address> addresses=new ArrayList<>();
+        for(RemoveCondition removal:removals) {
+            if(removal==null || removal.path()==null || removal.expectedFingerprint()==null) fail("VALIDATION_ERROR",label+": removeConditions entries require path and expectedFingerprint.");
+            addresses.add(new ConditionDescriptors.Address(removal.path(),removal.expectedFingerprint()));
+        }
+        ConditionDescriptors.Removal result=ConditionDescriptors.remove(action,addresses,label);
+        for(ConditionDescriptors.Removed removed:result.removed()) {
+            ConditionNode node=removed.node();
+            StringBuilder line=new StringBuilder("REMOVE_CONDITION: ").append(actionId).append(" path ").append(removed.path()).append(' ').append(node.getKind())
+                    .append(" fingerprint ").append(node.getFingerprint()).append(" effect ").append(removed.effect());
+            switch(node.getKind()) {
+                case WorkflowConditionsView.GROUP -> line.append(" group ").append(node.getGroup());
+                case WorkflowConditionsView.PROJECT_ROLE -> {line.append(" roleIds ").append(node.getRoleIds());if(Boolean.TRUE.equals(node.getInverted()))line.append(" inverted");}
+                case WorkflowConditionsView.USERS -> {line.append(" userKeys ").append(node.getUserKeys());if(Boolean.TRUE.equals(node.getInverted()))line.append(" inverted");}
+                case WorkflowConditionsView.USER_IN_FIELDS -> {line.append(" fieldIds ").append(node.getFieldIds());if(Boolean.TRUE.equals(node.getInverted()))line.append(" inverted");}
+                case WorkflowConditionsView.COMPOUND -> line.append(" operator ").append(node.getOperator()).append(" children ").append(node.getChildren().size());
+                case WorkflowConditionsView.OTHER -> {
+                    if(node.getClassName()!=null) line.append(" className ").append(node.getClassName());
+                    if(node.getCannedScript()!=null) line.append(" cannedScript ").append(node.getCannedScript());
+                    if(removed.note()!=null) line.append(" note \"").append(removed.note()).append('"');
+                }
+                default -> { }
+            }
+            diff.add(line.toString());
+            if(removed.effect()==ConditionDescriptors.Effect.WIDENS) widened.add(actionId);
+            if(removed.effect()==ConditionDescriptors.Effect.NARROWS) narrowed.add(actionId);
+        }
+        for(ConditionDescriptors.Emptied emptied:result.emptied()) diff.add("REMOVE_EMPTY_CONDITION_GROUP: "+actionId+" path "+emptied.path()+" "+emptied.operator());
+        if(result.cleared()) {diff.add("CLEAR_CONDITIONS: "+actionId);cleared.add(actionId);}
+        for(ConditionDescriptors.Normalized normalized:result.normalized()) diff.add("NORMALIZE_CONDITION_GROUP: "+actionId+" path "+normalized.path()+" "+(normalized.from().isEmpty()?"none":normalized.from())+" -> AND");
     }
     private ConfigureWorkflowResponse response(WorkflowConfigurationPlan p,String status,Object consumers,List<String> diff,List<String> warnings,List<Map<String,Object>> transitions,List<Map<String,Object>> objects,Map<String,Object> execution) {
         List<WorkflowStatusView> views=new ArrayList<>();
@@ -420,7 +550,9 @@ public final class WorkflowConfigurationPlanner {
         for(Status status:statuses.findAll(name))facts.add(statusFacts(status));
         return facts;
     }
-    private void checkFinalScreen(WorkflowConfigurationPlan p,ActionDescriptor action,int id,List<String> warnings) {
+    void checkFinalScreen(WorkflowConfigurationPlan p,DescriptorFacts.Located located,List<String> warnings) {
+        int id=located.id();ActionDescriptor action=located.action();
+        boolean initial=located.kind()==DescriptorFacts.Kind.INITIAL;
         String key=p.screenKeys.get(id), meta=DescriptorFacts.meta(action).get(DescriptorFacts.SCREEN_META);
         FieldScreen screen=null;
         if(key==null && meta!=null) {try{screen=screens.getFieldScreen(Long.valueOf(meta));}catch(NumberFormatException ignored){}}
@@ -435,12 +567,18 @@ public final class WorkflowConfigurationPlanner {
             }
             if(!entry.requiredFields() && !entry.commentRequired()) unknown++;
         }
-        final FieldScreen finalScreen=screen;
-        for(ValidatorFieldRef field:required) if(onNew!=null?!onNew.contains(field.getId()):finalScreen==null || !finalScreen.containsField(field.getId()))
-            warnings.add("Transition "+id+": required field '"+field.getId()+"' is absent from the final transition screen; a user may be unable to fill it in.");
-        if(p.graph==null && !required.isEmpty()) {
-            p.depend("placement:"+id,()->placement.facts(p.target.snapshot.main(),required));
-            warnings.addAll(placement.warnings(p.target.snapshot.main(),meta,required,onNew));
+        if(!initial) {
+            final FieldScreen finalScreen=screen;
+            for(ValidatorFieldRef field:required) if(onNew!=null?!onNew.contains(field.getId()):finalScreen==null || !finalScreen.containsField(field.getId()))
+                warnings.add("Transition "+id+": required field '"+field.getId()+"' is absent from the final transition screen; a user may be unable to fill it in.");
+        }
+        if(!required.isEmpty()) {
+            if(p.graph==null) {
+                p.depend("placement:"+id,()->placement.facts(p.target.snapshot.main(),required,initial));
+                warnings.addAll(placement.warnings(p.target.snapshot.main(),meta,required,onNew,initial));
+            } else if(initial) {
+                warnings.addAll(ValidatorFieldPlacement.unassignedInitialWarnings(required));
+            }
         }
         if(unknown>0) warnings.add("Transition "+id+": "+unknown+" unrecognized validator(s) preserved and not analyzed.");
     }
@@ -479,12 +617,14 @@ public final class WorkflowConfigurationPlanner {
         return names;
     }
     /** Validates every requested function before any is applied, then adds the missing ones in request order. */
-    private void planPostFunctions(WorkflowConfigurationPlan p,DescriptorFacts.Located located,List<PostFunction> requested,List<String> diff,List<String> warnings) {
+    private void planPostFunctions(WorkflowConfigurationPlan p,DescriptorFacts.Located located,List<PostFunction> requested,List<PostFunctionDescriptors.Entry> removed,List<String> diff,List<String> warnings) {
         int actionId=located.id();ActionDescriptor action=located.action();
         List<PostFunctionDescriptors.Candidate> candidates=new ArrayList<>();
         for(PostFunction postFunction:requested)candidates.add(postFunction(p,postFunction));
         String boundary=PostFunctionDescriptors.boundary(located);
         if(boundary!=null) fail("UNSUPPORTED_DESCRIPTOR","Transition "+actionId+" '"+action.getName()+"' cannot take post-functions: "+boundary+"; only a plain local or global transition with one unconditional result does.");
+        for(PostFunctionDescriptors.Candidate candidate:candidates) for(PostFunctionDescriptors.Entry gone:removed)
+            if(PostFunctionDescriptors.matches(gone,candidate)) fail("VALIDATION_ERROR","Transition "+actionId+" '"+action.getName()+"': removePostFunctions removes "+candidate.label()+" at position "+gone.position()+" and addPostFunctions adds it again in the same rule. That is a rearrangement, which is not supported: drop one of the two.");
         for(PostFunctionDescriptors.Candidate candidate:candidates) {
             PostFunctionDescriptors.Check check=PostFunctionDescriptors.check(action,candidate);
             if(check.outcome()==PostFunctionDescriptors.Outcome.UNSUPPORTED) fail("UNSUPPORTED_DESCRIPTOR","Transition "+actionId+": "+check.reason());
@@ -495,6 +635,66 @@ public final class WorkflowConfigurationPlanner {
             if(candidate.kind()==PostFunctionDescriptors.Kind.UPDATE_ISSUE_FIELD)
                 warnings.add("Transition '"+action.getName()+"' ("+actionId+"): update_issue_field "+candidate.fieldId()+" is overwritten with the requested value on every execution of the transition.");
         }
+    }
+    /**
+     * Checks every address of removePostFunctions of one transition against the post-functions as they were read, then removes:
+     * nothing changes before the last check has passed. Positions and fingerprints are of the version in existing.version; only
+     * an exact fingerprint match on the named position removes a function, never a system function and never a resolution writer.
+     */
+    private List<PostFunctionDescriptors.Entry> removePostFunctions(WorkflowConfigurationPlan p,DescriptorFacts.Located located,List<RemovePostFunction> removals,List<String> diff) {
+        int actionId=located.id();ActionDescriptor action=located.action();
+        String label="Transition "+actionId+" '"+action.getName()+"'";
+        String boundary=PostFunctionDescriptors.boundary(located);
+        if(boundary!=null) fail("UNSUPPORTED_DESCRIPTOR",label+" cannot take post-function removal: "+boundary+"; only a plain local or global transition with one unconditional result does.");
+        DescriptorFacts.Located read=DescriptorFacts.locate(p.target.descriptor).get(actionId);
+        if(read!=null && !postFunctionFingerprints(read.action()).equals(postFunctionFingerprints(action)))
+            fail("VALIDATION_ERROR",label+": existing.changes of this request changed the post-functions of this transition, so the positions that get_workflow_postfunctions returned no longer apply. Apply that change in a separate plan, read get_workflow_postfunctions again and then send removePostFunctions.");
+        List<PostFunctionDescriptors.Entry> entries=PostFunctionDescriptors.read(action);
+        Set<Integer> chosen=new TreeSet<>();
+        for(RemovePostFunction removal:removals) {
+            if(removal==null || removal.position()==null || removal.expectedFingerprint()==null) fail("VALIDATION_ERROR",label+": removePostFunctions entries require position and expectedFingerprint.");
+            int position=removal.position();
+            if(position<1 || position>entries.size()) fail("VALIDATION_ERROR",label+": removePostFunctions position "+position+" is outside 1.."+entries.size()+", the post-functions of this transition. Read get_workflow_postfunctions again.");
+            if(!removal.expectedFingerprint().matches("[0-9a-f]{64}")) fail("VALIDATION_ERROR",label+": expectedFingerprint of position "+position+" must be the 64 lowercase hex characters that get_workflow_postfunctions returned.");
+            if(!chosen.add(position)) fail("VALIDATION_ERROR",label+": position "+position+" is listed more than once in removePostFunctions.");
+            PostFunctionDescriptors.Entry entry=entries.get(position-1);
+            if(!RuleDescriptorSupport.functionFingerprint(entry.function()).equals(removal.expectedFingerprint()))
+                fail("VALIDATION_ERROR",label+": the post-function at position "+position+" is not the one that was read. Nothing is removed. Read get_workflow_postfunctions again for this version and send the position and fingerprint it returns.");
+            switch(PostFunctionDescriptors.removalRefusal(entry)) {
+                case STANDARD -> fail("UNSUPPORTED_DESCRIPTOR",label+": position "+position+" is "+PostFunctionDescriptors.simple(entry.className())+", a system post-function of Jira. The system post-functions (status change, issue creation, comment, change history, reindex, event) are never removed.");
+                case RESOLUTION_WRITER -> fail("VALIDATION_ERROR",label+": position "+position+" writes the resolution of the transition. The resolution is changed only with existing.changes UPDATE_TRANSITION and its resolution {action: PRESERVE}, CLEAR or SET, which also keeps the rules of the Done statuses; removePostFunctions does not remove it.");
+                default -> { }
+            }
+        }
+        List<PostFunctionDescriptors.Entry> removed=PostFunctionDescriptors.remove(action,chosen);
+        for(PostFunctionDescriptors.Entry entry:removed) {
+            StringBuilder line=new StringBuilder("REMOVE_POST_FUNCTION: ").append(actionId).append(" position ").append(entry.position()).append(' ').append(entry.kind())
+                    .append(" fingerprint ").append(RuleDescriptorSupport.functionFingerprint(entry.function()));
+            switch(entry.kind()) {
+                case UPDATE_ISSUE_FIELD -> line.append(" fieldId ").append(entry.fieldId()).append(" value '").append(PostFunctionDescriptors.shown(entry.value())).append('\'');
+                case OTHER -> {
+                    if(entry.className()!=null && !entry.className().isEmpty()) line.append(" className ").append(entry.className());
+                    if(entry.cannedScript()!=null) line.append(" cannedScript ").append(entry.cannedScript());
+                    OtherRuleDetails details=RuleDescriptorSupport.extractOtherDetails(entry.function().getArgs(),new RuleDescriptorSupport.Budget());
+                    if(details!=null && details.getNote()!=null) line.append(" note \"").append(details.getNote()).append('"');
+                }
+                default -> { }
+            }
+            diff.add(line.toString());
+        }
+        return removed;
+    }
+    private static List<String> postFunctionFingerprints(ActionDescriptor action) {
+        List<String> fingerprints=new ArrayList<>();
+        for(PostFunctionDescriptors.Entry entry:PostFunctionDescriptors.read(action)) fingerprints.add(RuleDescriptorSupport.functionFingerprint(entry.function()));
+        return fingerprints;
+    }
+    /** The final post-functions of the unconditional result with the values get_workflow_postfunctions returns for them. */
+    private static List<Map<String,Object>> postFunctionsView(ActionDescriptor action) {
+        List<Map<String,Object>> view=new ArrayList<>();
+        for(PostFunctionDescriptors.Entry entry:PostFunctionDescriptors.read(action))
+            view.add(map("position",entry.position(),"kind",entry.kind().name(),"className",entry.className(),"cannedScript",entry.cannedScript(),"fieldId",entry.fieldId(),"value",entry.value()));
+        return view;
     }
     private PostFunctionDescriptors.Candidate postFunction(WorkflowConfigurationPlan p,PostFunction postFunction) {
         if(postFunction==null) fail("VALIDATION_ERROR","addPostFunctions cannot contain null.");

@@ -24,7 +24,7 @@ public class WorkflowConfigureCombinedTest {
         w.putWorkflow("Support",workflow(),false);return w;
     }
     private TransitionRule rule(String key,Integer id,ScreenChoice screen,List<Validator> validators) {
-        return new TransitionRule(key,id,screen,validators,null,null);
+        return new TransitionRule(key,id,screen,null,null,null, null,validators,null,null);
     }
     @Test public void clearScreenThroughRulesAndChangesHasTheSameEffectAndTruthfulPreview() {
         for(String view:List.of("fieldscreen","other-view")) {
@@ -97,7 +97,7 @@ public class WorkflowConfigureCombinedTest {
             String before=DescriptorFacts.xml(DescriptorFacts.locate(w.main.get("Support")).get(13).action());
             ConfigureWorkflowResponse preview=w.preview(request(w,List.of(added("return",null),rename(11,"Begin")),
                     List.of(new NewScreen("return","Return form",null,List.of("assignee"))),
-                    List.of(new TransitionRule("return",null,new ScreenChoice("SET",null,null,"return"),
+                    List.of(new TransitionRule("return",null,new ScreenChoice("SET",null,null,"return"),null,null,null, null,
                             List.of(new Validator("required_fields",new Parameters(List.of("assignee"),null,null,null, null))),
                             new Conditions("AND",List.of(new Condition("group",new Parameters(null,"admins",null,null, null)))),null))));
             assertEquals(preview.getMessage(),"WOULD_CHANGE",preview.getStatus());assertNotNull(preview.getPlanId());assertTrue(w.nativeCalls.isEmpty());

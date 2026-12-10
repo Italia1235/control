@@ -6,3 +6,8 @@ evals/offline/fixtures/create-screen-names-run/** -text
 specs/** export-ignore
 .omp/** export-ignore
 AGENTS.md export-ignore
+
+# Dev-only evals: the gold campaign reads its table from specs/, the guard test drives the stand-lease script of .omp/.
+evals/offline/scriptrunner-gold.mjs export-ignore
+evals/offline/scriptrunner-gold.test.mjs export-ignore
+evals/live/stand-lease-guard.test.mjs export-ignore

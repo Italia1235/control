@@ -32,6 +32,33 @@ public class PluginPackagingTest {
     }
 
     @Test
+    public void packagedDescriptorUsesTheSameResolvedKeyAsTheBundle() throws Exception {
+        try (JarFile jar = new JarFile(artifact.toFile())) {
+            var manifest = jar.getManifest().getMainAttributes();
+            try (InputStream descriptor = jar.getInputStream(jar.getJarEntry("atlassian-plugin.xml"))) {
+                var root = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+                        .newDocumentBuilder().parse(descriptor).getDocumentElement();
+                assertEquals("ru.rasulov.control", root.getAttribute("key"));
+                assertEquals(root.getAttribute("key"), manifest.getValue("Atlassian-Plugin-Key"));
+                String version = root.getElementsByTagName("version").item(0).getTextContent();
+                assertFalse(version, version.isBlank() || version.contains("${"));
+            }
+        }
+    }
+
+    @Test
+    public void jiraRestScannerCanFindResourcesAndExceptionMapperInTheRootJar() throws Exception {
+        try (JarFile jar = new JarFile(artifact.toFile())) {
+            for (String resource : List.of("McpResource", "AppliesResource", "ChangesResource", "ServiceExceptionMapper")) {
+                assertNotNull(resource + " is not discoverable from the root plugin JAR",
+                        jar.getJarEntry("ru/rasulov/common/rest/" + resource + ".class"));
+            }
+            assertNull("A stale pre-reactor catalog in the root JAR shadows control-common",
+                    jar.getJarEntry("ru/rasulov/common/impl/tools/ToolCatalog.class"));
+        }
+    }
+
+    @Test
     public void jacksonPackagesDoNotRequireExportsFromJira() throws Exception {
         try (JarFile jar = new JarFile(artifact.toFile())) {
             String imports = jar.getManifest().getMainAttributes().getValue("Import-Package");

@@ -41,6 +41,7 @@ public class ScreenFieldRemoverImplTest {
     private final ActionPlanStore plans = mock(ActionPlanStore.class);
     private final ApplicationUser admin = mock(ApplicationUser.class);
     private final ScreenLayoutImpactReader impact = mock(ScreenLayoutImpactReader.class);
+    private final ScreenWorkflowUsageReader workflows = mock(ScreenWorkflowUsageReader.class);
     private final ProjectManager projects = mock(ProjectManager.class);
     private final FieldScreenSchemeManager schemes = mock(FieldScreenSchemeManager.class);
     private final IssueTypeScreenSchemeManager tops = mock(IssueTypeScreenSchemeManager.class);
@@ -72,10 +73,12 @@ public class ScreenFieldRemoverImplTest {
             FieldScreen screen = call.getArgument(0);
             return new ScreenImpact(screen.getId(), screen.getName(), List.of("EDIT", "VIEW"), 1, List.of(), false, List.of());
         });
+        when(workflows.read(any())).thenAnswer(call -> ((java.util.Collection<Long>) call.getArgument(0)).stream()
+                .collect(java.util.stream.Collectors.toMap(id -> id, id -> WorkflowUsage.notUsed())));
         for (String id : List.of("summary", "labels", "assignee", "priority")) orderable(id);
         ActionPlanCodec codec = new ActionPlanCodec();
         service = new ScreenFieldRemoverImpl(guard, lock, new PreviewPlanExecutor(plans, codec), codec, journal,
-                custom, fields, jira.manager, impact, new RequiredOnCreate(projects, schemes, tops, layouts), new ScreenLayoutWriter(jira.manager));
+                custom, fields, jira.manager, impact, workflows, new RequiredOnCreate(projects, schemes, tops, layouts), new ScreenLayoutWriter(jira.manager));
         jira.beforeRemove = field -> assertTrue("native writes require the common screen lock", locked.get());
     }
     private void orderable(String id) {
@@ -314,5 +317,55 @@ public class ScreenFieldRemoverImplTest {
         reads.verify(jira.manager).getFieldScreen(2L);
         reads.verifyNoMoreInteractions();
         assertEquals(0, jira.removalCalls);
+    }
+
+    private static WorkflowUsage usage(WorkflowUsage.Status status, WorkflowUsage.Reason reason) {
+        return new WorkflowUsage(status, 1, 1, 1, List.of(new WorkflowUsage.Item("Wf", false, true, 1,
+                List.of(new WorkflowUsage.Transition(5, "Done")))), List.of(new ru.rasulov.common.api.dto.ProjectRef("ABC", "Example")), false, reason);
+    }
+    private static List<String> codes(List<LayoutWarning> warnings) { return warnings.stream().map(LayoutWarning::getCode).toList(); }
+
+    @Test public void transitionUsageIsPerScreenInScreensAndNeverInRowResults() {
+        jira.screen(1, "labels"); jira.screen(2, "labels");
+        WorkflowUsage used = usage(WorkflowUsage.Status.USED, null);
+        doReturn(Map.of(1L, used, 2L, WorkflowUsage.notUsed())).when(workflows).read(any());
+        RemoveFieldFromScreensResponse preview = service.remove(request(List.of("labels"), 1L, 2L));
+        ScreenImpact first = preview.getScreens().get(0), second = preview.getScreens().get(1);
+        assertSame(used, first.getWorkflowUsage());
+        assertEquals(List.of("WORKFLOW_TRANSITION_SCREEN", "HIDES_VALUES", "EMPTY_TAB"), codes(first.getWarnings()));
+        assertEquals(WorkflowUsage.Status.NOT_USED, second.getWorkflowUsage().getStatus());
+        assertEquals(List.of("HIDES_VALUES", "EMPTY_TAB"), codes(second.getWarnings()));
+        for (FieldResult row : preview.getResults()) assertTrue(row.getWarnings() == null || row.getWarnings().isEmpty());
+        JsonNode json = new ObjectMapper().valueToTree(preview);
+        assertEquals("USED", json.path("screens").get(0).path("workflowUsage").path("status").asText());
+        assertEquals("NOT_USED", json.path("screens").get(1).path("workflowUsage").path("status").asText());
+        assertFalse(json.has("impact")); assertFalse(json.has("warnings"));
+        verify(workflows, times(1)).read(argThat(ids -> ids.size() == 2 && ids.containsAll(List.of(1L, 2L))));
+    }
+
+    @Test public void unknownScreenIsNotScannedAndTheKnownOneIsScannedOnce() {
+        jira.screen(1, "labels");
+        RemoveFieldFromScreensResponse preview = service.remove(request(List.of("labels"), 1L, 99L));
+        assertEquals(LayoutErrorCode.UNKNOWN_SCREEN, preview.getResults().get(1).getErrorCode());
+        verify(workflows, times(1)).read(argThat(ids -> ids.size() == 1 && ids.contains(1L)));
+    }
+
+    @Test public void unknownUsageWarnsAndApplyAfterAnUnchangedTraversalIsNotStale() {
+        LayoutFixture.Screen screen = jira.screen(1, "labels");
+        doReturn(Map.of(1L, usage(WorkflowUsage.Status.UNKNOWN, WorkflowUsage.Reason.READ_ERROR))).when(workflows).read(any());
+        RemoveFieldFromScreensResponse preview = service.remove(request(List.of("labels"), 1L));
+        assertEquals(List.of("WORKFLOW_TRANSITION_SCREEN", "WORKFLOW_USAGE_UNKNOWN", "HIDES_VALUES", "EMPTY_TAB"), codes(preview.getScreens().get(0).getWarnings()));
+        RemoveFieldFromScreensResponse result = apply(preview);
+        assertEquals(LayoutStatus.REMOVED, result.getStatus());
+        assertEquals(List.of(), screen.fields());
+    }
+
+    @Test public void transitionUsageChangedBetweenPreviewAndApplyIsStale() {
+        LayoutFixture.Screen screen = jira.screen(1, "labels");
+        doReturn(Map.of(1L, usage(WorkflowUsage.Status.USED, null))).when(workflows).read(any());
+        RemoveFieldFromScreensResponse preview = service.remove(request(List.of("labels"), 1L));
+        doReturn(Map.of(1L, WorkflowUsage.notUsed())).when(workflows).read(any());
+        assertEquals(LayoutErrorCode.PREVIEW_STALE, apply(preview).getErrorCode());
+        assertEquals(List.of("labels"), screen.fields());
     }
 }

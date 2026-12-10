@@ -6,6 +6,7 @@ import com.opensymphony.workflow.loader.FunctionDescriptor;
 import com.opensymphony.workflow.loader.ResultDescriptor;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,7 @@ final class PostFunctionDescriptors {
     static final String UPDATE_CLASS = DescriptorFacts.UPDATE_FIELD_FUNCTION;
     static final String REPORTER_CLASS = "com.atlassian.jira.workflow.function.issue.AssignToReporterFunction";
     static final String CURRENT_USER_CLASS = "com.atlassian.jira.workflow.function.issue.AssignToCurrentUserFunction";
+    static final String FIRE_EVENT_CLASS = "com.atlassian.jira.workflow.function.event.FireIssueEventFunction";
     /** The module keys Jira's UI writes next to {@code class.name} of the two assign functions (captured on the stand). */
     static final String REPORTER_MODULE = "com.atlassian.jira.plugin.system.workflowassigntoreporter-function";
     static final String CURRENT_USER_MODULE = "com.atlassian.jira.plugin.system.workflowassigntocurrentuser-function";
@@ -28,9 +30,11 @@ final class PostFunctionDescriptors {
 
     private static final String TYPE_CLASS = "class";
     private static final String ARG_CLASS = "class.name";
+    private static final String ARG_CANNED = "canned-script";
     private static final String ARG_MODULE = "full.module.key";
     private static final String ARG_FIELD = "field.name";
     private static final String ARG_VALUE = "field.value";
+    private static final String ARG_EVENT_TYPE_ID = "eventTypeId";
     private static final Set<String> UPDATE_ARGS = Set.of(ARG_CLASS, ARG_FIELD, ARG_VALUE);
     private static final Set<String> ASSIGN_ARGS = Set.of(ARG_CLASS);
     private static final Set<String> STANDARD = Set.of(
@@ -46,8 +50,12 @@ final class PostFunctionDescriptors {
 
     enum Outcome { ADD, UNCHANGED, CONFLICT, UNSUPPORTED }
 
+    /** Why a function is not removed by {@code removePostFunctions}; NONE when it may be removed. */
+    enum Refusal { NONE, STANDARD, RESOLUTION_WRITER }
+
     /** One post-function of the unconditional result; {@code fieldId} and {@code value} only for UPDATE_ISSUE_FIELD. */
-    record Entry(int position, Kind kind, String className, String fieldId, String value) { }
+    record Entry(int position, Kind kind, String className, String cannedScript, String fieldId, String value,
+                 FunctionDescriptor function) { }
 
     /** What a request asks for; {@code kind} is one of the three supported kinds. */
     record Candidate(Kind kind, String fieldId, String value) {
@@ -73,6 +81,43 @@ final class PostFunctionDescriptors {
 
     private PostFunctionDescriptors() { }
 
+    // ---- removal -------------------------------------------------------------------------------------------------
+
+    /** Whether the function may be removed by address: never a system function of Jira, never a resolution writer. */
+    static Refusal removalRefusal(Entry entry) {
+        if (entry.kind() == Kind.STANDARD) return Refusal.STANDARD;
+        if (DescriptorFacts.writesResolution(entry.function())) return Refusal.RESOLUTION_WRITER;
+        return Refusal.NONE;
+    }
+
+    /**
+     * Removes the functions at the given 1-based positions of the unconditional result, highest position first so that the
+     * others keep theirs; returns them in ascending order. Nothing is removed unless every position exists and none is refused.
+     */
+    static List<Entry> remove(ActionDescriptor action, Collection<Integer> positions) {
+        List<Entry> chosen = new ArrayList<Entry>();
+        for (Entry entry : read(action)) {
+            if (!positions.contains(entry.position())) continue;
+            Refusal refusal = removalRefusal(entry);
+            if (refusal != Refusal.NONE) {
+                throw new IllegalStateException("The post-function at position " + entry.position() + " ("
+                        + simple(entry.className()) + ") cannot be removed: " + refusal);
+            }
+            chosen.add(entry);
+        }
+        if (chosen.size() != positions.size()) throw new IllegalStateException("A position is outside the post-functions of the transition: " + positions);
+        List<FunctionDescriptor> functions = functions(action);
+        for (int i = chosen.size() - 1; i >= 0; i--) functions.remove(chosen.get(i).position() - 1);
+        return chosen;
+    }
+
+    /** Whether the removed function is the one the candidate would add: the same assign kind, or the same field with the same value. */
+    static boolean matches(Entry removed, Candidate candidate) {
+        if (removed.kind() != candidate.kind()) return false;
+        return removed.kind() != Kind.UPDATE_ISSUE_FIELD
+                || (candidate.fieldId().equals(removed.fieldId()) && candidate.value().equals(removed.value()));
+    }
+
     // ---- reading ------------------------------------------------------------------------------------------------
 
     /** The post-functions of the unconditional result in descriptor order; empty when there is no such result. */
@@ -83,8 +128,10 @@ final class PostFunctionDescriptors {
             Kind kind = kind(function);
             position++;
             boolean update = kind == Kind.UPDATE_ISSUE_FIELD;
-            entries.add(new Entry(position, kind, className(function), update ? text(function, ARG_FIELD) : null,
-                    update ? text(function, ARG_VALUE) : null));
+            String canned = text(function, ARG_CANNED);
+            if (canned != null && canned.isEmpty()) canned = null;
+            entries.add(new Entry(position, kind, className(function), canned, update ? text(function, ARG_FIELD) : null,
+                    update ? text(function, ARG_VALUE) : null, function));
         }
         return entries;
     }
@@ -100,6 +147,38 @@ final class PostFunctionDescriptors {
             return assignForm(function, CURRENT_USER_MODULE) ? Kind.ASSIGN_TO_CURRENT_USER : Kind.OTHER;
         }
         return Kind.OTHER;
+    }
+
+    /**
+     * Event type id fired by Jira's standard {@code FireIssueEventFunction} in the transition's unconditional result,
+     * or {@code null} when the transition has conditional results, no or duplicated {@code FireIssueEventFunction} in
+     * {@code unconditional-result}, or a missing/non-numeric {@code eventTypeId}. Action-level post-functions are
+     * ignored.
+     */
+    static Long firedEventTypeId(ActionDescriptor action) {
+        if (action == null || DescriptorFacts.hasConditionalResults(action) || action.getUnconditionalResult() == null) {
+            return null;
+        }
+        Long found = null;
+        for (FunctionDescriptor function : functions(action)) {
+            if (function == null || function.getArgs() == null
+                    || !TYPE_CLASS.equals(function.getType()) || !FIRE_EVENT_CLASS.equals(className(function))) {
+                continue;
+            }
+            if (found != null) {
+                return null;
+            }
+            String raw = text(function, ARG_EVENT_TYPE_ID);
+            if (raw == null) {
+                return null;
+            }
+            try {
+                found = Long.valueOf(raw.trim());
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return found;
     }
 
     /** Why a transition cannot take post-functions (null if it can): only a plain local or global transition does. */
@@ -141,7 +220,7 @@ final class PostFunctionDescriptors {
         if (excluded) {
             return new Check(Outcome.CONFLICT, candidate.label() + " conflicts with " + simple(other) + " that is already on the "
                     + "transition" + (present ? " next to " + simple(own) : "") + ": a transition assigns the issue to one person. "
-                    + "Removing or replacing post-functions is not supported.");
+                    + "To replace one, remove the old function with removePostFunctions in the same rule.");
         }
         return new Check(present ? Outcome.UNCHANGED : Outcome.ADD, null);
     }
@@ -162,7 +241,7 @@ final class PostFunctionDescriptors {
         if (otherValue != null) {
             return new Check(Outcome.CONFLICT, "Field '" + candidate.fieldId() + "' is already set to '" + shown(otherValue)
                     + "' on this transition" + (sameValue ? " next to '" + shown(candidate.value()) + "'" : "")
-                    + "; changing or replacing a post-function is not supported.");
+                    + "; to change it, remove the old function with removePostFunctions in the same rule.");
         }
         return new Check(sameValue ? Outcome.UNCHANGED : Outcome.ADD, null);
     }
@@ -237,12 +316,12 @@ final class PostFunctionDescriptors {
         return value == null ? null : String.valueOf(value);
     }
 
-    private static String simple(String className) {
+    static String simple(String className) {
         if (className == null) return null;
         return className.substring(className.lastIndexOf('.') + 1);
     }
 
-    private static String shown(String value) {
+    static String shown(String value) {
         return value.length() <= SHOWN_VALUE ? value : value.substring(0, SHOWN_VALUE) + "...";
     }
 }

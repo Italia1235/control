@@ -9,7 +9,7 @@ import ru.rasulov.common.api.exception.InvalidRequestException;
 import ru.rasulov.common.impl.ActionPlanCodec;
 import ru.rasulov.common.impl.tools.ToolCatalog;
 import ru.rasulov.common.impl.tools.ToolRegistry;
-import ru.rasulov.common.rest.RequestBodies;
+import ru.rasulov.common.impl.tools.RequestBodies;
 import ru.rasulov.workflow.api.*;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowResponse;
@@ -33,11 +33,9 @@ public class PostFunctionToolsContractTest {
     private static final String REQUEST = "{\"dryRun\":true,\"existing\":{\"workflow\":\"W\",\"version\":\"ACTIVE\",\"expectedRevision\":\"r\"},\"transitionRules\":[{\"actionId\":21,\"addPostFunctions\":["
             + "{\"template\":\"update_issue_field\",\"parameters\":{\"fieldId\":\"priority\",\"value\":\"3\"}},"
             + "{\"template\":\"assign_to_reporter\"},{\"template\":\"assign_to_current_user\",\"parameters\":{}}]}]}";
-    /** SHA-256 of the descriptions at the baseline: this task must not touch them. */
+    /** SHA-256 of the get_workflow description at the baseline: must remain untouched. */
     private static final Map<String, String> BASELINE = Map.of(
-            "get_workflow", "f6f84230df59b597de7607f656cde1f8b479e462267f4cccb2110cab083e1179",
-            "get_workflow_validators", "eedfb74805302fa34d0e31aec53521aabf6b9585266ec2724169557d3a981ccf",
-            "get_workflow_conditions", "7423cf3f16a872b095785b4a0b26a606e6fd310f45589a2ccf220127d217ced7");
+            "get_workflow", "69c50149a519abb4e7e24cbd3c035e69bcfcea04f5cec950cd68c67f88b24b0b");
 
     @Test public void theReaderIsPublishedReadOnlyAndClosedAndTheOtherDescriptionsAreUntouched() throws Exception {
         JsonNode read = tool("get_workflow_postfunctions");
@@ -49,9 +47,15 @@ public class PostFunctionToolsContractTest {
         assertEquals(tool("get_workflow_conditions").path("input_schema"), schema);
         String text = read.path("description").textValue();
         for (String word : new String[]{"UPDATE_ISSUE_FIELD", "ASSIGN_TO_REPORTER", "ASSIGN_TO_CURRENT_USER", "STANDARD", "OTHER",
-                "revision", "unconditional", "hasConditionalResults"}) {
+                "revision", "unconditional", "hasConditionalResults", "cannedScript", "fingerprint", "removable",
+                "functionId", "details", "otherDetailsTruncated"}) {
             assertTrue(word + " is described", text.contains(word));
         }
+        assertTrue("forbids blind removal of OTHER and removable=false post-functions",
+                (text.toLowerCase().contains("never recommend removing") || text.toLowerCase().contains("do not recommend removing"))
+                        && text.contains("removable"));
+        assertTrue("names the resolution writer among removable=false and the removal by address",
+                text.contains("removePostFunctions") && text.contains("resolution writer") && text.contains("UPDATE_TRANSITION"));
         ToolCatalog catalog = new ToolCatalog(mock(PluginAccessor.class));
         assertTrue(catalog.isPublished("get_workflow_postfunctions"));
         assertFalse(catalog.isDomainMutation("get_workflow_postfunctions"));

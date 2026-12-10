@@ -74,7 +74,8 @@ public class ScreenSchemeCreateMcpSmokeTest {
                             mock(ProjectOperationScreenAssigner.class), mock(ScreenContentsReader.class),
                             mock(ScreenFieldRemover.class), mock(ScreenLayoutEditor.class),
                             mock(IssueTypeScreenSchemeMappingEditor.class), mock(ScreenSchemeOperationEditor.class),
-                            mock(IssueTypeScreenSchemeAssigner.class), creator),
+                            mock(IssueTypeScreenSchemeAssigner.class), creator,
+                            mock(ScreenCatalog.class)),
                     new ChangeTools(f.journal, f.guard, runner, f.plans, applies)));
             McpServer server = new McpServer(f.guard, catalog, registry[0]);
             int schemes = world.storedCount();

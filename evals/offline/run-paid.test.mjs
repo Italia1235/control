@@ -278,3 +278,15 @@ for (const args of [
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test('GH-7 paid runs accept the listed fallback model; no other scenario and no other model does', async () => {
+  const { assertPaidConfiguration } = await import('./paid-run-configuration.mjs');
+  const fallback = { ...allowed, ompModel: 'anthropic/claude-sonnet-5-5' };
+  for (const scenario of ['workflow_validators_status_message', 'screen_layout_remove_one_screen']) {
+    assert.equal(assertPaidConfiguration(fallback, scenario).model, 'anthropic/claude-sonnet-5-5');
+    assert.equal(assertPaidConfiguration(allowed, scenario).model, 'openai-codex/gpt-6.1-sol');
+    assert.throws(() => assertPaidConfiguration({ ...allowed, ompModel: 'anthropic/claude-haiku-4-5' }, scenario), /PAID_RUN_CONFIG/);
+    assert.throws(() => assertPaidConfiguration({ ...fallback, tokenLimit: { mode: 'soft', limit: 300001 } }, scenario), /PAID_RUN_CONFIG/);
+  }
+  assert.throws(() => assertPaidConfiguration(fallback, 'customfields_lab_two_screens'), /PAID_RUN_CONFIG/);
+});

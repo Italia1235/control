@@ -89,7 +89,8 @@ public class ToolProvidersTest {
                 new IssueTypeTools(issueTypes, issueTypeCreator),
                 new ScreenTools(screenSchemes, standaloneScreenCreator, operationAssigner,
                         mock(ru.rasulov.screens.api.ScreenContentsReader.class), fieldRemover, fieldMover, mappingEditor, operationEditor,
-                        schemeAssigner, schemeCreator), new ProjectTools(projectCreator),
+                        schemeAssigner, schemeCreator,
+                        mock(ru.rasulov.screens.impl.ScreenCatalog.class)), new ProjectTools(projectCreator),
                 new ResolutionTools(resolutions)));
     }
 
@@ -453,10 +454,10 @@ public class ToolProvidersTest {
 
     @Test
     public void screenSchemeCreationRoutesItsArgumentsAndIsAnOperationOnlyThroughTheCatalog() throws Exception {
-        call("create_screen_scheme", "{\"dryRun\":true,\"name\":\"HR Vacation\",\"description\":\"Vacation\","
+        call("create_screen_scheme", "{\"dryRun\":true,\"name\":\"HRX Vacation\",\"description\":\"Vacation\","
                 + "\"screens\":{\"DEFAULT\":\"Default screen\",\"CREATE\":\"10100\"}}");
         verify(schemeCreator).create(argThat(request -> Boolean.TRUE.equals(request.isDryRun())
-                && "HR Vacation".equals(request.getName()) && "Vacation".equals(request.getDescription())
+                && "HRX Vacation".equals(request.getName()) && "Vacation".equals(request.getDescription())
                 && request.getPlanId() == null && request.getScreens().size() == 2
                 && "Default screen".equals(request.getScreens().get("DEFAULT"))
                 && "10100".equals(request.getScreens().get("CREATE"))));
@@ -473,7 +474,7 @@ public class ToolProvidersTest {
     public void screenSchemeCreationRejectsUnknownPropertiesBeforeCallingTheService() throws Exception {
         for (String extra : Arrays.asList("project", "bogus", "rows")) {
             String message = refusal(registry.find("create_screen_scheme"),
-                    "{\"dryRun\":true,\"name\":\"HR\",\"screens\":{\"DEFAULT\":\"1\"},\"" + extra + "\":\"unexpected\"}");
+                    "{\"dryRun\":true,\"name\":\"HRX\",\"screens\":{\"DEFAULT\":\"1\"},\"" + extra + "\":\"unexpected\"}");
             assertTrue(message, message.contains(extra));
         }
         verifyNoInteractions(schemeCreator);

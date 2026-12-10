@@ -411,4 +411,118 @@ public class WorkflowConfigureRulesMcpTest {
             });
         }
     }
+
+    @Test public void validatorRemovalPreviewsAndAppliesThroughMcp() throws Exception {
+        withServer((server, world) -> {
+            String name = WorkflowConfigurationFixture.RM;
+            world.screen(9, "Form", List.of());
+            world.putWorkflow(name, ValidatorFixtures.removalWorkflow(), false);
+            String fingerprint = world.validator(name, "ACTIVE", 21, 1).getFingerprint();
+            ObjectNode request = existing(world, name, null);
+            request.set("transitionRules", JSON.readTree("[{\"actionId\":21,\"removeValidators\":[{\"position\":1,\"expectedFingerprint\":\"" + fingerprint
+                    + "\"}]},{\"actionId\":22,\"removeRequiredFields\":[\"customfield_SP\"]}]"));
+            JsonNode preview = preview(server, world, request);
+            List<String> diff = new java.util.ArrayList<>();
+            preview.path("diff").forEach(line -> diff.add(line.asText()));
+            assertTrue(diff.toString(), diff.stream().anyMatch(line -> line.startsWith("REMOVE_VALIDATOR: 21 position 1 REQUIRED_FIELDS fingerprint " + fingerprint)));
+            assertTrue(diff.toString(), diff.stream().anyMatch(line -> line.startsWith("UPDATE_VALIDATOR_FIELDS: 22 position 1")));
+            assertTrue(preview.path("warnings").toString(), preview.path("warnings").toString().contains("weakens"));
+            apply(server, preview);
+            assertEquals(2, RequiredFieldsDescriptor.scan(DescriptorFacts.locate(world.main.get(name)).get(21).action()).size());
+            assertEquals(List.of("customfield_X"), RequiredFieldsDescriptor.scan(DescriptorFacts.locate(world.main.get(name)).get(22).action()).get(0).fieldIds());
+            assertEquals(List.of("workflow-save"), world.nativeCalls);
+        });
+    }
+
+    @Test public void malformedRemovalBlocksAreRefusedByNameBeforeAnyPreview() throws Exception {
+        String good = "{\"position\":1,\"expectedFingerprint\":\"" + "a".repeat(64) + "\"}";
+        refused("[{\"transitionKey\":\"finish\",\"removeValidators\":[{\"position\":1,\"expectedFingerprint\":\"" + "a".repeat(64) + "\",\"extraKey\":true}]}]", "\"extraKey\"");
+        refused("[{\"transitionKey\":\"finish\",\"removeValidators\":null}]", "'removeValidators'");
+        refused("[{\"transitionKey\":\"finish\",\"removeRequiredFields\":null}]", "'removeRequiredFields'");
+        refused("[{\"transitionKey\":\"finish\",\"removeValidators\":" + good + "}]", "'removeValidators'");
+        refused("[{\"transitionKey\":\"finish\",\"removeRequiredFields\":\"customfield_SP\"}]", "'removeRequiredFields'");
+        refused("[{\"transitionKey\":\"finish\",\"removeValidators\":[{\"position\":\"1\",\"expectedFingerprint\":\"" + "a".repeat(64) + "\"}]}]", "position");
+        refused("[{\"transitionKey\":\"finish\",\"removeValidators\":[{\"position\":1.5,\"expectedFingerprint\":\"" + "a".repeat(64) + "\"}]}]", "position");
+        refused("[{\"transitionKey\":\"finish\",\"removeValidators\":[{\"position\":1,\"expectedFingerprint\":5}]}]", "expectedFingerprint");
+        refused("[{\"transitionKey\":\"finish\",\"removeRequiredFields\":[5]}]", "removeRequiredFields");
+        refused("[{\"transitionKey\":\"finish\",\"removeRequiredFields\":[null]}]", "removeRequiredFields");
+    }
+
+    @Test public void conditionRemovalPreviewsAndAppliesThroughMcp() throws Exception {
+        withServer((server, world) -> {
+            String name = WorkflowConfigurationFixture.CW;
+            world.screen(9, "Form", List.of());
+            world.putWorkflow(name, ConditionFixtures.removalWorkflow(), false);
+            String group = world.conditionNode(name, "ACTIVE", 21, 1).getFingerprint();
+            String inner = world.conditionNode(name, "ACTIVE", 14, 2, 1).getFingerprint();
+            ObjectNode request = existing(world, name, null);
+            request.set("transitionRules", JSON.readTree("[{\"actionId\":21,\"removeConditions\":[{\"path\":[1],\"expectedFingerprint\":\"" + group
+                    + "\"}]},{\"actionId\":14,\"removeConditions\":[{\"path\":[2,1],\"expectedFingerprint\":\"" + inner + "\"}]}]"));
+            JsonNode preview = preview(server, world, request);
+            List<String> diff = new java.util.ArrayList<>();
+            preview.path("diff").forEach(line -> diff.add(line.asText()));
+            assertTrue(diff.toString(), diff.contains("REMOVE_CONDITION: 21 path [1] GROUP fingerprint " + group + " effect WIDENS group Team-A"));
+            assertTrue(diff.toString(), diff.contains("REMOVE_CONDITION: 14 path [2, 1] GROUP fingerprint " + inner + " effect NARROWS group Inner"));
+            assertTrue(diff.toString(), diff.contains("NORMALIZE_CONDITION_GROUP: 14 path [2] OR -> AND"));
+            String warnings = preview.path("warnings").toString();
+            assertTrue(warnings, warnings.contains("widens") && warnings.contains("narrows"));
+            apply(server, preview);
+            assertEquals(1, DescriptorFacts.locate(world.main.get(name)).get(21).action().getRestriction().getConditionsDescriptor().getConditions().size());
+            assertEquals(2, DescriptorFacts.locate(world.main.get(name)).get(14).action().getRestriction().getConditionsDescriptor().getConditions().size());
+            assertEquals(List.of("workflow-save"), world.nativeCalls);
+            assertEquals("PROJECT_ROLE", world.conditionNode(name, "ACTIVE", 21, 1).getKind());
+        });
+    }
+
+    @Test public void malformedConditionRemovalBlocksAreRefusedByNameBeforeAnyPreview() throws Exception {
+        String fingerprint = "a".repeat(64);
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":[{\"path\":[1],\"expectedFingerprint\":\"" + fingerprint + "\",\"extraKey\":true}]}]", "\"extraKey\"");
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":null}]", "'removeConditions'");
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":{\"path\":[1],\"expectedFingerprint\":\"" + fingerprint + "\"}}]", "'removeConditions'");
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":[5]}]", "removeConditions");
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":[null]}]", "removeConditions");
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":[{\"path\":\"1\",\"expectedFingerprint\":\"" + fingerprint + "\"}]}]", "path");
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":[{\"path\":[\"1\"],\"expectedFingerprint\":\"" + fingerprint + "\"}]}]", "path");
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":[{\"path\":[1.5],\"expectedFingerprint\":\"" + fingerprint + "\"}]}]", "path");
+        refused("[{\"transitionKey\":\"finish\",\"removeConditions\":[{\"path\":[1],\"expectedFingerprint\":5}]}]", "expectedFingerprint");
+    }
+
+    @Test public void postFunctionRemovalPreviewsAndAppliesThroughMcp() throws Exception {
+        withServer((server, world) -> {
+            String name = "W";
+            world.putWorkflow(name, PostFunctionFixtures.workflow(), false);
+            String reporter = world.postFunction(name, "ACTIVE", 12, 2).getFingerprint();
+            String priority = world.postFunction(name, "ACTIVE", 12, 3).getFingerprint();
+            ObjectNode request = existing(world, name, null);
+            request.set("transitionRules", JSON.readTree("[{\"actionId\":12,\"removePostFunctions\":[{\"position\":2,\"expectedFingerprint\":\"" + reporter
+                    + "\"},{\"position\":3,\"expectedFingerprint\":\"" + priority + "\"}],\"addPostFunctions\":[{\"template\":\"assign_to_current_user\"}]}]"));
+            JsonNode preview = preview(server, world, request);
+            List<String> diff = new java.util.ArrayList<>();
+            preview.path("diff").forEach(line -> diff.add(line.asText()));
+            assertTrue(diff.toString(), diff.contains("REMOVE_POST_FUNCTION: 12 position 2 ASSIGN_TO_REPORTER fingerprint " + reporter));
+            assertTrue(diff.toString(), diff.contains("REMOVE_POST_FUNCTION: 12 position 3 UPDATE_ISSUE_FIELD fingerprint " + priority + " fieldId priority value '3'"));
+            assertTrue(preview.path("warnings").toString(), preview.path("warnings").toString().contains("Removing post-functions changes what transition(s) [12]"));
+            JsonNode shown = null;
+            for (JsonNode t : preview.path("transitions")) if (t.path("actionId").asInt() == 12) shown = t.path("postFunctions");
+            assertNotNull(preview.toString(), shown);
+            assertEquals(preview.toString(), "ASSIGN_TO_CURRENT_USER", shown.get(2).path("kind").asText());
+            apply(server, preview);
+            assertEquals(List.of(PostFunctionFixtures.STATUS_CLASS, PostFunctionFixtures.SCRIPTRUNNER_CLASS, PostFunctionDescriptors.CURRENT_USER_CLASS,
+                    PostFunctionFixtures.HISTORY_CLASS, PostFunctionFixtures.REINDEX_CLASS, PostFunctionFixtures.EVENT_CLASS),
+                    PostFunctionFixtures.classes(DescriptorFacts.locate(world.main.get(name)).get(12).action()));
+            assertEquals(List.of("workflow-save"), world.nativeCalls);
+        });
+    }
+
+    @Test public void malformedPostFunctionRemovalBlocksAreRefusedByNameBeforeAnyPreview() throws Exception {
+        String fingerprint = "a".repeat(64);
+        refused("[{\"transitionKey\":\"finish\",\"removePostFunctions\":[{\"position\":1,\"expectedFingerprint\":\"" + fingerprint + "\",\"extraKey\":true}]}]", "\"extraKey\"");
+        refused("[{\"transitionKey\":\"finish\",\"removePostFunctions\":null}]", "'removePostFunctions'");
+        refused("[{\"transitionKey\":\"finish\",\"removePostFunctions\":{\"position\":1,\"expectedFingerprint\":\"" + fingerprint + "\"}}]", "'removePostFunctions'");
+        refused("[{\"transitionKey\":\"finish\",\"removePostFunctions\":[5]}]", "removePostFunctions");
+        refused("[{\"transitionKey\":\"finish\",\"removePostFunctions\":[null]}]", "removePostFunctions");
+        refused("[{\"transitionKey\":\"finish\",\"removePostFunctions\":[{\"position\":\"1\",\"expectedFingerprint\":\"" + fingerprint + "\"}]}]", "position");
+        refused("[{\"transitionKey\":\"finish\",\"removePostFunctions\":[{\"position\":1.5,\"expectedFingerprint\":\"" + fingerprint + "\"}]}]", "position");
+        refused("[{\"transitionKey\":\"finish\",\"removePostFunctions\":[{\"position\":1,\"expectedFingerprint\":5}]}]", "expectedFingerprint");
+    }
 }

@@ -70,13 +70,13 @@ public class ScreenSchemeCreatorImplTest {
 
     @Test
     public void previewShowsTheSavedNameDescriptionAndEveryOperationWithItsScreenAndSource() {
-        CreateScreenSchemeResponse preview = service.create(request("  HR Vacation  ", "Vacation screens",
+        CreateScreenSchemeResponse preview = service.create(request("  HRX Vacation  ", "Vacation screens",
                 screens("DEFAULT", "Default screen", "CREATE", "2")));
         assertEquals(preview.getMessage(), Status.WOULD_CREATE, preview.getStatus());
         assertTrue(preview.isDryRun());
         assertNull(preview.getErrorCode());
         assertTrue(preview.getPlanId() != null && preview.getExpiresAt() != null);
-        assertEquals("the name as it will be saved", "HR Vacation", preview.getName());
+        assertEquals("the name as it will be saved", "HRX Vacation", preview.getName());
         assertEquals("Vacation screens", preview.getDescription());
         assertEquals(Arrays.asList("DEFAULT", "CREATE", "EDIT", "VIEW"), operations(preview));
         Row def = preview.getRows().get(0), create = preview.getRows().get(1), edit = preview.getRows().get(2), view = preview.getRows().get(3);
@@ -260,7 +260,7 @@ public class ScreenSchemeCreatorImplTest {
 
     @Test
     public void applyCreatesTheSchemeUnderTheLockWritesDefaultFirstThenRefreshesAndRereadsById() {
-        CreateScreenSchemeResponse preview = service.create(request("HR Vacation", "Vacation screens",
+        CreateScreenSchemeResponse preview = service.create(request("HRX Vacation", "Vacation screens",
                 screens("VIEW", "4", "EDIT", "Edit screen", "CREATE", "2", "DEFAULT", "Default screen")));
         CreateScreenSchemeResponse result = apply(preview);
         assertEquals(result.getMessage(), Status.CREATED, result.getStatus());
@@ -270,10 +270,10 @@ public class ScreenSchemeCreatorImplTest {
         assertEquals(Boolean.TRUE, result.getReadBack());
         FieldScreenScheme created = world.created();
         assertEquals(created.getId(), result.getScreenSchemeId());
-        assertEquals("HR Vacation", result.getName()); assertEquals("HR Vacation", created.getName());
+        assertEquals("HRX Vacation", result.getName()); assertEquals("HRX Vacation", created.getName());
         assertEquals("Vacation screens", result.getDescription()); assertEquals("Vacation screens", created.getDescription());
         assertEquals(Arrays.asList("DEFAULT", "CREATE", "EDIT", "VIEW"), operations(result));
-        assertEquals(Arrays.asList("createScheme HR Vacation", "createItem " + created.getId() + " DEFAULT",
+        assertEquals(Arrays.asList("createScheme HRX Vacation", "createItem " + created.getId() + " DEFAULT",
                 "createItem " + created.getId() + " CREATE", "createItem " + created.getId() + " EDIT",
                 "createItem " + created.getId() + " VIEW"), world.calls);
         Map<String, Long> expected = new TreeMap<String, Long>();

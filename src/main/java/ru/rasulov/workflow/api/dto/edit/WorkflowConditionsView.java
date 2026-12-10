@@ -30,14 +30,21 @@ public final class WorkflowConditionsView {
     private final String version;
     private final String revision;
     private final ScriptRunnerStatus scriptRunner;
+    private final boolean otherDetailsTruncated;
     private final List<TransitionConditions> transitions;
 
     public WorkflowConditionsView(String workflow, String version, String revision, ScriptRunnerStatus scriptRunner,
                                   List<TransitionConditions> transitions) {
+        this(workflow, version, revision, scriptRunner, false, transitions);
+    }
+
+    public WorkflowConditionsView(String workflow, String version, String revision, ScriptRunnerStatus scriptRunner,
+                                  boolean otherDetailsTruncated, List<TransitionConditions> transitions) {
         this.workflow = workflow;
         this.version = version;
         this.revision = revision;
         this.scriptRunner = scriptRunner;
+        this.otherDetailsTruncated = otherDetailsTruncated;
         this.transitions = Immutables.listOf(transitions);
     }
 
@@ -46,6 +53,7 @@ public final class WorkflowConditionsView {
     /** The revision of get_workflow for the same workflow: pass it as expectedRevision. */
     @JsonProperty("revision") public String getRevision() { return revision; }
     @JsonProperty("scriptRunner") public ScriptRunnerStatus getScriptRunner() { return scriptRunner; }
+    @JsonProperty("otherDetailsTruncated") public boolean isOtherDetailsTruncated() { return otherDetailsTruncated; }
     @JsonProperty("transitions") public List<TransitionConditions> getTransitions() { return transitions; }
 
     /** One transition with the root of its conditions; {@code root} is null when the transition has none. */
@@ -99,10 +107,22 @@ public final class WorkflowConditionsView {
         private final String cannedScript;
         private final List<String> userKeys;
         private final List<String> fieldIds;
+        private final List<Integer> path;
+        private final String fingerprint;
+        private final String functionId;
+        private final OtherRuleDetails details;
 
         private ConditionNode(int position, String kind, String operator, List<ConditionNode> children, String group,
                               List<Long> roleIds, List<RoleRef> roles, Boolean inverted, String type, String className,
                               String cannedScript, List<String> userKeys, List<String> fieldIds) {
+            this(position, kind, operator, children, group, roleIds, roles, inverted, type, className, cannedScript,
+                    userKeys, fieldIds, List.of(), null, null, null);
+        }
+
+        private ConditionNode(int position, String kind, String operator, List<ConditionNode> children, String group,
+                              List<Long> roleIds, List<RoleRef> roles, Boolean inverted, String type, String className,
+                              String cannedScript, List<String> userKeys, List<String> fieldIds,
+                              List<Integer> path, String fingerprint, String functionId, OtherRuleDetails details) {
             this.position = position;
             this.kind = kind;
             this.operator = operator;
@@ -116,6 +136,15 @@ public final class WorkflowConditionsView {
             this.cannedScript = cannedScript;
             this.userKeys = userKeys == null ? null : Immutables.listOf(userKeys);
             this.fieldIds = fieldIds == null ? null : Immutables.listOf(fieldIds);
+            this.path = Immutables.listOf(path);
+            this.fingerprint = fingerprint;
+            this.functionId = functionId;
+            this.details = details;
+        }
+
+        public ConditionNode withAddressing(List<Integer> path, String fingerprint, String functionId, OtherRuleDetails details) {
+            return new ConditionNode(position, kind, operator, children, group, roleIds, roles, inverted, type, className,
+                    cannedScript, userKeys, fieldIds, path, fingerprint, functionId, details);
         }
 
         public static ConditionNode compound(int position, String operator, List<ConditionNode> children) {
@@ -171,5 +200,11 @@ public final class WorkflowConditionsView {
         @JsonProperty("type") public String getType() { return type; }
         @JsonProperty("className") public String getClassName() { return className; }
         @JsonProperty("cannedScript") public String getCannedScript() { return cannedScript; }
+        @JsonProperty("path") public List<Integer> getPath() { return path; }
+        @JsonProperty("fingerprint") public String getFingerprint() { return fingerprint; }
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("functionId") public String getFunctionId() { return functionId; }
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("details") public OtherRuleDetails getDetails() { return details; }
     }
 }

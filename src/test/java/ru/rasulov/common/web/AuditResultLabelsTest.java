@@ -11,10 +11,14 @@ import ru.rasulov.screens.api.dto.layout.LayoutStatus;
 import ru.rasulov.workflow.api.dto.assign.ProjectWorkflowsResponse;
 
 import java.io.InputStream;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
@@ -119,19 +123,40 @@ public class AuditResultLabelsTest {
 
     /** Enums named Status or *Status in the api.dto packages of the compiled plugin classes. */
     private static List<Class<?>> statusEnums() throws Exception {
-        Path root = Paths.get(CreationStatus.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        List<Class<?>> result = new ArrayList<>();
+        // Maven can supply a reactor module as a classes directory or as a packaged JAR.
+        Path common = classesLocation(CreationStatus.class);
+        Path plugin = classesLocation(LayoutStatus.class);
+        scanStatusEnums(common, result);
+        if (!plugin.equals(common)) scanStatusEnums(plugin, result);
+        return result;
+    }
+
+    private static Path classesLocation(Class<?> type) throws Exception {
+        return Paths.get(type.getProtectionDomain().getCodeSource().getLocation().toURI());
+    }
+
+    private static void scanStatusEnums(Path location, List<Class<?>> result) throws Exception {
+        if (Files.isDirectory(location)) {
+            collectStatusEnums(location, result);
+        } else {
+            try (FileSystem jar = FileSystems.newFileSystem(location, Map.of())) {
+                collectStatusEnums(jar.getPath("/"), result);
+            }
+        }
+    }
+
+    private static void collectStatusEnums(Path root, List<Class<?>> result) throws Exception {
         ClassLoader loader = AuditResultLabelsTest.class.getClassLoader();
         try (Stream<Path> files = Files.walk(root)) {
             List<String> names = files.map(path -> root.relativize(path).toString().replace('\\', '/'))
                     .filter(name -> name.startsWith("ru/rasulov/") && name.contains("/api/dto/") && name.endsWith(".class"))
                     .map(name -> name.substring(0, name.length() - ".class".length()).replace('/', '.'))
                     .collect(Collectors.toList());
-            List<Class<?>> result = new java.util.ArrayList<>();
             for (String name : names) {
                 Class<?> type = Class.forName(name, false, loader);
                 if (type.isEnum() && type.getSimpleName().endsWith("Status")) result.add(type);
             }
-            return result;
         }
     }
 }

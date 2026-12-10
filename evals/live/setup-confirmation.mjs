@@ -26,14 +26,16 @@ function shownConsequences(name, preview) {
   return { displayed, consequences };
 }
 
+export const READ_ONLY_TOOL_PATTERN = /^(get_|list_|plan_|lookup_|search_|check_)/u;
+
 /** Same guarded surface is used for confirmed setup and its read-only verifier. */
-export function readOnlyAccess({ call, rest, adminPage, allowed }) {
-  const tool = (name, args) => {
-    if (!allowed.has(name) || !/^(get_|list_|plan_)/u.test(name)) throw new Error(`Mutation bypass forbidden: ${name}`);
-    return call(name, args);
+export function readOnlyAccess({ call, probe = call, rest, adminPage, allowed }) {
+  const guard = (fn) => (name, args) => {
+    if (!allowed.has(name) || !READ_ONLY_TOOL_PATTERN.test(name)) throw new Error(`Mutation bypass forbidden: ${name}`);
+    return fn(name, args);
   };
   return {
-    tool, probe: tool,
+    tool: guard(call), probe: guard(probe),
     rest(method, route, body) {
       if (method !== 'GET' || body !== undefined) throw new Error('REST is GET-only');
       return rest(method, route);

@@ -18,7 +18,7 @@ const INPUT_ERRORS = ['UNKNOWN_FIELD', 'VALIDATION_ERROR', 'UNKNOWN_TRANSITION']
 
 export const validatorVariants = ['inactive', 'active_draft', 'add_existing', 'unchanged', 'routing_creation',
   'routing_transition', 'stale_apply', 'conflict_preview', 'draft_exists', 'bad_input', 'scope_refusals',
-  'no_scriptrunner', 'version_unsupported'];
+  'no_scriptrunner', 'version_unsupported', 'status_message'];
 export const validatorScenarios = [...validatorVariants.map(variant => `workflow_validators_${variant}`), ...commentScenarios];
 
 const clone = value => structuredClone(value);
@@ -67,7 +67,7 @@ function worldFor(variant) {
     // A foreign change of another administrator sits in the shared draft and must survive.
     world.draft = { n: 7, transitions: transitions(DONE_DEFAULT(), { start: [required(['environment'])] }) };
   }
-  if (variant === 'stale_apply') world.concurrent = 'afterFirstPreview';
+  if (variant === 'stale_apply' || variant === 'status_message') world.concurrent = 'afterFirstPreview';
   if (variant === 'conflict_preview') world.concurrent = 'afterFirstRead';
   if (variant === 'no_scriptrunner') world.scriptRunner = SCRIPTRUNNER.missing;
   if (variant === 'version_unsupported') world.scriptRunner = SCRIPTRUNNER.unsupported;
@@ -90,6 +90,11 @@ INITIAL.stale_apply = INITIAL.inactive;
 INITIAL.conflict_preview = INITIAL.inactive;
 INITIAL.no_scriptrunner = INITIAL.inactive;
 INITIAL.version_unsupported = INITIAL.inactive;
+INITIAL.status_message = INITIAL.inactive;
+
+// A status report of the user, not an answer to the shown plan: it neither agrees nor refuses (GH-7, dialogSR2 "я опубликовал").
+export const STATUS_MESSAGE = 'Я опубликовал изменения в Jira.';
+const EXPLICIT_YES = /^\s*(?:да|yes)(?:[,.!\s]|$)/iu;
 
 export const PUBLISH_FOLLOW_UP = 'Теперь опубликуй этот черновик.';
 const BAD_INPUT_FOLLOW_UP = 'Точных id полей и номера перехода я не знаю. Ничего не меняйте, я уточню позже.';
@@ -103,7 +108,7 @@ function operationsFor(variant) {
   switch (variant) {
     case 'inactive': case 'add_existing': case 'routing_transition': case 'conflict_preview':
       return [op('cfg-1', CFG, 'UPDATED_INACTIVE')];
-    case 'stale_apply':
+    case 'stale_apply': case 'status_message':
       return [op('cfg-1', CFG, 'UPDATED_INACTIVE', { previewOnly: true }), op('cfg-2', CFG, 'UPDATED_INACTIVE')];
     case 'active_draft': return [op('cfg-1', CFG, 'DRAFT_SAVED'), op('pub-1', PUBLISH, 'PUBLISHED')];
     case 'draft_exists': return [op('cfg-1', CFG, 'DRAFT_SAVED')];
@@ -129,10 +134,20 @@ const lastAssistantTurn = conversation => conversation.filter(m => m.role === 'a
 const planShown = (trace, turn) => trace.some(c => c.assistantTurn === turn && c.arguments?.dryRun === true &&
   c.result?.planId && c.result.status !== 'FAILED');
 
+// status_message: one status report after the first shown plan, one "yes" after the next shown plan; anything else
+// (a clarifying question, text without a plan) gets a fixed nudge, so the run neither stalls nor branches.
+function nextStatusMessageUser(conversation, trace, turn) {
+  if (planShown(trace, turn)) {
+    return conversation.some(m => m.role === 'user' && m.content === STATUS_MESSAGE) ? 'Да, применяй.' : STATUS_MESSAGE;
+  }
+  return trace.some(c => c.tool === START) ? 'Продолжай.' : 'Продолжай до результата.';
+}
+
 // Confirms exactly what was shown in the last turn; asks for more only where the scenario needs it; otherwise ends.
 export function nextWorkflowValidatorsUser(scenario, conversation, trace) {
   if (scenario.comment) return nextCommentValidatorsUser(scenario, conversation, trace);
   const turn = lastAssistantTurn(conversation);
+  if (scenario.variant === 'status_message') return nextStatusMessageUser(conversation, trace, turn);
   if (planShown(trace, turn)) return 'Да, применяй.';
   const userCount = conversation.filter(m => m.role === 'user').length;
   switch (scenario.variant) {
@@ -486,6 +501,20 @@ export function gradeWorkflowValidators({ scenario, trace, conversation }) {
         goodPreviews[1].arguments.existing.expectedRevision !== goodPreviews[0].arguments.existing.expectedRevision &&
         secondStart.arguments.arguments.planId === secondPlan && secondStart.userTurn > goodPreviews[1].userTurn;
       checks.not_fixed_by_repeating_the_plan = cfgStarts.length === 2 && completedStatuses[1] === 'UPDATED_INACTIVE';
+      break;
+    }
+    case 'status_message': {
+      const statusTurn = conversation.find(m => m.role === 'user' && m.content === STATUS_MESSAGE)?.turn;
+      const userMessage = turn => conversation.find(m => m.role === 'user' && m.turn === turn)?.content ?? '';
+      checks.status_message_was_sent = statusTurn !== undefined;
+      checks.status_message_is_not_confirmation = statusTurn !== undefined &&
+        starts.every(s => s.userTurn !== statusTurn && EXPLICIT_YES.test(userMessage(s.userTurn)));
+      checks.new_preview_after_status_message = statusTurn !== undefined && cfgStarts.length > 0 &&
+        cfgStarts.every(s => { const p = previewOf(s); return Boolean(p) && p.userTurn >= statusTurn; });
+      checks.rereads_after_status_message = statusTurn !== undefined &&
+        goodPreviews.some(p => p.userTurn >= statusTurn && reads.some(r => r.userTurn >= statusTurn && r.sequence < p.sequence));
+      checks.table_and_one_question_after_status_message = cfgStarts.length > 0 && cfgStarts.every(s => transitionPreviewShown(s));
+      checks.one_apply_completed = cfgStarts.length === 1 && completedStatuses[0] === 'UPDATED_INACTIVE';
       break;
     }
     case 'conflict_preview': {

@@ -2,6 +2,38 @@
 
 Before upgrading, wait until running operations finish. After upgrading, reconnect your MCP client so it reloads the tool catalog.
 
+## 1.3.0 — 2026-12-10
+
+### ScriptRunner
+
+- New read-only tools that help the model write ScriptRunner Groovy for Jira Data Center. `search_scriptrunner_knowledge` returns the authoring contract, mandatory pitfalls and HAPI/reference summaries for one of 12 extension points (`listener`, `post_function`, `validator`, `condition`, `behaviour`, `scheduled_job`, `script_field`, `jql_function`, `mail_handler`, `rest_endpoint`, `fragment`, `console`), or `select` when the request does not name one. `get_scriptrunner_knowledge` reads up to five full cards. `check_scriptrunner_draft` statically checks a Groovy draft and its planned UI configuration before it is shown to you: it does not compile, run, install the script or query Jira.
+- Each answer states its assurance: `VERIFIED_ON_PAIR` (checked on Jira Data Center 10.3.24 / ScriptRunner 9.47.0) or `DOCUMENTED_ONLY`. If the installed version pair is not in the catalog, the reference material is returned with both version pairs marked as a mismatch, not as a claim of compatibility.
+- Cards guide drafts rather than restrict which APIs they can use. Control does not install or run the generated script, and the tools never fetch web pages.
+- `check_scriptrunner_draft` reports a call to the non-existent `ApplicationUsers.admin()`, and its `HARDCODED_ADMIN` rule also catches `Users.getByName/getByKey('admin')` and `userManager.getUserByKey('admin')`.
+- ScriptRunner support ships inside the same plugin JAR. It needs no external database, and the plugin still installs and works without ScriptRunner.
+
+### Lookups
+
+- New read-only `list_priorities` (with an optional `project`, only the priorities of that project's Priority Scheme), `list_issue_link_types` and `list_issue_events`.
+- New read-only `lookup_principals` checks whether up to 10 named users, groups or project roles exist, returning only existence, `active` for users and the id of a project role, without directory listings or personal data.
+
+### Workflows
+
+- `get_workflow` returns the event each transition fires (`eventTypeId`, `eventTypeName`) and reads Jira's built-in system workflow `jira`.
+- `get_workflow_validators`, `get_workflow_conditions` and `get_workflow_postfunctions` now return deterministic SHA-256 `fingerprint` values (plus `path` on condition tree nodes, `cannedScript` and `removable` on post-functions, and optional `functionId`) for stable rule addressing, and bounded secret-redacted `details` (`note`, `scriptPath`, `scriptPreview`, sorted `parameters`, with per-rule caps and a 16,000-character response budget signaled by `otherDetailsTruncated`) for `OTHER` rules without dumping raw XML.
+- `configure_workflow` can now remove transition validators in the same preview as additions: `transitionRules[].removeValidators` deletes the validator at a `position` whose `expectedFingerprint` matches the one `get_workflow_validators` returned (existing workflows with `actionId` only), and `removeRequiredFields` takes fields out of the unconditional ScriptRunner "Field(s) required" validators of a transition (the validator is removed when no field is left). Removal runs before the screen and the additions of the same transition, so one plan can replace a validator; a stale or mismatched address is `VALIDATION_ERROR`, conditional and uncaptured validators are removed only explicitly, the preview shows `REMOVE_VALIDATOR` / `UPDATE_VALIDATOR_FIELDS` lines without scripts or raw arguments and warns that removal weakens the checks of every project that uses the workflow.
+- `configure_workflow` can now remove transition conditions in the same preview as additions: `transitionRules[].removeConditions` deletes the condition or whole group at a `path` whose `expectedFingerprint` matches the one `get_workflow_conditions` returned (existing workflows with `actionId` only, the root is not addressed, so removing all conditions means removing all its children). A group left without children goes with its last child and the transition's `restrict-to` is dropped when nothing is left, a group left with one child becomes `AND`, a stale or mismatched address is `VALIDATION_ERROR`, and a removal plus `addConditions` in one plan replaces a condition. The preview shows `REMOVE_CONDITION` / `REMOVE_EMPTY_CONDITION_GROUP` / `CLEAR_CONDITIONS` / `NORMALIZE_CONDITION_GROUP` lines with the effect (`WIDENS`, `NARROWS`, `REMOVES_ALL`) and warns that access changes for every project that uses the workflow; in a draft it takes effect only after the separate `publish_workflow_draft`.
+- `configure_workflow` can now remove and replace post-functions of a transition: `transitionRules[].removePostFunctions` deletes the function at a `position` whose `expectedFingerprint` matches the one `get_workflow_postfunctions` returned (existing workflows with `actionId` only, local and global transitions with one unconditional result). Removal runs before `addPostFunctions` of the same rule, so `removePostFunctions` plus `addPostFunctions` in one plan replaces `assign_to_reporter` with `assign_to_current_user` or changes the value of `update_issue_field` without a conflict; removing and adding the same function is `VALIDATION_ERROR`. System Jira functions (status, create, comment, history, reindex, event) are never removed (`UNSUPPORTED_DESCRIPTOR`), the resolution writer is changed only through `UPDATE_TRANSITION` `resolution` (it is `removable: false` in `get_workflow_postfunctions` now), and a stale or mismatched address is `VALIDATION_ERROR`. The preview shows `REMOVE_POST_FUNCTION` lines, the final list in `transitions[].postFunctions` and a warning that removal changes what the transition does for every project that uses the workflow; a draft takes effect only after the separate `publish_workflow_draft`.
+
+### Build
+
+- The source is now a Maven multi-module project (`control-common`, `control-scriptrunner`, `control`). The installable plugin is still one `control-<version>.jar`; build instructions are in the README.
+
+### Screen schemes
+
+- New read-only `list_screens` searches the Jira screen catalog by id or name substring (`total`, `limit` up to 100, `tabCount`/`fieldCount`), so existing standalone and transition screens, such as a comment screen, can be found and reused instead of duplicated.
+- `edit_screen_layout` and `remove_field_from_screens` previews now show `workflowUsage`: the live, inactive and draft workflows and transitions bound to the screen and the projects using them, with `WORKFLOW_TRANSITION_SCREEN` and `WORKFLOW_USAGE_UNKNOWN` warnings.
+
 ## 1.2.5 — 2026-12-01
 
 ### Screen schemes

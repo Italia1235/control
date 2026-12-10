@@ -62,19 +62,31 @@ public class ValidatorFieldPlacement {
 
     /** @param transitionScreenId the {@code jira.fieldscreen.id} of the transition, or null when it has no screen */
     List<String> warnings(JiraWorkflow main, String transitionScreenId, List<ValidatorFieldRef> added) {
-        return warnings(main, transitionScreenId, added, null);
+        return warnings(main, transitionScreenId, added, null, false);
     }
 
     List<String> warnings(JiraWorkflow main, String transitionScreenId, List<ValidatorFieldRef> added,
                           java.util.Set<String> plannedFields) {
+        return warnings(main, transitionScreenId, added, plannedFields, false);
+    }
+
+    List<String> warnings(JiraWorkflow main, String transitionScreenId, List<ValidatorFieldRef> added,
+                          java.util.Set<String> plannedFields, boolean initial) {
         List<String> warnings = new ArrayList<String>();
         List<Pair> pairs = pairs(main);
         List<ValidatorFieldRef> offTransition = new ArrayList<ValidatorFieldRef>();
-        for (ValidatorFieldRef field : added) {
-            if (plannedFields == null ? !transitionScreenHolds(transitionScreenId, field.getId())
-                    : !plannedFields.contains(field.getId())) offTransition.add(field);
+        if (initial) {
+            offTransition.addAll(added);
+        } else {
+            for (ValidatorFieldRef field : added) {
+                if (plannedFields == null ? !transitionScreenHolds(transitionScreenId, field.getId())
+                        : !plannedFields.contains(field.getId())) offTransition.add(field);
+            }
         }
         if (pairs.isEmpty()) {
+            if (initial) {
+                return unassignedInitialWarnings(offTransition);
+            }
             for (ValidatorFieldRef field : offTransition) {
                 warnings.add("The workflow is not assigned to any project and issue type, so only the transition screen "
                         + "was checked: " + describe(field) + " is not on it, and a user may be unable to fill it in.");
@@ -87,7 +99,8 @@ public class ValidatorFieldPlacement {
         for (Pair pair : pairs) {
             try {
                 for (ValidatorFieldRef field : offTransition) {
-                    if (!onAnyScreen(pair, field.getId())) {
+                    boolean onScreen = initial ? onCreateScreen(pair, field.getId()) : onAnyScreen(pair, field.getId());
+                    if (!onScreen) {
                         offEveryScreen.computeIfAbsent(field.getId(), k -> new ArrayList<String>()).add(pair.label());
                     }
                 }
@@ -103,8 +116,13 @@ public class ValidatorFieldPlacement {
         for (ValidatorFieldRef field : offTransition) {
             List<String> where = offEveryScreen.get(field.getId());
             if (where != null) {
-                warnings.add(describe(field) + " is not on the transition screen and not on a create, edit or view "
-                        + "screen of: " + String.join(", ", where) + ". A user may be unable to fill it in there.");
+                if (initial) {
+                    warnings.add(describe(field) + " is not on the CREATE screen of: "
+                            + String.join(", ", where) + ". A user cannot fill it in when creating an issue there.");
+                } else {
+                    warnings.add(describe(field) + " is not on the transition screen and not on a create, edit or view "
+                            + "screen of: " + String.join(", ", where) + ". A user may be unable to fill it in there.");
+                }
             }
         }
         for (ValidatorFieldRef field : added) {
@@ -120,8 +138,13 @@ public class ValidatorFieldPlacement {
         }
         return warnings;
     }
+
     /** Exact relevant placement observations, not merely the text of warnings that happened to be emitted. */
     Object facts(JiraWorkflow main, List<ValidatorFieldRef> required) {
+        return facts(main, required, false);
+    }
+
+    Object facts(JiraWorkflow main, List<ValidatorFieldRef> required, boolean initial) {
         List<Object> observations = new ArrayList<>();
         for (Pair pair : pairs(main)) {
             Map<String,Object> state = new LinkedHashMap<>();
@@ -130,9 +153,10 @@ public class ValidatorFieldPlacement {
             Map<String,Object> fieldStates = new LinkedHashMap<>();
             try {
                 for (ValidatorFieldRef field : required) {
+                    boolean onScreen = initial ? onCreateScreen(pair, field.getId()) : onAnyScreen(pair, field.getId());
                     fieldStates.put(field.getId(), java.util.Arrays.asList(
                             layouts.getFieldLayout(pair.project(), pair.type().getId()).isFieldHidden(field.getId()),
-                            onAnyScreen(pair, field.getId())));
+                            onScreen));
                 }
                 state.put("fields", fieldStates);
             } catch (RuntimeException | LinkageError e) {
@@ -140,9 +164,24 @@ public class ValidatorFieldPlacement {
             }
             observations.add(state);
         }
+        if (initial) {
+            Map<String, Object> wrapped = new LinkedHashMap<>();
+            wrapped.put("mode", "CREATE");
+            wrapped.put("pairs", observations);
+            return wrapped;
+        }
         return observations;
     }
 
+
+    static List<String> unassignedInitialWarnings(List<ValidatorFieldRef> required) {
+        List<String> warnings = new ArrayList<String>();
+        for (ValidatorFieldRef field : required) {
+            warnings.add("The workflow is not assigned to any project and issue type, so CREATE screens were not checked for "
+                    + describe(field) + "; verify it is on the CREATE screen before assigning.");
+        }
+        return warnings;
+    }
 
     private static String describe(ValidatorFieldRef field) {
         return "Field '" + (field.getName() == null ? field.getId() : field.getName()) + "' (" + field.getId() + ")";
@@ -175,6 +214,16 @@ public class ValidatorFieldPlacement {
             return false;
         }
         FieldScreen screen = screens.getFieldScreen(id);
+        return screen != null && screen.containsField(fieldId);
+    }
+
+    /** The field is strictly on the CREATE screen of the pair; a scheme item without operation is the default. */
+    private boolean onCreateScreen(Pair pair, String fieldId) {
+        IssueTypeScreenScheme top = screenSchemes.getIssueTypeScreenScheme(pair.project());
+        if (top == null) throw new IllegalStateException("no issue type screen scheme");
+        FieldScreenScheme scheme = top.getEffectiveFieldScreenScheme(pair.type());
+        if (scheme == null) throw new IllegalStateException("no screen scheme");
+        FieldScreen screen = screenOf(scheme, IssueOperations.CREATE_ISSUE_OPERATION);
         return screen != null && screen.containsField(fieldId);
     }
 

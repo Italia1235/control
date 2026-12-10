@@ -1105,7 +1105,7 @@ async function main() {
       : await jsonFile(`evals/offline/${scenarioName}.json`);
     context.softAssistantCallLimit = scenario.validation === "customfields_global_screens" ? 18
       : ["workflow_new_screen", "workflow_resolution_extra", "workflow_draft_publish"]
-        .includes(scenario.validation) ? 12 : 10;
+        .includes(scenario.validation) || scenario.variant === "status_message" ? 12 : 10;
     const scenarioTimeoutMs = positiveInteger(
       "EVAL_SCENARIO_TIMEOUT_MS",
       scenario.limits?.scenarioTimeoutMs ?? DEFAULT_SCENARIO_TIMEOUT_MS,

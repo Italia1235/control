@@ -41,6 +41,7 @@ public class ScreenLayoutEditorImpl implements ScreenLayoutEditor {
     private final FieldManager fields;
     private final RequiredOnCreate required;
     private final ScreenLayoutImpactReader impact;
+    private final ScreenWorkflowUsageReader workflows;
     private final ScreenLayoutPlanner planner;
     private final ScreenLayoutWriter writer;
 
@@ -48,10 +49,10 @@ public class ScreenLayoutEditorImpl implements ScreenLayoutEditor {
             ActionPlanCodec codec, ChangeJournal journal, @ComponentImport FieldScreenManager screens,
             @ComponentImport CustomFieldManager customFields, @ComponentImport FieldManager fields,
             RequiredOnCreate required, ScreenLayoutImpactReader impact,
-            ScreenLayoutPlanner planner, ScreenLayoutWriter writer) {
+            ScreenWorkflowUsageReader workflows, ScreenLayoutPlanner planner, ScreenLayoutWriter writer) {
         this.guard = guard; this.lock = lock; this.executor = executor; this.codec = codec; this.journal = journal;
         this.screens = screens; this.customFields = customFields; this.fields = fields;
-        this.required = required; this.impact = impact; this.planner = planner; this.writer = writer;
+        this.required = required; this.impact = impact; this.workflows = workflows; this.planner = planner; this.writer = writer;
     }
 
     @Override public EditScreenLayoutResponse edit(EditScreenLayoutRequest request) {
@@ -82,6 +83,8 @@ public class ScreenLayoutEditorImpl implements ScreenLayoutEditor {
             if (screen == null) return failed(request, LayoutErrorCode.UNKNOWN_SCREEN, "No screen has this id. Use get_project_screens.");
             ScreenLayout before = ScreenLayout.of(screen), current = before;
             ScreenImpact usage = impact.read(screen);
+            WorkflowUsage onTransitions = workflows.read(List.of(screen.getId())).get(screen.getId());
+            usage = usage.withWorkflowUsage(onTransitions, ScreenWorkflowUsageReader.warnings(onTransitions));
             List<MoveResult> additions = new ArrayList<>(), moves = new ArrayList<>();
             List<RemoveFieldFromScreensResponse.FieldResult> removals = new ArrayList<>();
             List<LayoutWarning> warnings = new ArrayList<>(usage.getWarnings());

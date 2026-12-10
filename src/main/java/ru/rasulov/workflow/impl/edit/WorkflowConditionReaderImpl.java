@@ -55,13 +55,14 @@ public class WorkflowConditionReaderImpl implements WorkflowConditionReader {
                     + ". Read version ACTIVE instead; no other version is returned in place of DRAFT.");
         }
         LongFunction<String> roleName = roleNames();
+        RuleDescriptorSupport.Budget budget = new RuleDescriptorSupport.Budget();
         List<WorkflowConditionsView.TransitionConditions> transitions =
                 new ArrayList<WorkflowConditionsView.TransitionConditions>();
         for (DescriptorFacts.Located located : DescriptorFacts.locate(shown.getDescriptor()).values()) {
             transitions.add(new WorkflowConditionsView.TransitionConditions(located.id(), located.action().getName(),
-                    ConditionDescriptors.read(located.action(), roleName)));
+                    ConditionDescriptors.read(located.action(), roleName, budget)));
         }
-        return new WorkflowConditionsView(s.name(), version, s.revision(), gate.conditionStatus(), transitions);
+        return new WorkflowConditionsView(s.name(), version, s.revision(), gate.conditionStatus(), budget.truncated(), transitions);
     }
 
     /** The name of a role that Jira has, or null when it has no such role (any more). */

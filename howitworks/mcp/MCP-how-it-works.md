@@ -7,6 +7,7 @@
 - Everything the model calls, the plugin executes with the rights of the Jira user whose token the client uses. A non-administrator gets nothing.
 - Reads respond immediately. Writes go only through a preview and `start_operation`: [Operations-how-it-works.md](Operations-how-it-works.md).
 - How to create or configure a workflow with screens and rules in one plan: [Configure-workflow-how-it-works.md](Configure-workflow-how-it-works.md).
+- How MCP helps write Groovy for ScriptRunner: [user guide](../scriptrunner/01-using-scriptrunner-rag.md) and [how the reference works inside Control](../scriptrunner/02-scriptrunner-rag-in-control.md).
 
 ## Participants
 
