@@ -8,6 +8,7 @@ import ru.rasulov.customfields.api.dto.context.FieldContextsResponse;
 import ru.rasulov.projects.api.dto.ProjectTemplatesResponse;
 import ru.rasulov.screens.api.dto.ScreenContentsResponse;
 import ru.rasulov.screens.api.dto.layout.LayoutStatus;
+import ru.rasulov.screens.api.dto.layout.WorkflowUsage;
 import ru.rasulov.workflow.api.dto.assign.ProjectWorkflowsResponse;
 
 import java.io.InputStream;
@@ -33,12 +34,12 @@ import static org.junit.Assert.assertTrue;
  * (DRAFT_SAVED, RENAMED and PARTIALLY_ASSIGNED were shown that way, the last one grey as if it were a success).
  */
 public class AuditResultLabelsTest {
-    /** Status enums of read-only tools: they never end an apply. */
+    /** Status enums of read-only tools and preview facts: they never end an apply. */
     private static final Set<Class<?>> READ_ONLY = Set.of(ProjectFieldConfigurationsResponse.Status.class,
             FieldContextsResponse.Status.class, ScreenContentsResponse.Status.class,
             ProjectWorkflowsResponse.IssueCountsStatus.class,
             FieldConfigurationSearchResponse.Status.class, FieldConfigurationSearchResponse.UsageStatus.class,
-            ProjectTemplatesResponse.Status.class);
+            ProjectTemplatesResponse.Status.class, WorkflowUsage.Status.class);
 
     @Test
     public void everyTerminalToolStatusHasAnAuditLabel() throws Exception {

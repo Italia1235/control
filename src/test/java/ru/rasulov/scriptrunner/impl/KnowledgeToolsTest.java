@@ -746,12 +746,16 @@ public class KnowledgeToolsTest {
 
     @Test
     public void publishedCardsResolveToTheApprovedVerificationRecord() throws Exception {
-        var protocol = Files.readString(SPEC.resolve("verification.md"));
         String evidence = "LOCAL-023-HAPI-1";
         String date = "2026-12-01";
-        assertTrue("Missing HAPI evidence and target pair",
-                protocol.lines().anyMatch(line -> line.startsWith("- **" + evidence + "**, " + date + ":"))
-                        && protocol.contains("Jira " + JIRA + " / ScriptRunner " + SR));
+        // The verification record stays in the development repository; the public export does not contain it.
+        Path record = SPEC.resolve("verification.md");
+        if (Files.exists(record)) {
+            var protocol = Files.readString(record);
+            assertTrue("Missing HAPI evidence and target pair",
+                    protocol.lines().anyMatch(line -> line.startsWith("- **" + evidence + "**, " + date + ":"))
+                            && protocol.contains("Jira " + JIRA + " / ScriptRunner " + SR));
+        }
         var yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
         Path kb = Path.of("control-scriptrunner/src/main/resources/llm/scriptrunner/kb");
         var verifiedIds = new HashSet<String>();
