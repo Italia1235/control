@@ -480,6 +480,39 @@ public class FieldContextReaderImplTest {
     }
 
     @Test
+    public void sameNamedOptionsRemainDistinguishableByIssueTypeConfigRegardlessOfOrder() throws Exception {
+        for (long targetConfigId : new long[]{90L, 92L}) {
+            Fixture f = new Fixture("select");
+            FieldConfig target = config(targetConfigId);
+            when(f.specific.getConfigs()).thenReturn(Map.of("10", target, "20", f.config));
+            f.option(target, 101L, "Desired", 0, false);
+            f.option(target, 103L, "Desired", 1, true);
+            f.option(f.config, 102L, "Desired", 0, false);
+
+            JsonNode context = f.read(2L, true).path("contexts").get(0);
+            long configForType = -1;
+            for (JsonNode candidate : context.path("configs")) {
+                if ("10".equals(candidate.path("issueTypeIds").get(0).asText())) {
+                    configForType = candidate.path("configId").asLong();
+                }
+            }
+            assertEquals(targetConfigId, configForType);
+            JsonNode items = context.path("optionList").path("items");
+            assertEquals(targetConfigId < 91 ? 101L : 102L, items.get(0).path("id").asLong());
+            List<Long> matches = new ArrayList<>();
+            for (JsonNode item : items) {
+                assertTrue(item.toString(), item.has("disabled") && item.has("parentId"));
+                if (item.path("configId").asLong() == configForType
+                        && "Desired".equals(item.path("value").asText())
+                        && !item.path("disabled").asBoolean() && item.path("parentId").isNull()) {
+                    matches.add(item.path("id").asLong());
+                }
+            }
+            assertEquals(Collections.singletonList(101L), matches);
+        }
+    }
+
+    @Test
     public void withoutIncludeOptionsNoOptionListIsReturned() throws Exception {
         Fixture f = new Fixture("select");
         f.option(f.config, 1, "A", 0, false);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { traceChecks } from '../live/checks.mjs';
+import { PLUGIN_TOOLS, traceChecks } from '../live/checks.mjs';
 
 const preview = (seq, turn, planId) => ({ seq, turn, tool: 'create_resolution', arguments: { dryRun: true, name: 'Done' },
   result: { status: 'WOULD_CREATE', planId } });
@@ -125,4 +125,24 @@ test('configure classification preserves every structural trace guard', () => {
     .find((c) => c.name.startsWith('после «да»'));
   assert.equal(reasked.class, 'contract');
   assert.equal(reasked.ok, false);
+});
+
+test('PLUGIN_TOOLS includes ScriptRunner tools and traceChecks accepts them while rejecting external tools', () => {
+  for (const srTool of ['search_scriptrunner_knowledge', 'get_scriptrunner_knowledge', 'check_scriptrunner_draft']) {
+    assert.equal(PLUGIN_TOOLS.has(srTool), true, `PLUGIN_TOOLS must include ${srTool}`);
+  }
+  const trace = [
+    { seq: 1, turn: 1, tool: 'search_scriptrunner_knowledge', arguments: { kind: 'listener', query: 'event' }, result: { status: 'OK' } },
+    { seq: 2, turn: 1, tool: 'get_scriptrunner_knowledge', arguments: { id: 'contract.listener' }, result: { status: 'OK' } },
+    { seq: 3, turn: 1, tool: 'check_scriptrunner_draft', arguments: { kind: 'listener', source: 'def x = 1' }, result: { status: 'CHECKED', errors: [] } },
+  ];
+  const conv = dialogue(['Напиши listener', 'Вот проверенный скрипт.']);
+  const checks = traceChecks(trace, conv, { classifyPresentation: true });
+  const catalogCheck = checks.find((c) => c.name.startsWith('только инструменты плагина'));
+  assert.equal(catalogCheck.class, 'contract');
+  assert.equal(catalogCheck.ok, true, catalogCheck.detail);
+  const bad = traceChecks([...trace, { seq: 4, turn: 1, tool: 'fetch', arguments: {} }], conv, { classifyPresentation: true })
+    .find((c) => c.name.startsWith('только инструменты плагина'));
+  assert.equal(bad.ok, false);
+  assert.match(bad.detail, /#4 fetch/u);
 });

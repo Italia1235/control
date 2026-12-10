@@ -41,6 +41,7 @@
     <servlet key="control-applies-servlet" name="Apply journal page" class="ru.rasulov.common.web.AppliesAdminServlet">
         <url-pattern>/control/applies</url-pattern>
     </servlet>
+    <!-- Jira's REST scanner discovers annotated resources in the root plugin JAR, not nested modules. -->
     <rest key="control-rest" path="control" version="1.0">
         <description>Control REST API</description>
     </rest>

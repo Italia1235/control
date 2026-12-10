@@ -56,14 +56,14 @@ const fixtures = {
   set_project_operation_screens: {dryRun: true, project: 'ABC', mappings: [{issueTypes: ['Bug'], screens: {CREATE: '10100', VIEW: 'Details'}}, {allIssueTypes: true, screens: {EDIT: 'Details'}}]},
   set_issue_type_screen_scheme_mappings: {dryRun: true, issueTypeScreenScheme: 'Shared ITSS', rows: [
     {action: 'REPLACE', issueType: 'DEFAULT', screenScheme: '10100'}, {action: 'REMOVE', issueType: 'Bug'},
-    {action: 'ADD', issueType: 'Vacation', screenScheme: 'HR Vacation Screen Scheme'},
+    {action: 'ADD', issueType: 'Vacation', screenScheme: 'HRX Vacation Screen Scheme'},
   ]},
   assign_issue_type_screen_scheme: {dryRun: true, project: 'ABC', issueTypeScreenScheme: 'Shared ITSS'},
   set_screen_scheme_operations: {dryRun: true, screenScheme: 'Shared SS', rows: [
     {action: 'REPLACE', operation: 'CREATE', screen: '10100'}, {action: 'REMOVE', operation: 'EDIT'},
     {action: 'ADD', operation: 'VIEW', screen: 'Details screen'},
   ]},
-  create_screen_scheme: {dryRun: true, name: 'HR Vacation', description: 'Vacation screens', screens: {DEFAULT: 'Default screen', CREATE: '10100', VIEW: 'View screen'}},
+  create_screen_scheme: {dryRun: true, name: 'HRX Vacation', description: 'Vacation screens', screens: {DEFAULT: 'Default screen', CREATE: '10100', VIEW: 'View screen'}},
   create_screen: {dryRun: true, name: 'Delivery screen', description: 'Delivery details', fields: [
     {name: 'summary'}, {name: 'Delivery region', typeKey: 'cascadingselect', options: [{value: 'Europe', children: [{value: 'West'}]}]},
   ]},
@@ -127,7 +127,7 @@ const itssRows = rows => ({dryRun: true, issueTypeScreenScheme: 'Shared ITSS', r
 test('ITSS mapping rows: ADD/REPLACE need screenScheme, REMOVE forbids it, rows are closed, bounded and nonempty', () => {
   const name = 'set_issue_type_screen_scheme_mappings';
   accepts(name, itssRows([{action: 'ADD', issueType: 'Vacation', screenScheme: '10100'}]));
-  accepts(name, itssRows([{action: 'REPLACE', issueType: 'DEFAULT', screenScheme: 'HR SS'}]));
+  accepts(name, itssRows([{action: 'REPLACE', issueType: 'DEFAULT', screenScheme: 'HRX SS'}]));
   accepts(name, itssRows([{action: 'REMOVE', issueType: '10002'}]));
   accepts(name, {...itssRows([{action: 'REMOVE', issueType: 'Bug'}]), issueTypeScreenScheme: '20'});
   accepts(name, itssRows(Array.from({length: 50}, () => ({action: 'REMOVE', issueType: 'Bug'}))));
@@ -176,7 +176,7 @@ test('Screen Scheme rows: ADD/REPLACE need screen, REMOVE forbids it, operation 
   rejects(name, {dryRun: true, screenScheme: 'Shared SS', mappings: [{action: 'REMOVE', operation: 'EDIT'}]});
 });
 
-const csRequest = (screens, extra = {}) => ({dryRun: true, name: 'HR Vacation', screens, ...extra});
+const csRequest = (screens, extra = {}) => ({dryRun: true, name: 'HRX Vacation', screens, ...extra});
 
 test('Screen Scheme creation: DEFAULT is required, the other three operations are optional, names and descriptions are bounded, the request is closed', () => {
   const name = 'create_screen_scheme';
@@ -187,9 +187,9 @@ test('Screen Scheme creation: DEFAULT is required, the other three operations ar
   accepts(name, csRequest({DEFAULT: '10100'}, {description: 'd'.repeat(255)}));
   rejects(name, csRequest({CREATE: '10101'}));
   rejects(name, csRequest({}));
-  rejects(name, {dryRun: true, name: 'HR Vacation'});
+  rejects(name, {dryRun: true, name: 'HRX Vacation'});
   rejects(name, {dryRun: true, screens: {DEFAULT: '10100'}});
-  rejects(name, {name: 'HR Vacation', screens: {DEFAULT: '10100'}});
+  rejects(name, {name: 'HRX Vacation', screens: {DEFAULT: '10100'}});
   rejects(name, csRequest({DEFAULT: '10100'}, {dryRun: false}));
   rejects(name, {...csRequest({DEFAULT: '10100'}), name: ''});
   rejects(name, {...csRequest({DEFAULT: '10100'}), name: 'n'.repeat(256)});
@@ -450,6 +450,7 @@ const reads = {
   plan_field_screens: {fieldId: 'customfield_10100', cursor: 'next-page', recommendation: 'RECOMMENDED', anchorFieldId: 'summary',
     projects: ['ABC'], exclude: [{project: 'ABC', issueTypes: ['Epic']}]},
   get_project_screens: {project: 'ABC'},
+  list_screens: {query: 'comment', limit: 20},
   list_project_leads: {query: 'alex'},
   get_resolutions: {query: 'Delivered'},
   get_operation: {operationId: 'operation-1'},

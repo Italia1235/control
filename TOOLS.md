@@ -2,7 +2,7 @@
 
 English | [Русский](TOOLS.ru.md)
 
-The contract of each of the 49 MCP tools: inputs, results, error codes and limits. The "preview → confirmation → apply" cycle is described in the [README](README.md#how-changes-work), model behavior rules in [`rules.md`](src/main/resources/llm/rules.md), internals in [howitworks](howitworks/). They are not repeated here.
+The contract of each of the 57 MCP tools: inputs, results, error codes and limits. The "preview → confirmation → apply" cycle is described in the [README](README.md#how-changes-work), model behavior rules in [`rules.md`](src/main/resources/llm/rules.md), internals in [howitworks](howitworks/). They are not repeated here.
 
 ## General rules
 
@@ -301,9 +301,17 @@ Gives a project an independent copy of its current Field Configuration Scheme an
 
 Reads the complete effective screen hierarchy of one project: Issue Type Screen Scheme → the Screen Scheme of each issue type → CREATE/EDIT/VIEW screens, plus the other projects that use these objects. Screen tabs and fields are read by `get_screen_contents`.
 
+### `list_screens`
+
+Searches the Jira screen catalog: `{"query":"comment","limit":20}`, both arguments optional. Unlike `get_project_screens`, it also finds screens that no project screen scheme uses: standalone and transition screens (for example, an existing comment screen). Check for a suitable screen before `create_screen`.
+
+- `query` — case-insensitive substring of the id or name, trimmed; without it — all screens. `limit` — 1–100, default 20.
+- Response: `{total, screens:[{id, name, description, tabCount, fieldCount}]}` ordered by case-insensitive name, then id. `total` counts all matches; if it exceeds the length of `screens`, narrow `query`. Screen fields are read by `get_screen_contents`.
+- Screen names are not unique: if several match, ask which one is meant. Usage by projects — `get_project_screens`; on workflow transitions — `workflowUsage` in the `edit_screen_layout` and `remove_field_from_screens` previews.
+
 ### `get_screen_contents`
 
-Reads one screen: `{"screenId":123}`. Take the id from `get_project_screens`: screen names are not unique. Screen usage by projects is not read here.
+Reads one screen: `{"screenId":123}`. Take the id from `get_project_screens` or `list_screens`: screen names are not unique. Screen usage by projects is not read here.
 
 - Response: `READ`, `screen {id, name, description}`, full `totalTabs`/`totalFields`, `tabs [{id, name, position, fieldCount, fields}]` in actual `position` order.
 - Field: `layoutItemId`, `fieldId`, `name`, `kind` (`SYSTEM`, `CUSTOM`, `UNKNOWN`), `position`, `shownWhenEmpty`. An unresolvable field stays in the response with `UNKNOWN` and `name:null`.
@@ -340,6 +348,7 @@ One layout edit of **one** screen: add existing fields, move them within a tab a
 - `moves`: without `tab` the field stays on its tab; `place` also accepts `UP`/`DOWN` with `steps` 1–200 (default 1), without `tab`/`anchor`. Going past the edge — `CLAMPED`.
 - `remove`: a missing field — `NOT_PRESENT`; shows the former tab, position, neighbors and warnings `HIDES_VALUES`, `EMPTY_TAB`, `REQUIRED_ON_CREATE` — as in `remove_field_from_screens`. `summary` on a CREATE screen is protected.
 - Preview: `WOULD_EDIT`; `add[]`, `moves[]`, `remove[]` with statuses; `tabs[]` with `before`/`after` (±5 windows for long tabs, `truncated:true`), impact and warnings for a shared/default screen. An outcome with no changes yields no plan.
+- `impact.workflowUsage` — the workflow transitions that use the screen (fields and warnings as in `remove_field_from_screens`; the warnings are in `impact.warnings` and the top-level `warnings`).
 - Fingerprint — the whole screen with positions and the contexts of the fields being added. Write — one pass of the final layout, then a read back of the whole screen.
 - Outcome: `EDITED`, `PARTIAL`, `RESTORED`, `FAILED`, `UNKNOWN`, actual layout in `actual[]`. On a failed move, one attempt to put the field back is allowed; `RESTORED` — the whole screen matched `before`. `UNKNOWN` — read back failed.
 - Do not build two plans for one screen before applying the first: they make each other stale.
@@ -356,6 +365,7 @@ Removes each named field from each selected screen: up to 50 fields, 100 screens
 - Warnings: `SHARED_SCREEN` (number of projects, including the selected one), `DEFAULT_SCREEN`, `HIDES_VALUES` (the field disappears from view, values remain and are searchable), `EMPTY_TAB`, `REQUIRED_ON_CREATE`.
 - `REQUIRED_ON_CREATE` is a warning, not a refusal: the field is required for project/type pairs whose CREATE screens are affected. `requiredPairs` — number of pairs, `requiredProjects[]` — up to 50 projects with types (`requiredProjectsTruncated`). While the field is required, issue creation in those pairs will stop working; the required flag can be cleared with `set_field_required` and `required:false` before removal.
 - `PROTECTED_FIELD` — `summary` on a CREATE screen: that row is `FAILED`, the rest are planned. Other codes: `UNKNOWN_FIELD` (whole call), `UNKNOWN_SCREEN` (that screen's rows), `VALIDATION_ERROR`, `JIRA_ERROR`.
+- **Workflow transitions.** `screens[].workflowUsage {status, workflows, transitions, projects, workflowItems, projectNames, truncated, reason?}` shows which workflow transitions (active, inactive and draft workflows) use the screen: `workflowItems[]` — `{name, draft, active, transitionCount, transitions[{id, name}]}`, `projectNames[]` — projects whose workflow schemes use those workflows (archived excluded). Counts are exact, lists up to 10 (`truncated`). `status`: `USED`, `NOT_USED` or `UNKNOWN` (`reason`: `READ_ERROR` or `ACTION_LIMIT_EXCEEDED` — 100,000 transitions checked); with `UNKNOWN` the findings are a lower bound. Warnings in `screens[].warnings`: `WORKFLOW_TRANSITION_SCREEN` (number of workflows, transitions and projects, first names) and `WORKFLOW_USAGE_UNKNOWN`. This is a property of the screen, not of the field; apply is not blocked and checks the usage again.
 - Screens are independent; the row index is checked against `fieldId` before each removal. Outcome: `REMOVED`, `PARTIAL`, `FAILED`, `UNKNOWN`; per pair — `REMOVED`, `FAILED`, `NOT_ATTEMPTED`, `UNKNOWN`. `actual[]` — the read-back tab order (`layoutItemId`, `fieldId`, `position`, `shownWhenEmpty`).
 - To put a field back: `edit_screen_layout.add` on the former tab with `place:AFTER` and `anchor` = the `before` neighbor from the response (or `FIRST`). The returned row gets `shownWhenEmpty:false`.
 
@@ -465,40 +475,40 @@ Neither mode proves a migration is safe: those checks and the number of issues t
 
 ### `get_workflow`
 
-Reads one workflow version: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. For an inactive workflow `ACTIVE` is the saved version. A missing draft is an error; no other version is substituted.
+Reads one workflow version, including the built-in `jira`: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. For an inactive workflow `ACTIVE` is the saved version. A missing draft is an error; no other version is substituted.
 
 Response:
 - `revision` — input for `configure_workflow.existing.expectedRevision`; covers the active version, the draft, activity and description;
 - steps: `stepId`, `statusId`, status name, category and description, `initial`;
-- transitions: `actionId`, `kind` (`INITIAL`, `LOCAL`, `GLOBAL`, `COMMON`), `sourceStepIds`, `targetStepIds`, `screenId`, Resolution rule (`SET`, `CLEAR`, `PRESERVE`, `UNKNOWN` with a reason), `unsupported` — which transition edits will be rejected;
+- transitions: `actionId`, `kind` (`INITIAL`, `LOCAL`, `GLOBAL`, `COMMON`), `sourceStepIds`, `targetStepIds`, `screenId`, Resolution rule (`SET`, `CLEAR`, `PRESERVE`, `UNKNOWN` with a reason), `event` — `{eventTypeId, eventTypeName}` of the standard event function of the unconditional result, or `null` (events are listed by `list_issue_events`), `unsupported` — which transition edits will be rejected;
 - `capabilities`; `consumers` — schemes (including scheme drafts), projects and issue types, full counts and lists of up to 10; `draftDiff` — active version → draft.
 
 XML and third-party function arguments are not returned. A graph with more than 1000 steps and transitions is rejected as a whole.
 
 ### `get_workflow_validators`
 
-Reads the validators of all transitions of one version: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. Response: `revision` (as in `get_workflow`), `scriptRunner {installed, enabled, version, supported, reason}` and `transitions[]` (`actionId`, `name`, `screenId`/`screenName`, `validators[]` in descriptor order). Kinds:
+Reads the validators of all transitions of one version: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. Response: `revision` (as in `get_workflow`), `scriptRunner {installed, enabled, version, supported, reason}`, `otherDetailsTruncated` and `transitions[]` (`actionId`, `name`, `screenId`/`screenName`, `validators[]` in descriptor order). Each validator has `position` (from 1), `kind`, `fingerprint` (deterministic SHA-256 of the descriptor, 64 hex), optional `functionId` and `problem`; `(actionId, position, fingerprint)` is the address for `removeValidators` in `configure_workflow`. Kinds:
 - `REQUIRED_FIELDS` — ScriptRunner "Field(s) required" in its exact form: `fieldIds`, `fields[{id, name}]`, `conditional`;
 - `COMMENT_REQUIRED` — "Comment required" in its exact form, no arguments;
-- `OTHER` — everything else: only `type`, `className`, `cannedScript`.
+- `OTHER` — everything else, including script validators: `type`, `className`, `cannedScript` and bounded `details` (`note`, `scriptPath`, `scriptPreview`, `scriptLength`, `scriptTruncated`, sorted `parameters`, `parametersTruncated`, `redacted`, `omittedDueToBudget`) with secrets redacted, without raw XML and without reading script files. `otherDetailsTruncated:true` — the response budget for `details` (16,000 characters) is used up.
 
-Each validator has `problem`: `null` or, for `COMMENT_REQUIRED`, the diagnosis "the transition has no usable screen — ScriptRunner will fail the transition" (no screen assigned or it does not exist, id not numeric, no `view="fieldscreen"`). Reading works without ScriptRunner.
+`problem`: `null` or, for `COMMENT_REQUIRED`, the diagnosis "the transition has no usable screen — ScriptRunner will fail the transition" (no screen assigned or it does not exist, id not numeric, no `view="fieldscreen"`). Reading works without ScriptRunner.
 
 ### `get_workflow_conditions`
 
-Reads the conditions of all transitions of one version: same input, `revision`, `scriptRunner` and `transitions[]` (`actionId`, `name`, `root`). `root` is `null` or a tree in descriptor order. Node: `position` (from 1 within the parent) and `kind`:
+Reads the conditions of all transitions of one version: same input, `revision`, `scriptRunner`, `otherDetailsTruncated` and `transitions[]` (`actionId`, `name`, `root`). `root` is `null` or a tree in descriptor order. Node: `position` (from 1 within the parent), `path` (1-based indexes from the root: `[]` — the root, `[1]`, `[2, 1]`), `fingerprint` (SHA-256 of the leaf or group, 64 hex), optional `functionId` and `kind`; `(actionId, path, fingerprint)` is the address for `removeConditions`. Kinds:
 - `COMPOUND` — `operator` `AND`/`OR`, `children[]`; a root without a type is `AND`;
 - `GROUP` — Jira `UserInGroupCondition`: `group`;
 - `PROJECT_ROLE` — ScriptRunner "Project role(s) condition": `roleIds[]`, `roles[{id, name}]` (`name:null` — the role does not exist), `inverted`;
 - `ONLY_REPORTER`, `ONLY_ASSIGNEE`, `HIDE_TRANSITION` — native Jira conditions without parameters;
 - `USERS` — ScriptRunner Jira user keys (`userKeys`); `USER_IN_FIELDS` — user/group field IDs (`fieldIds`). Both report `inverted`.
-- `OTHER` — everything else, including these conditions in another form: `type`, `className`, `cannedScript`.
+- `OTHER` — everything else, including these conditions in another form and script conditions: `type`, `className`, `cannedScript` and bounded `details`, as in `get_workflow_validators`.
 
 Reading works without ScriptRunner. ScriptRunner conditions can be added only with the verified version (9.46.0); condition compatibility is checked separately from validators.
 
 ### `get_workflow_postfunctions`
 
-Read-only: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. Returns `revision` and all transitions (`actionId`, `name`, transition `kind`, `hasConditionalResults`) with `postFunctions[]` in descriptor order for each unconditional result. Each function has `position` (from 1), `kind` and `className`; `UPDATE_ISSUE_FIELD` also has `fieldId` and `value` (including existing Resolution writers). The other kinds are `ASSIGN_TO_REPORTER`, `ASSIGN_TO_CURRENT_USER`, `STANDARD` and `OTHER`. Conditional results are not evaluated. ScriptRunner functions are reported as `OTHER` by class name.
+Read-only: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. Returns `revision`, `otherDetailsTruncated` and all transitions (`actionId`, `name`, transition `kind`, `hasConditionalResults`) with `postFunctions[]` of the unconditional result in descriptor order. Each function has `position` (from 1), `kind`, `className`, `cannedScript` (`null` if absent), `fingerprint` (SHA-256 of the descriptor, 64 hex), `removable` and optional `functionId`; `UPDATE_ISSUE_FIELD` also has `fieldId` and `value` (including existing Resolution writers). The other kinds are `ASSIGN_TO_REPORTER`, `ASSIGN_TO_CURRENT_USER`, `STANDARD` (Jira's own functions: create issue, update status, create comment, change history, reindex, fire event) and `OTHER` (including ScriptRunner functions) with bounded `details`, as in `get_workflow_validators`. `removable:false` — for `STANDARD`, for the Resolution writer (only `UPDATE_TRANSITION` with `resolution` changes it) and for functions of unsupported transitions (INITIAL, COMMON, duplicated, with conditional results or without an unconditional one). `(actionId, position, fingerprint)` is the address for `removePostFunctions`: read immediately before the request and again after apply. Pre-functions and conditional results are not read.
 
 ### `configure_workflow`
 
@@ -507,7 +517,7 @@ One edit of **one** workflow: one preview of the full change, one confirmation, 
 - `create:{name, description?, statuses, initialStatus, transitions}` — a new workflow from text or a graph image; each transition has a unique `key`.
 - `existing:{workflow, version:"ACTIVE"|"DRAFT", expectedRevision, changes?}` — an existing workflow; `expectedRevision` comes from `get_workflow`. `changes` is a strict array of 1–100; `null`, `[]`, null elements and unknown fields are rejected.
 
-Shared blocks: `newScreens:[{key, name, description?, fieldIds}]` and `transitionRules:[{transitionKey | actionId, screen?, addValidators?, addConditions?, addPostFunctions?}]`, one block per transition. The schema is closed: unknown properties, `null` instead of blocks, and arbitrary script/class/args are not accepted. Missing or empty `newScreens`/`transitionRules` change nothing; if nothing changes — `UNCHANGED`.
+Shared blocks: `newScreens:[{key, name, description?, fieldIds}]` and `transitionRules:[{transitionKey | actionId, screen?, removeValidators?, removeRequiredFields?, removeConditions?, removePostFunctions?, addValidators?, addConditions?, addPostFunctions?}]`, one block per transition. The schema is closed: unknown properties, `null` instead of blocks, and arbitrary script/class/args are not accepted. Missing or empty blocks change nothing; if nothing changes — `UNCHANGED`.
 
 ```json
 {
@@ -557,13 +567,13 @@ A taken name gives `EXISTS` only for a fully matching graph (including each tran
 
 Along with this you can pass `newScreens` and `transitionRules` with `transitionKey:"enter"`. After a successful read back the result returns `transitions` (`transitionKey → actionId`) and `objects` (`clientKey → stepId`, `newScreens.key → screenId`). Preview ids are planned ids and are not accepted as `actionId` in the same request. On `FAILED`/`PARTIAL`/`UNKNOWN` the actually created ids come from the execution receipt.
 
-**Rules are only added.** Existing validators and conditions, their order and unrelated properties are kept; removal, replacement and reordering are not supported.
+**Adding rules.** Existing validators and conditions, their order and unrelated properties are kept. Rules are removed only explicitly (see "Removing rules"); implicit replacement, reordering and "keep only" are not supported.
 - `required_fields`: missing fields are added as a **separate** validator at the end; coverage counts all unconditional recognized validators.
 - `comment_required` is skipped only for the exact existing form.
 - A repeated `group` (case-insensitive) or the same role set with the same `invert` is recognized only as a direct leaf of the root AND.
 - An unrecognized form of a requested rule gives `UNSUPPORTED_DESCRIPTOR`; other unrecognized rules are kept.
 
-**Conditions.** No root — an AND is created; new leaves are appended to an AND. An OR or unknown root is refused. **All** conditions must be met.
+**Conditions.** No root — an AND is created; new leaves are appended to an AND. An OR or unknown root (after the removals of the same rule) is refused. **All** conditions must be met.
 - `group` — member of an existing Jira group, no ScriptRunner. A currently empty group is a warning: nobody will satisfy this condition.
 - `project_role` — member of **any** of the roles (up to 20 ids or exact names; ambiguous — `AMBIGUOUS_ROLE`) in the issue's project; `invert:true` — none of them.
 - `only_reporter` and `only_assignee` match the issue reporter and current assignee respectively; `hide_transition` hides the transition and stops normal execution for everyone. All three are native Jira conditions with empty parameters.
@@ -571,7 +581,17 @@ Along with this you can pass `newScreens` and `transitionRules` with `transition
 - Validators and the three ScriptRunner conditions (`project_role`, `users`, `user_in_fields`) require ScriptRunner enabled at the verified version (9.46.0).
 - Conditions narrow access for **all** projects of the workflow.
 
-**Post-functions.** `addPostFunctions` adds up to 10 native Jira functions per plain local/global transition. Use `update_issue_field` with `parameters:{fieldId,value}` (`priority` with an existing Jira priority ID, or `summary`, `description`, `environment` with fixed text), or `assign_to_reporter` / `assign_to_current_user` without parameters. The functions run in request order before the first history, reindex or event function (or at the end if none exists). The same function is not duplicated. Writing a different value to the same field or combining the two assignment functions is refused. No arbitrary scripts, interpolation, removal, replacement, or reordering. The initial Create, common, duplicate and conditional-result transitions do not support these additions. Publishing an active workflow's draft remains a separate operation.
+**Post-functions.** `addPostFunctions` adds up to 10 native Jira functions per plain local/global transition. Use `update_issue_field` with `parameters:{fieldId,value}` (`priority` with an existing Jira priority ID from `list_priorities`, or `summary`, `description`, `environment` with fixed text), or `assign_to_reporter` / `assign_to_current_user` without parameters. The functions run in request order before the first history, reindex or event function (or at the end if none exists). The same function is not duplicated. Writing a different value to the same field or combining the two assignment functions is refused. No arbitrary scripts, interpolation or reordering; removal and replacement only through `removePostFunctions`. The initial Create, common, duplicate and conditional-result transitions do not support these additions. Publishing an active workflow's draft remains a separate operation.
+
+**Removing rules.** Only for `existing` and a transition addressed by the `actionId` that was read: in `create` and by `transitionKey` — `VALIDATION_ERROR`; on COMMON and duplicate `actionId` — `UNSUPPORTED_DESCRIPTOR`. The address comes from a read of the same version taken immediately before the request; a rule is removed only if `expectedFingerprint` (64 lowercase hex) exactly matches at that address. Otherwise, and for an out-of-range or repeated address — `VALIDATION_ERROR`: the message names the transition and the address, the actual fingerprint is not disclosed, neighboring rules are not searched, nothing changes. A workflow change between the read and the preview — `VERSION_CONFLICT`, after the preview — `PREVIEW_STALE`. Removal does not need ScriptRunner. A plan with a removal is never `UNCHANGED`; the draft is not published and the workflow is not assigned to projects.
+- `removeValidators:[{position, expectedFingerprint}]` (up to 20) — addresses from `get_workflow_validators`; INITIAL, LOCAL and GLOBAL.
+- `removeRequiredFields:[fieldId]` (up to 50, no repeats) takes the field out of every unconditional recognized "Field(s) required" of the transition; only the field list changes, a validator left without fields is removed. A field only in a conditional validator (remove that one with `removeValidators`) or an unrecognized "Field(s) required" on the transition — `UNSUPPORTED_DESCRIPTOR`; a field in no unconditional validator, only in one removed as a whole, or also in `addValidators` of the same rule — `VALIDATION_ERROR`.
+- `removeConditions:[{path, expectedFingerprint}]` (up to 20) — addresses from `get_workflow_conditions`; INITIAL, LOCAL and GLOBAL; a node is a leaf or a whole group. The root (`[]`) is not addressed: to drop all conditions, remove all its children. A path inside a group being removed and a transition without conditions — `VALIDATION_ERROR`. A group left empty goes with its last child (an empty root leaves the transition without conditions); a group left with one child becomes AND, an OR with two or more children stays OR. Effect of a removal: `WIDENS` (AND parent — access widens), `NARROWS` (OR parent — access narrows), `REMOVES_ALL` (no conditions left).
+- `removePostFunctions:[{position, expectedFingerprint}]` (up to 20) — addresses from `get_workflow_postfunctions`; only LOCAL/GLOBAL with a single unconditional result (INITIAL and conditional results — `UNSUPPORTED_DESCRIPTOR`). Jira system functions (`STANDARD`) — `UNSUPPORTED_DESCRIPTOR`; the Resolution writer (`removable:false`) — `VALIDATION_ERROR`: only `UPDATE_TRANSITION` with `resolution` changes it. If `existing.changes` of the same request change the transition's post-functions — `VALIDATION_ERROR`, use a separate plan. Removing and adding the same function in one rule — `VALIDATION_ERROR`.
+
+Order within a rule: all addresses are checked against the state that was read → `removeValidators`/`removeRequiredFields` → `removeConditions` → `removePostFunctions` → `screen` → `addValidators` → `addConditions` → `addPostFunctions`; additions see the state after removal. So one plan replaces a rule: `removeValidators` + `addValidators:[{template:"comment_required"}]` + `screen` SET, `removeConditions` + `addConditions`, `removePostFunctions` (`assign_to_reporter`) + `addPostFunctions` (`assign_to_current_user`). A rule with removals only does not trigger the final screen check of its transition.
+
+Preview: a transition's removal lines come in `diff` before its `ADD_*`, with the original positions and paths, without raw arguments or script text: `REMOVE_VALIDATOR`, `UPDATE_VALIDATOR_FIELDS` (fields before → after), `REMOVE_CONDITION` (with `effect`), `REMOVE_EMPTY_CONDITION_GROUP`, `CLEAR_CONDITIONS`, `NORMALIZE_CONDITION_GROUP`, `REMOVE_POST_FUNCTION`. `transitions[]` shows the resulting `validators`, the `conditions` tree (`null` — no conditions left; `path` and `fingerprint` match the read after apply) and `postFunctions`. Warnings name the affected `actionId`s: removing validators weakens checks, removing conditions widens or narrows access (without conditions the transition is open to everyone whom project permissions allow Transition Issues), removing post-functions changes what the transition does — in **all** projects of the workflow. In a draft the change takes effect only after `publish_workflow_draft`; there is no rollback. After apply the addresses are stale: read the rules again.
 
 **Screens.** `transitionRules[].screen:{action:"SET", screenId | screenName | screenKey}` sets the reference and the `fieldscreen` view together; `"KEEP"` checks nothing. An ambiguous name gives `AMBIGUOUS_SCREEN`. A new screen is declared in `newScreens` (one `Field Tab` tab with existing orderable fields in order) and used via `screenKey`; a key shared by several transitions is one screen. Duplicates, an unknown field or key, an unused screen — refused. An existing screen with the same name is not reused (warning).
 
@@ -680,6 +700,28 @@ Creates a global Resolution value for **all of Jira**. Preview: `name`, optional
 - Resolution and workflow are separate operations: after creation a new workflow preview with the real id is needed; if the workflow fails, the value remains.
 - Internal rollback does not delete a value that was changed, is used by issues or workflows, or is set as default.
 
+## ScriptRunner
+
+Three read-only tools help the model write Groovy for ScriptRunner on Jira Data Center and statically check a draft. They do not compile, run or install the script and do not fetch external sites; the plugin works without ScriptRunner too. Scripts rely on documented HAPI and, where there is none, on the public Jira Java API; catalog cards are examples, not a list of allowed APIs.
+
+Answers state their assurance: `VERIFIED_ON_PAIR` (checked on Jira Data Center 10.3.24 / ScriptRunner 9.47.0) or `DOCUMENTED_ONLY` (from documentation, not checked on an instance), and `instanceMatch` — whether the installed version pair matches the catalog. On a mismatch the reference material is returned with both version pairs, not as a claim of compatibility.
+
+### `search_scriptrunner_knowledge`
+
+Input: `kind` — an extension point (`listener`, `post_function`, `validator`, `condition`, `behaviour`, `scheduled_job`, `script_field`, `jql_function`, `mail_handler`, `rest_endpoint`, `fragment`, `console`) or `select` when the request does not name one; optional `target {jira, scriptRunner}` and `types` (`contract`, `recipe`, `pitfall`, `example`, `checklist`, `reference`). Without `target` the verified installed pair or the catalog pair is used; on `MISMATCH` use the returned `target`. Response: the extension point's contract, mandatory pitfalls, card summaries and `kbVersion`. The HAPI reference cards are shared by all scripts: `reference.hapi.mail`, `reference.hapi.users`, `reference.hapi.groups`, `reference.hapi.issues`, `reference.hapi.fields`, `reference.hapi.links`.
+
+### `get_scriptrunner_knowledge`
+
+Reads up to five full cards (`ids`) with their dependencies. `kind`, `target` and `kbVersion` are copied from `search_scriptrunner_knowledge`; on `KB_VERSION_CHANGED` search again. Reading a card does not install or verify a script.
+
+### `check_scriptrunner_draft`
+
+Statically checks a concrete Groovy draft and its planned ScriptRunner configuration before it is shown to the user. Does not query Jira, compile or run the code.
+
+- Input: `kind` (one of the 12 extension points, not `select`), `target` and `kbVersion` from the search, the exact `source` (1–50,000 UTF-16 units, no code comments) and an optional `config` for that `kind`: `listener` — `events`/`projects`/`excludeCreate`, `post_function` — `position`, `behaviour` — `hooks`/`controlledFields`, `script_field` — `viewerDependent`/`searcher`, `scheduled_job` — `actor`/`limit`, others — `{}` or no `config`.
+- A draft is ready only if the latest call for the same `source` and `config` returned `CHECKED` with empty `errors`. Warnings are addressed, questions answered, applicable non-checkable items (`notCheckable`) briefly shown. At most one retry after a fix; on `KB_VERSION_CHANGED` refresh once through the search.
+- For example, the `HARDCODED_ADMIN` rule catches a hard-coded `admin` user (`Users.getByName/getByKey('admin')`, `userManager.getUserByKey('admin')`); a call to the non-existent `ApplicationUsers.admin()` is reported too.
+
 ## Issue types
 
 ### `list_issue_types`
@@ -715,6 +757,26 @@ Sets the **complete final** set of a project's issue types: `issueTypes` (existi
 - Preview: added and removed types, number of issues to move, source and target workflow, status conversions; with `newIssueTypes` — `issueTypeSet` (create/reuse, default, impact).
 - A shared or default issue type scheme is not changed: the project gets its own. The project's own scheme is updated in place.
 - With `newIssueTypes` a failure is a result, not an exception: `PARTIALLY_CHANGED` (some types created and remain, or outcome `UNKNOWN`), the set is not assigned (`assignment.state NOT_STARTED`) or the assignment was interrupted (`PARTIALLY_CHANGED`/`UNKNOWN` with `execution`). A repeat preview reuses what was created.
+
+## Lookups
+
+Read-only, return bounded portions: `query` — case-insensitive substring, `limit` 1–100 (default 20), `total` — all matches.
+
+### `list_priorities`
+
+Priorities: `id`, `name`, `sequence`; `query` matches the id or name. Without `project` — Jira's global list ordered by `sequence`, then `id`; with a `project` key — only the priorities of that project's Priority Scheme, in scheme order. The id for `update_issue_field` with `priority` in `configure_workflow` is taken from here.
+
+### `list_issue_link_types`
+
+`linkingEnabled` (whether issue linking is on), `total` and link types: `id`, `name`, `inward`, `outward`, `style`. System types (sub-tasks, epics) have a non-null `style`, ordinary ones (Relates, Blocks) — `null`. `query` matches the id, name, `inward` or `outward`; sorted by name, then id.
+
+### `list_issue_events`
+
+Jira issue events: `id` (the numeric `eventTypeId`), `name`, `system`, ascending by `id`; `query` matches the id or name. A transition's event is shown by `get_workflow` (`event`).
+
+### `lookup_principals`
+
+Point-checks explicitly named users (`usernames`), groups (`groups`) and project roles (`projectRoles`): 1–10 names in total, 1–256 characters each, no case-insensitive repeats within an array. Response in request order: user — `{name, exists, active}`, group — `{name, exists}`, role — `{id, name, exists}` (role names match case-insensitively). No directory listings or personal data. The model calls it only when the user asks to verify a login, group or role, or a script needs the numeric id of a role.
 
 ## Operations
 

@@ -7,6 +7,7 @@ import com.opensymphony.workflow.loader.ConditionsDescriptor;
 import com.opensymphony.workflow.loader.WorkflowDescriptor;
 import org.junit.Test;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
+import ru.rasulov.workflow.api.dto.edit.EditErrorCode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -21,6 +22,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static ru.rasulov.workflow.impl.edit.ConditionFixtures.*;
 
 /**
@@ -234,7 +236,7 @@ public class ConditionDescriptorsTest {
         assertEquals(Boolean.TRUE, read.getInverted());
         assertEquals(Arrays.asList(10100L), read.getRoleIds());
         ConditionNode described = ConditionDescriptors.describe(ConditionDescriptors.Candidate.roles(Arrays.asList(10100L), true),
-                position, NAMES);
+                position, FID, NAMES);
         assertEquals(json(read), json(described));
     }
 
@@ -249,7 +251,7 @@ public class ConditionDescriptorsTest {
 
             ConditionNode read = ConditionDescriptors.read(action, NAMES).getChildren().get(position - 1);
             assertEquals(json(read),
-                    json(ConditionDescriptors.describe(candidate, position, NAMES)));
+                    json(ConditionDescriptors.describe(candidate, position, FID, NAMES)));
         }
     }
 
@@ -402,6 +404,324 @@ public class ConditionDescriptorsTest {
             assertEquals(1, action.getValidators().size());
             assertTrue(DescriptorFacts.xml(d).contains("<meta name=\"jira.description\">keep " + target + "</meta>"));
         }
+    }
+
+    // ---- removing (GH-4) -----------------------------------------------------------------------------------
+
+    /** The address of the node at {@code path}, taken from reading the tree as get_workflow_conditions does. */
+    private static ConditionDescriptors.Address at(WorkflowDescriptor d, int actionId, int... path) {
+        ConditionNode node = ConditionDescriptors.read(action(d, actionId), NAMES);
+        List<Integer> address = new ArrayList<Integer>();
+        for (int index : path) {
+            address.add(index);
+            node = node.getChildren().get(index - 1);
+        }
+        return new ConditionDescriptors.Address(address, node.getFingerprint());
+    }
+
+    private static ConditionDescriptors.Removal remove(WorkflowDescriptor d, int actionId, ConditionDescriptors.Address... addresses) {
+        return ConditionDescriptors.remove(action(d, actionId), Arrays.asList(addresses), "Transition " + actionId);
+    }
+
+    private static List<Integer> path(int... path) {
+        List<Integer> list = new ArrayList<Integer>();
+        for (int index : path) list.add(index);
+        return list;
+    }
+
+    /** Refused with this code, and the descriptor stays exactly as it was. */
+    private static EditFailure refused(EditErrorCode code, WorkflowDescriptor d, int actionId, ConditionDescriptors.Address... addresses) {
+        String before = DescriptorFacts.xml(d);
+        try {
+            remove(d, actionId, addresses);
+        } catch (EditFailure e) {
+            assertEquals(e.getMessage(), code, e.getCode());
+            assertEquals("nothing changed", before, DescriptorFacts.xml(d));
+            return e;
+        }
+        fail("removal should be refused with " + code);
+        return null;
+    }
+
+    /** The shape every saved tree must have, and the tree Jira reads back from the XML it writes. */
+    private static void assertNormalForm(WorkflowDescriptor d, int actionId) {
+        ActionDescriptor action = action(d, actionId);
+        if (action.getRestriction() != null) {
+            ConditionsDescriptor root = action.getRestriction().getConditionsDescriptor();
+            assertNotNull("a restriction without a root cannot be written", root);
+            assertNormalGroup(root);
+        }
+        WorkflowDescriptor reloaded = reloaded(d);
+        assertEquals(DescriptorFacts.definition(d), DescriptorFacts.definition(reloaded));
+        ConditionNode now = ConditionDescriptors.read(action, NAMES), later = ConditionDescriptors.read(action(reloaded, actionId), NAMES);
+        assertEquals(now == null ? null : json(now), later == null ? null : json(later));
+    }
+
+    private static void assertNormalGroup(ConditionsDescriptor group) {
+        List<?> children = group.getConditions();
+        assertTrue("no empty group", children != null && !children.isEmpty());
+        if (children.size() > 1) assertTrue("a group of several is AND or OR: " + group.getType(),
+                "AND".equals(group.getType()) || "OR".equals(group.getType()));
+        for (Object child : children) if (child instanceof ConditionsDescriptor) assertNormalGroup((ConditionsDescriptor) child);
+    }
+
+    @Test
+    public void aLeafOfAnAndRootIsRemovedWidensAccessAndTheOthersKeepTheirXmlAndOrder() {
+        WorkflowDescriptor d = workflow();
+        List<String> before = conditionXml(action(d, 11));
+
+        ConditionDescriptors.Removal removal = remove(d, 11, at(d, 11, 1));
+
+        assertEquals(1, removal.removed().size());
+        assertEquals(path(1), removal.removed().get(0).path());
+        assertEquals("OTHER", removal.removed().get(0).node().getKind());
+        assertEquals(ConditionDescriptors.Effect.WIDENS, removal.removed().get(0).effect());
+        assertTrue(removal.emptied().isEmpty());
+        assertFalse(removal.cleared());
+        assertTrue(removal.normalized().isEmpty());
+        assertEquals(before.subList(1, 3), conditionXml(action(d, 11)));
+        assertEquals("AND", root(action(d, 11)).getType());
+        assertNormalForm(d, 11);
+    }
+
+    @Test
+    public void aLeafOfAnOrGroupNarrowsAccessAndTheGroupLeftWithOneChildBecomesAnd() {
+        WorkflowDescriptor d = workflow();
+
+        ConditionDescriptors.Removal removal = remove(d, 14, at(d, 14, 2, 1));
+
+        assertEquals(ConditionDescriptors.Effect.NARROWS, removal.removed().get(0).effect());
+        assertEquals("GROUP", removal.removed().get(0).node().getKind());
+        assertEquals(Arrays.asList(new ConditionDescriptors.Normalized(path(2), "OR")), removal.normalized());
+        assertTrue(removal.emptied().isEmpty());
+        ConditionsDescriptor inner = (ConditionsDescriptor) root(action(d, 14)).getConditions().get(1);
+        assertEquals("AND", inner.getType());
+        assertEquals(1, inner.getConditions().size());
+        assertEquals("PROJECT_ROLE", ConditionDescriptors.read(action(d, 14), NAMES).getChildren().get(1).getChildren().get(0).getKind());
+        assertNormalForm(d, 14);
+    }
+
+    @Test
+    public void removingEveryChildOfAGroupRemovesTheGroupAndTheEffectIsThatOfTheGroupsParent() {
+        WorkflowDescriptor d = workflow();
+
+        ConditionDescriptors.Removal removal = remove(d, 14, at(d, 14, 2, 1), at(d, 14, 2, 2));
+
+        assertEquals(2, removal.removed().size());
+        for (ConditionDescriptors.Removed removed : removal.removed()) {
+            assertEquals("the group that vanishes sits in an AND root", ConditionDescriptors.Effect.WIDENS, removed.effect());
+        }
+        assertEquals(Arrays.asList(new ConditionDescriptors.Emptied(path(2), "OR")), removal.emptied());
+        assertFalse(removal.cleared());
+        assertTrue("the AND root keeps its type", removal.normalized().isEmpty());
+        ConditionsDescriptor root = root(action(d, 14));
+        assertEquals("AND", root.getType());
+        assertEquals(1, root.getConditions().size());
+        assertTrue(root.getConditions().get(0) instanceof ConditionDescriptor);
+        assertNormalForm(d, 14);
+    }
+
+    @Test
+    public void aWholeGroupIsRemovedWithItsSubtreeByTheFingerprintOfTheGroup() {
+        WorkflowDescriptor d = workflow();
+
+        ConditionDescriptors.Removal removal = remove(d, 14, at(d, 14, 2));
+
+        assertEquals("COMPOUND", removal.removed().get(0).node().getKind());
+        assertEquals("OR", removal.removed().get(0).node().getOperator());
+        assertEquals(2, removal.removed().get(0).node().getChildren().size());
+        assertEquals(ConditionDescriptors.Effect.WIDENS, removal.removed().get(0).effect());
+        assertEquals(1, root(action(d, 14)).getConditions().size());
+        assertNormalForm(d, 14);
+    }
+
+    @Test
+    public void aLeafOfANestedAndKeepsItsGroupAndItsTypeUntouchedAndNothingIsReported() {
+        WorkflowDescriptor d = workflow();
+
+        ConditionDescriptors.Removal removal = remove(d, 19, at(d, 19, 1, 2));
+
+        assertEquals(ConditionDescriptors.Effect.WIDENS, removal.removed().get(0).effect());
+        assertTrue("the nested group was AND already", removal.normalized().isEmpty());
+        ConditionsDescriptor nested = (ConditionsDescriptor) root(action(d, 19)).getConditions().get(0);
+        assertEquals("AND", nested.getType());
+        assertEquals(1, nested.getConditions().size());
+        assertEquals("GROUP", ConditionDescriptors.read(action(d, 19), NAMES).getChildren().get(0).getChildren().get(0).getKind());
+        assertNormalForm(d, 19);
+    }
+
+    @Test
+    public void anOrRootLeftWithOneChildBecomesAndAndRemovingFromItNarrows() {
+        WorkflowDescriptor d = workflow();
+
+        ConditionDescriptors.Removal removal = remove(d, 15, at(d, 15, 2));
+
+        assertEquals(ConditionDescriptors.Effect.NARROWS, removal.removed().get(0).effect());
+        assertEquals(Arrays.asList(new ConditionDescriptors.Normalized(path(), "OR")), removal.normalized());
+        assertEquals("AND", root(action(d, 15)).getType());
+        assertEquals(1, root(action(d, 15)).getConditions().size());
+        assertNormalForm(d, 15);
+    }
+
+    @Test
+    public void anOrRootWithThreeChildrenKeepsOrAndNarrows() {
+        WorkflowDescriptor d = removalWorkflow();
+
+        ConditionDescriptors.Removal removal = remove(d, 24, at(d, 24, 3));
+
+        assertEquals(ConditionDescriptors.Effect.NARROWS, removal.removed().get(0).effect());
+        assertTrue(removal.normalized().isEmpty());
+        assertEquals("OR", root(action(d, 24)).getType());
+        assertEquals(2, root(action(d, 24)).getConditions().size());
+        assertNormalForm(d, 24);
+    }
+
+    @Test
+    public void removingTheOnlyConditionRemovesTheRestrictionAndTheEffectIsRemovesAll() {
+        for (int[] target : new int[][]{{16, 1}, {12, 1}}) {
+            WorkflowDescriptor d = workflow();
+
+            ConditionDescriptors.Removal removal = remove(d, target[0], at(d, target[0], target[1]));
+
+            assertEquals("action " + target[0], ConditionDescriptors.Effect.REMOVES_ALL, removal.removed().get(0).effect());
+            assertTrue(removal.cleared());
+            assertNull("action " + target[0], action(d, target[0]).getRestriction());
+            assertFalse(DescriptorFacts.xml(action(d, target[0])).contains("restrict-to"));
+            assertFalse(ConditionDescriptors.hasConditions(action(d, target[0])));
+            assertNull(ConditionDescriptors.read(action(d, target[0]), NAMES));
+            assertNormalForm(d, target[0]);
+        }
+    }
+
+    @Test
+    public void anEmptiedGroupVanishesWithItsRootWhenItWasTheOnlyChild() {
+        WorkflowDescriptor d = removalWorkflow();
+
+        ConditionDescriptors.Removal removal = remove(d, 19, at(d, 19, 1, 1), at(d, 19, 1, 2));
+
+        assertEquals(Arrays.asList(new ConditionDescriptors.Emptied(path(1), "AND")), removal.emptied());
+        assertTrue(removal.cleared());
+        for (ConditionDescriptors.Removed removed : removal.removed()) {
+            assertEquals(ConditionDescriptors.Effect.REMOVES_ALL, removed.effect());
+        }
+        assertNull(action(d, 19).getRestriction());
+        assertNormalForm(d, 19);
+    }
+
+    @Test
+    public void anEmptiedGroupInAnOrRootNarrowsAndTheRootLeftWithOneChildBecomesAnd() {
+        WorkflowDescriptor d = removalWorkflow();
+
+        ConditionDescriptors.Removal removal = remove(d, 33, at(d, 33, 2, 1), at(d, 33, 2, 2));
+
+        assertEquals(Arrays.asList(new ConditionDescriptors.Emptied(path(2), "AND")), removal.emptied());
+        for (ConditionDescriptors.Removed removed : removal.removed()) {
+            assertEquals(ConditionDescriptors.Effect.NARROWS, removed.effect());
+        }
+        assertEquals(Arrays.asList(new ConditionDescriptors.Normalized(path(), "OR")), removal.normalized());
+        assertEquals("AND", root(action(d, 33)).getType());
+        assertNormalForm(d, 33);
+    }
+
+    @Test
+    public void aRootWithoutATypeGetsTheExplicitAndWhenAChildIsRemoved() {
+        // The DTD has no group without a type, but a descriptor built in memory can have one: Jira reads it as AND.
+        WorkflowDescriptor d = workflow();
+        root(action(d, 11)).setType(null);
+
+        ConditionDescriptors.Removal removal = remove(d, 11, at(d, 11, 3));
+
+        assertEquals(Arrays.asList(new ConditionDescriptors.Normalized(path(), "")), removal.normalized());
+        assertEquals("AND", root(action(d, 11)).getType());
+        assertEquals(2, root(action(d, 11)).getConditions().size());
+        assertNormalForm(d, 11);
+
+        WorkflowDescriptor single = workflow();
+        root(action(single, 11)).setType(null);
+        remove(single, 11, at(single, 11, 2), at(single, 11, 3));
+        assertEquals("a single child is written without a type; in memory it is AND", "AND", root(action(single, 11)).getType());
+        assertNormalForm(single, 11);
+    }
+
+    @Test
+    public void everyKindOfNodeIsRemovedAndRemainsDescribedAsItWasRead() {
+        WorkflowDescriptor d = removalWorkflow();
+        ConditionNode read = ConditionDescriptors.read(action(d, 30), NAMES);
+        ConditionDescriptors.Address[] all = new ConditionDescriptors.Address[6];
+        for (int i = 0; i < 6; i++) all[i] = at(d, 30, i + 1);
+
+        ConditionDescriptors.Removal removal = remove(d, 30, all);
+
+        List<String> kinds = new ArrayList<String>();
+        for (ConditionDescriptors.Removed removed : removal.removed()) {
+            kinds.add(removed.node().getKind());
+            assertEquals(ConditionDescriptors.Effect.REMOVES_ALL, removed.effect());
+            assertEquals(read.getChildren().get(removed.path().get(0) - 1).getFingerprint(), removed.node().getFingerprint());
+        }
+        assertEquals(Arrays.asList("ONLY_REPORTER", "ONLY_ASSIGNEE", "HIDE_TRANSITION", "USERS", "USER_IN_FIELDS", "PROJECT_ROLE"), kinds);
+        assertTrue(removal.cleared());
+        assertNormalForm(d, 30);
+    }
+
+    @Test
+    public void theOrderOfTheAddressesInTheRequestDoesNotChangeWhatIsRemoved() {
+        WorkflowDescriptor forward = workflow(), backward = workflow();
+
+        remove(forward, 14, at(forward, 14, 2, 1), at(forward, 14, 2, 2), at(forward, 14, 1));
+        remove(backward, 14, at(backward, 14, 1), at(backward, 14, 2, 2), at(backward, 14, 2, 1));
+
+        assertFalse("everything went", ConditionDescriptors.hasConditions(action(forward, 14)));
+        assertEquals(DescriptorFacts.xml(action(forward, 14)), DescriptorFacts.xml(action(backward, 14)));
+        assertNormalForm(forward, 14);
+    }
+
+    @Test
+    public void aWrongFingerprintOrAnAddressThatDoesNotExistIsRefusedAndNothingChanges() {
+        WorkflowDescriptor d = workflow();
+        ConditionDescriptors.Address neighbour = new ConditionDescriptors.Address(path(1), at(d, 11, 2).fingerprint());
+        ConditionDescriptors.Address group = new ConditionDescriptors.Address(path(2, 1), at(d, 14, 2).fingerprint());
+        String actual = at(d, 11, 1).fingerprint();
+
+        for (ConditionDescriptors.Address wrong : Arrays.asList(neighbour,
+                new ConditionDescriptors.Address(path(1), "0".repeat(64)))) {
+            EditFailure e = refused(EditErrorCode.VALIDATION_ERROR, d, 11, wrong);
+            assertFalse("the actual fingerprint is never shown", e.getMessage().contains(actual));
+            assertTrue(e.getMessage(), e.getMessage().contains("11") && e.getMessage().contains("[1]"));
+        }
+        refused(EditErrorCode.VALIDATION_ERROR, d, 14, group);
+        for (int[] missing : new int[][]{{0}, {-1}, {99}, {1, 1}, {2, 3}}) {
+            refused(EditErrorCode.VALIDATION_ERROR, d, 14, new ConditionDescriptors.Address(path(missing), actual));
+        }
+        refused(EditErrorCode.VALIDATION_ERROR, d, 14, new ConditionDescriptors.Address(path(), actual));
+        refused(EditErrorCode.VALIDATION_ERROR, d, 13, new ConditionDescriptors.Address(path(1), actual));
+    }
+
+    @Test
+    public void aMalformedFingerprintARepeatedPathAndAPathInsideARemovedGroupAreRefused() {
+        WorkflowDescriptor d = workflow();
+        ConditionDescriptors.Address one = at(d, 14, 1), group = at(d, 14, 2), inside = at(d, 14, 2, 1);
+
+        for (String malformed : Arrays.asList("abc", one.fingerprint().toUpperCase(), one.fingerprint().substring(1), one.fingerprint() + "0", "")) {
+            refused(EditErrorCode.VALIDATION_ERROR, d, 14, new ConditionDescriptors.Address(one.path(), malformed));
+        }
+        refused(EditErrorCode.VALIDATION_ERROR, d, 14, one, one);
+        refused(EditErrorCode.VALIDATION_ERROR, d, 14, group, inside);
+        refused(EditErrorCode.VALIDATION_ERROR, d, 14, inside, group);
+    }
+
+    @Test
+    public void aParentWhoseTypeIsNeitherAndNorOrIsRefusedAsUnsupported() {
+        // The DTD allows only AND and OR, so such a group exists only in memory.
+        WorkflowDescriptor d = workflow();
+        ((ConditionsDescriptor) root(action(d, 14)).getConditions().get(1)).setType("XOR");
+
+        refused(EditErrorCode.UNSUPPORTED_DESCRIPTOR, d, 14, at(d, 14, 2, 1));
+        ConditionDescriptors.Removal sibling = remove(d, 14, at(d, 14, 1));
+        assertEquals("a sibling of the odd group is removable", ConditionDescriptors.Effect.WIDENS, sibling.removed().get(0).effect());
+
+        WorkflowDescriptor odd = workflow();
+        root(action(odd, 14)).setType("XOR");
+        refused(EditErrorCode.UNSUPPORTED_DESCRIPTOR, odd, 14, at(odd, 14, 1));
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------

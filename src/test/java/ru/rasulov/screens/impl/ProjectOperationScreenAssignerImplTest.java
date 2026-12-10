@@ -125,18 +125,18 @@ public class ProjectOperationScreenAssignerImplTest {
     @Test
     public void requestedNamesAreUsedVerbatimAndOmittedNamesStayGenerated() {
         SetProjectOperationScreensResponse preview = service.assign(new SetProjectOperationScreensRequest(true, "ABC",
-                Arrays.asList(new Mapping(types("Task"), null, screens("3", null, null), "HR Vacation Screen Scheme"),
+                Arrays.asList(new Mapping(types("Task"), null, screens("3", null, null), "HRX Vacation Screen Scheme"),
                         new Mapping(types("Other"), null, screens("3", null, null), null)),
-                "HR Vacation Screens", null));
+                "HRX Vacation Screens", null));
         assertEquals(preview.getMessage(), Status.WOULD_ASSIGN, preview.getStatus());
-        assertEquals("HR Vacation Screens", preview.getNewSchemeName());
+        assertEquals("HRX Vacation Screens", preview.getNewSchemeName());
         List<String> names = new ArrayList<String>();
         for (SetProjectOperationScreensResponse.SchemeChange change : preview.getScreenSchemes()) names.add(change.getNewName());
-        assertTrue(names.toString(), names.contains("HR Vacation Screen Scheme"));
+        assertTrue(names.toString(), names.contains("HRX Vacation Screen Scheme"));
         assertTrue(names.toString(), names.contains("ABC: Operation Screen Scheme " + world.otherField.getId()));
         assertEquals(Status.ASSIGNED, apply(preview).getStatus());
-        assertEquals("HR Vacation Screens", world.associated.get().getName());
-        assertEquals("HR Vacation Screen Scheme", world.associated.get().getEffectiveFieldScreenScheme(world.task).getName());
+        assertEquals("HRX Vacation Screens", world.associated.get().getName());
+        assertEquals("HRX Vacation Screen Scheme", world.associated.get().getEffectiveFieldScreenScheme(world.task).getName());
     }
 
     @Test
@@ -161,15 +161,15 @@ public class ProjectOperationScreenAssignerImplTest {
     @Test
     public void anAllIssueTypesNameReachesOnlyScopesNoTypedRowPatchesFurther() {
         SetProjectOperationScreensResponse preview = service.assign(named(null,
-                new Mapping(null, true, screens("5", null, null), "HR"),
+                new Mapping(null, true, screens("5", null, null), "HRX"),
                 new Mapping(types("Bug"), null, screens(null, null, "7"), null)));
         assertEquals(preview.getMessage(), Status.WOULD_ASSIGN, preview.getStatus());
         List<String> names = new ArrayList<String>();
         for (SetProjectOperationScreensResponse.SchemeChange change : preview.getScreenSchemes()) names.add(change.getNewName());
         assertEquals(names.toString(), 2, names.size());
-        assertTrue(names.toString(), names.contains("HR"));
+        assertTrue(names.toString(), names.contains("HRX"));
 
-        assertError(named(null, new Mapping(null, true, screens("3", null, null), "HR")), ErrorCode.VALIDATION_ERROR);
+        assertError(named(null, new Mapping(null, true, screens("3", null, null), "HRX")), ErrorCode.VALIDATION_ERROR);
     }
 
     @Test
@@ -188,7 +188,7 @@ public class ProjectOperationScreenAssignerImplTest {
     @Test
     public void aDictatedNameThatCannotBeAppliedIsRefusedNotDropped() {
         world.usePrivateTop(30L, "ABC private top");
-        assertError(named("HR Vacation Screens", new Mapping(types("Task"), null, screens("3", "4", "6"), null)), ErrorCode.VALIDATION_ERROR);
+        assertError(named("HRX Vacation Screens", new Mapping(types("Task"), null, screens("3", "4", "6"), null)), ErrorCode.VALIDATION_ERROR);
         assertError(named(null, new Mapping(types("Task"), null, screens("2", null, null), "Nothing New")), ErrorCode.VALIDATION_ERROR);
         assertError(named("  ", new Mapping(types("Task"), null, screens("3", null, null), null)), ErrorCode.VALIDATION_ERROR);
     }

@@ -91,26 +91,34 @@ public class ContextWriter {
                 });
     }
 
+    /** Both Jira identifiers of a written context: the scheme (contextId) and its single config (configId). */
+    public record WrittenContext(FieldConfigScheme scheme, FieldConfig config) {
+        public Long contextId() {
+            return scheme.getId();
+        }
+    }
+
     /**
      * Finishes the contexts of a field that {@code createCustomField} has just created with the first one: names the
      * first context, creates the rest.
      *
-     * @return the field configuration of every context, in the order of {@code contexts}; options go there
+     * @return the scheme ({@code contextId}) and field configuration ({@code configId}) of every context, in the order
+     * of {@code contexts}
      * @throws RuntimeException Jira refused; the durable coordinator compensates proven writes
      */
-    public List<FieldConfig> apply(CustomField field, List<ResolvedContext> contexts) {
+    public List<WrittenContext> apply(CustomField field, List<ResolvedContext> contexts) {
         List<FieldConfigScheme> created = field.getConfigurationSchemes();
         if (created.isEmpty()) {
             throw new IllegalStateException("Field " + field.getId() + " has no context after it was created.");
         }
-        List<FieldConfig> configs = new ArrayList<FieldConfig>(contexts.size());
+        List<WrittenContext> written = new ArrayList<WrittenContext>(contexts.size());
 
         FieldConfigScheme first = mutations.write(field, ru.rasulov.customfields.impl.undo.FieldUndoJson.map(
                 "type", "rename", "id", created.get(0).getId(), "oldName", created.get(0).getName(),
                 "oldDescription", created.get(0).getDescription()),
                 () -> schemeManager.updateFieldConfigScheme(
                         schemeFactory.renamed(created.get(0), contexts.get(0).getName(), "")));
-        configs.add(first.getOneAndOnlyConfig());
+        written.add(new WrittenContext(first, first.getOneAndOnlyConfig()));
 
         for (int i = 1; i < contexts.size(); i++) {
             ResolvedContext context = contexts.get(i);
@@ -118,8 +126,8 @@ public class ContextWriter {
                     "type", "context", "name", context.getName()), () -> schemeManager.createFieldConfigScheme(
                     schemeFactory.create(field.getId(), context.getName()), nodesOf(context), issueTypesOf(context),
                     field));
-            configs.add(scheme.getOneAndOnlyConfig());
+            written.add(new WrittenContext(scheme, scheme.getOneAndOnlyConfig()));
         }
-        return configs;
+        return written;
     }
 }

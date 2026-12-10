@@ -27,7 +27,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * In-memory Jira model for Issue Type Screen Scheme row edits. Issue types Task, Bug, Story, Epic, Other, Vacation and
- * Orphan (in no project); Screen Schemes 30 "Default SS", 31 "HR SS", 32 "Bug SS", 33 "Alt SS"; Issue Type Screen Scheme
+ * Orphan (in no project); Screen Schemes 30 "Default SS", 31 "HRX SS", 32 "Bug SS", 33 "Alt SS"; Issue Type Screen Scheme
  * 20 "Shared ITSS" (DEFAULT 30, bug 32, vacation 31) used by ALPHA(101: task, bug, vacation), BETA(102: task, story, epic)
  * and archived GAMMA(103: bug, other); Jira's default scheme 1 (DEFAULT 30) used by DEFPR(105) and a private scheme 21 used
  * by OWN(104). Like Jira, the manager hands out the cached scheme object: a FAILED update leaves the new value in the
@@ -78,7 +78,7 @@ final class ItssMappingWorld {
             return null;
         });
         for (long id = 1; id <= 9; id++) screens.put(id, OperationScreenWorld.screen(id, "Screen " + id));
-        defaultField = scheme(30L, "Default SS", 1, 2); hrField = scheme(31L, "HR SS", 3, 4);
+        defaultField = scheme(30L, "Default SS", 1, 2); hrField = scheme(31L, "HRX SS", 3, 4);
         bugField = scheme(32L, "Bug SS", 5, 6); altField = scheme(33L, "Alt SS", 7, 8);
         when(fields.getFieldScreenScheme(anyLong())).thenAnswer(call -> fieldCatalog.get(call.getArgument(0)));
         when(fields.getFieldScreenSchemes()).thenAnswer(call -> fieldCatalog.values());

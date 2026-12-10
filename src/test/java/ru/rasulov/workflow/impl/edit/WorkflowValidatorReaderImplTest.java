@@ -137,14 +137,103 @@ public class WorkflowValidatorReaderImplTest {
     }
 
     @Test
-    public void validatorsOfOtherKindsNeverRevealTheirArguments() throws Exception {
-        String json = GETTER_BLIND.writeValueAsString(reader.read(NAME, "ACTIVE"));
+    public void otherValidatorsExposeBoundedDetailsFunctionIdAndFingerprintsWhileRedactingSecrets() throws Exception {
+        WorkflowValidatorsView view = reader.read(NAME, "ACTIVE");
+        assertFalse(view.isOtherDetailsTruncated());
 
-        assertFalse(json, json.contains("TOP-SECRET-NOTE"));
-        assertFalse(json, json.contains("NOTE"));
-        assertFalse(json, json.contains("Resolve Issue"));
-        assertFalse("the function id is not part of the answer", json.contains(ID_1));
-        assertTrue(json, json.contains("com.atlassian.jira.workflow.validator.PermissionValidator"));
+        // Recognized REQUIRED_FIELDS has fingerprint and functionId, no details
+        ValidatorView req = transition(view, 21).getValidators().get(0);
+        assertNotNull(req.getFingerprint());
+        assertEquals(64, req.getFingerprint().length());
+        assertEquals(ID_1, req.getFunctionId());
+        assertNull(req.getDetails());
+
+        // OTHER PermissionValidator exposes permission parameter and fingerprint
+        ValidatorView perm = transition(view, 1).getValidators().get(0);
+        assertEquals("OTHER", perm.getKind());
+        assertNotNull(perm.getFingerprint());
+        assertEquals(64, perm.getFingerprint().length());
+        assertNull(perm.getFunctionId());
+        assertNotNull(perm.getDetails());
+        assertEquals("Resolve Issue", perm.getDetails().getParameters().get("permission"));
+
+        // CustomScriptValidator with FIELD_NOTES, inline script with secret, file-based script, and two identical validators
+        String customScript = "<validator name=\"\" type=\"class\">"
+                + "<arg name=\"FIELD_FUNCTION_ID\">aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee</arg>"
+                + "<arg name=\"FIELD_NOTES\">Check Story Points</arg>"
+                + "<arg name=\"FIELD_SCRIPT_FILE_OR_SCRIPT\">{\"script\":\"def t = 'ghp_SecretToken1234567890abcdef'; issue.storyPoints != null\",\"scriptPath\":\"https://u:Pass99@git.local/v.groovy\"}</arg>"
+                + "<arg name=\"canned-script\">com.onresolve.scriptrunner.canned.jira.workflow.validators.CustomScriptValidator</arg>"
+                + "<arg name=\"class.name\">com.onresolve.jira.groovy.GroovyValidator</arg></validator>";
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + EditFixtures.DTD
+                + "\n<workflow><initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"/></results></action></initial-actions>"
+                + "<steps><step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta><actions>"
+                + "<action id=\"50\" name=\"Review\"><validators>" + customScript + customScript + "</validators>"
+                + "<results><unconditional-result old-status=\"a\" status=\"b\" step=\"1\"/></results></action>"
+                + "</actions></step></steps></workflow>";
+        active = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(xml);
+
+        WorkflowValidatorsView customView = reader.read(NAME, "ACTIVE");
+        List<ValidatorView> dups = transition(customView, 50).getValidators();
+        assertEquals(2, dups.size());
+        assertEquals(1, dups.get(0).getPosition());
+        assertEquals(2, dups.get(1).getPosition());
+        assertEquals("identical validators share fingerprint and differ by position",
+                dups.get(0).getFingerprint(), dups.get(1).getFingerprint());
+        assertEquals("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", dups.get(0).getFunctionId());
+        assertEquals("Check Story Points", dups.get(0).getDetails().getNote());
+        assertEquals("https://u:[REDACTED]@git.local/v.groovy", dups.get(0).getDetails().getScriptPath());
+        assertEquals(Boolean.TRUE, dups.get(0).getDetails().getRedacted());
+
+        String json = GETTER_BLIND.writeValueAsString(customView);
+        assertFalse(json, json.contains("ghp_SecretToken1234567890abcdef"));
+        assertFalse(json, json.contains("Pass99"));
+        assertFalse("raw XML must not appear", json.contains("<validator"));
+    }
+
+    @Test
+    public void largeWorkflowTruncatesOtherValidatorDetailsWithin16000CharBudgetWhilePreservingAddressing() throws Exception {
+        StringBuilder validators = new StringBuilder();
+        for (int i = 0; i < 35; i++) {
+            validators.append("<validator name=\"\" type=\"class\">")
+                    .append("<arg name=\"FIELD_FUNCTION_ID\">id-").append(i).append("</arg>")
+                    .append("<arg name=\"FIELD_NOTES\">Note ").append(i).append(" ").append("N".repeat(200)).append("</arg>")
+                    .append("<arg name=\"FIELD_SCRIPT\">").append("S".repeat(550)).append("</arg>")
+                    .append("<arg name=\"canned-script\">com.onresolve.scriptrunner.canned.jira.workflow.validators.CustomScriptValidator</arg>")
+                    .append("<arg name=\"class.name\">com.onresolve.jira.groovy.GroovyValidator</arg></validator>");
+        }
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + EditFixtures.DTD
+                + "\n<workflow><initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"/></results></action></initial-actions>"
+                + "<steps><step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta><actions>"
+                + "<action id=\"60\" name=\"Big\"><validators>" + validators + "</validators>"
+                + "<results><unconditional-result old-status=\"a\" status=\"b\" step=\"1\"/></results></action>"
+                + "</actions></step></steps></workflow>";
+        active = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(xml);
+
+        WorkflowValidatorsView view = reader.read(NAME, "ACTIVE");
+        assertTrue(view.isOtherDetailsTruncated());
+        List<ValidatorView> list = transition(view, 60).getValidators();
+        assertEquals(35, list.size());
+        int totalChars = 0;
+        int omitted = 0;
+        for (int i = 0; i < list.size(); i++) {
+            ValidatorView v = list.get(i);
+            assertEquals(i + 1, v.getPosition());
+            assertEquals("OTHER", v.getKind());
+            assertEquals("class", v.getType());
+            assertEquals("com.onresolve.jira.groovy.GroovyValidator", v.getClassName());
+            assertEquals("com.onresolve.scriptrunner.canned.jira.workflow.validators.CustomScriptValidator", v.getCannedScript());
+            assertEquals("id-" + i, v.getFunctionId());
+            assertNotNull(v.getFingerprint());
+            assertEquals(64, v.getFingerprint().length());
+            assertNotNull(v.getDetails());
+            if (Boolean.TRUE.equals(v.getDetails().getOmittedDueToBudget())) {
+                omitted++;
+            } else {
+                totalChars += OtherRuleDetailsTest.countBudgetChars(v.getDetails());
+            }
+        }
+        assertTrue(omitted > 0);
+        assertTrue("budget <= 16000, got " + totalChars, totalChars <= 16_000);
     }
 
     @Test

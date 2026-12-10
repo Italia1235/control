@@ -15,10 +15,14 @@ export function setupProtocolChecks(trace, conversation, mainTrace = []) {
 }
 
 const CATALOG_DIR = new URL('../../src/main/resources/llm/', import.meta.url);
+const SR_CATALOG_FILE = new URL('../../control-scriptrunner/src/main/resources/llm/scriptrunner/tools.json', import.meta.url);
 
-/** Names of every tool the plugin publishes to the model (src/main/resources/llm/*-tools.json). */
-export const PLUGIN_TOOLS = new Set(readdirSync(CATALOG_DIR).filter((file) => file.endsWith('-tools.json'))
-  .flatMap((file) => JSON.parse(readFileSync(new URL(file, CATALOG_DIR), 'utf8')).map((tool) => tool.name)));
+/** Names of every tool the plugin publishes to the model (src/main/resources/llm/*-tools.json + scriptrunner/tools.json). */
+export const PLUGIN_TOOLS = new Set([
+  ...readdirSync(CATALOG_DIR).filter((file) => file.endsWith('-tools.json'))
+    .flatMap((file) => JSON.parse(readFileSync(new URL(file, CATALOG_DIR), 'utf8')).map((tool) => tool.name)),
+  ...JSON.parse(readFileSync(SR_CATALOG_FILE, 'utf8')).map((tool) => tool.name),
+]);
 
 const CONFIRMATION = /^\s*(да|yes|ок|ok|подтверждаю|применяй)(?=[\s,.!:;)]|$)/iu;
 

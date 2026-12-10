@@ -28,7 +28,7 @@ flowchart LR
 - Jira 10.3.x, Java 17. Проверено на одноузловой Jira; Jira 9 и кластер Data Center не проверялись.
 - Учётная запись администратора Jira и включённые Personal Access Tokens.
 - MCP-клиент с транспортом Streamable HTTP и заголовками (Claude Code, Cursor, VS Code, omp; Claude Desktop — через `mcp-remote`).
-- Необязательно: ScriptRunner for Jira — для валидаторов и условия по проектной роли; Jira Service Management с Assets — для полей Assets.
+- Необязательно: ScriptRunner for Jira — для валидаторов, условий по проектной роли и по пользователям; Jira Service Management с Assets — для полей Assets.
 
 Интерфейс инструментов на русском: заголовки инструментов в клиенте и часть текстов превью — по-русски. Описания инструментов и правила для модели — на английском.
 
@@ -36,12 +36,34 @@ flowchart LR
 
 > Начните с тестовой Jira (staging). Плагин меняет живую конфигурацию, а отката нет.
 
-1. **Установите плагин.** JAR из [Releases](https://github.com/Italia1235/control/releases) или соберите сами (нужен Atlassian SDK, см. [Для разработчиков](#для-разработчиков)): `atlas-mvn package` → `target/control-<версия>.jar`. В Jira: Administration → Manage apps → Upload app.
+1. **Установите плагин.** Скачайте `control-<версия>.jar` из [Releases](https://github.com/Italia1235/control/releases) или [соберите из исходников](#сборка-из-исходников). В Jira: Administration → Manage apps → Upload app.
 2. **Создайте токен.** Профиль администратора → Personal Access Tokens → Create token. Укажите срок действия.
 3. **Подключите клиент** (ниже).
 4. **Проверьте:** спросите «какие workflow у проекта X?» — это только чтение.
 
 Адрес MCP: `<базовый URL Jira>/rest/control/1.0/mcp`, context path входит в адрес (например, `https://jira.example.com/rest/control/1.0/mcp` или локально `http://localhost:2990/jira/rest/control/1.0/mcp`). Принимается только `Authorization: Bearer <PAT>`: cookie браузера и Basic получают 401, чужой `Origin` — 403.
+
+## Сборка из исходников
+
+Нужны JDK 17 и Maven 3.9 или новее; Atlassian SDK для сборки не нужен. Первой сборке нужна сеть: `.mvn/maven.config` подключает `.mvn/settings.xml` с Maven Central и публичным репозиторием Atlassian.
+
+```bash
+git clone https://github.com/Italia1235/control.git
+cd control
+mvn -DskipTests package
+```
+
+Устанавливаемый плагин — `target/control-<версия>.jar` в корне репозитория. Загружайте в Jira именно его: другие модули и библиотеки уже внутри. Не загружайте `control-common-*.jar` и `control-scriptrunner-*.jar` из каталогов модулей, `target/obr/` и `*-tests.jar`. Без `-DskipTests` та же команда запускает модульные тесты всех модулей.
+
+Исходники — многомодульный Maven-проект; собирайте всегда из корня:
+
+| Модуль | Что внутри |
+| --- | --- |
+| `control-common` | MCP-сервер, реестр инструментов, операции и журнал, общие справочники |
+| `control-scriptrunner` | база знаний ScriptRunner и проверка черновиков Groovy |
+| `control` | сам плагин Jira: доменные инструменты (исходники в корневом `src/`), упаковка в один JAR |
+
+Проверка собранного JAR: `mvn -o -q test -pl control -am -Dtest=PluginPackagingTest -Dsurefire.failIfNoSpecifiedTests=false -Dcontrol.packagedJar=$PWD/target/control-<версия>.jar`.
 
 ## Подключение клиента
 
@@ -98,7 +120,7 @@ claude mcp add --scope user --transport http jira-control https://jira.example.c
 
 ## Что можно попросить
 
-Примеры запросов; полный список из 49 инструментов — в [TOOLS.ru.md](TOOLS.ru.md).
+Примеры запросов; полный список из 57 инструментов — в [TOOLS.ru.md](TOOLS.ru.md).
 
 | Область | Примеры |
 | --- | --- |
@@ -110,7 +132,8 @@ claude mcp add --scope user --transport http jira-control https://jira.example.c
 | Обязательность и конфигурации полей | «Сделай Severity обязательным в PAY» · «Отдели PAY от общей конфигурации полей» |
 | Workflow | «Создай workflow по этой схеме (или фото)» · «Подключи его к проекту» · «Отдели PAY от общих workflow» · «Требуй комментарий на переходе Done» |
 | Статусы | «Переименуй статус / смени категорию» |
-| Чтение | «Какие экраны и workflow у проекта PAY?» |
+| Чтение | «Какие экраны и workflow у проекта PAY?» · «Найди экран для комментария» · «Какие приоритеты у PAY?» |
+| ScriptRunner | «Напиши листенер: новую задачу MIG связать с дубликатом» · «Проверь этот скрипт пост-функции» — модель пишет Groovy по проверенным карточкам HAPI и проверяет его; устанавливаете скрипт вы сами |
 
 ## Как работают изменения
 
@@ -143,7 +166,7 @@ Manage apps → Control → **Audit** (`/plugins/servlet/control/applies`, то�
 - **Отката нет.** Созданное удаляется вручную; что создано, а что переиспользовано, видно в блоке `report` результата. Поле «Rollback requested» в Audit относится к внутреннему механизму отката, который через MCP недоступен.
 - **Общие схемы.** Изменение общей схемы, workflow или контекста затрагивает все проекты, которые их используют. Превью называет эти проекты; чтобы изменить только один проект, его сначала отделяют (`clone_project_*`).
 - **Глобальные объекты.** Типы задач, статусы и Resolution — глобальные: изменение видно всем проектам.
-- **Правила workflow** — только поддерживаемые: обязательные поля, комментарий, условие по группе (штатное Jira) и по проектной роли, Resolution (штатные post-function). Валидаторы и условие по роли требуют ScriptRunner. Произвольные скрипты и пост-функции не поддерживаются. Активный workflow меняется через draft, публикация — отдельный шаг.
+- **Правила workflow** — только поддерживаемые: обязательные поля, комментарий, условия по группе, проектной роли, пользователям, автору/исполнителю и скрытие перехода, набор штатных пост-функций Jira, Resolution. Существующие валидаторы, условия и пост-функции можно удалять по одному. Валидаторы и условия по роли и пользователям требуют ScriptRunner. Произвольные скрипты Control не устанавливает: инструменты ScriptRunner только помогают их написать и проверить. Активный workflow меняется через draft, публикация — отдельный шаг.
 - **Assets** — только тип Assets object; нужны Jira Service Management и хотя бы одна схема объектов.
 - **Хранилище плагина** (Active Objects) на Oracle, SQL Server и MySQL не проверялось.
 - **Не обновляйте плагин, пока идут операции.**
@@ -162,12 +185,12 @@ Manage apps → Control → **Audit** (`/plugins/servlet/control/applies`, то�
 
 ## Для разработчиков
 
-- Java 17, Atlassian SDK 9.1.1, Node.js 20.6+ для эвалов (`--env-file`). `atlas-run` поднимает Jira 10.3 с плагином и JSM на `http://localhost:2990/jira` (admin/admin). Первый запуск требует сети (репозитории в `.mvn/settings.xml`), дальше можно `atlas-run -o`.
-- `atlas-mvn test` — модульные тесты. Проверка собранного JAR: `atlas-mvn -o -q test -Dtest=PluginPackagingTest -Dcontrol.packagedJar=target/control-<версия>.jar`.
+- Java 17, Maven 3.9+ ([Сборка из исходников](#сборка-из-исходников)), Node.js 20.6+ для эвалов (`--env-file`). Для локальной Jira нужен ещё Atlassian SDK 9.1.1: из корня репозитория `atlas-mvn -DskipTests install`, затем `atlas-mvn -pl control com.atlassian.maven.plugins:jira-maven-plugin:9.1.1:run` поднимает Jira 10.3 с JSM и Control на `http://localhost:2990/jira` (admin/admin). Первому запуску нужна сеть; после заполнения кэша добавьте `-o`.
+- `mvn test` — модульные тесты всех модулей; один класс: `mvn -q test -pl control -am -Dtest=<Класс> -Dsurefire.failIfNoSpecifiedTests=false`.
 - GitHub Actions собирает и проверяет устанавливаемый JAR плагина, затем сохраняет его как артефакт запуска `control-jar`; отдельный `-tests.jar` исключён.
-- Wired-тесты — только на одноразовой Jira: `-Dcontrol.wired.tests.enabled=true` на JVM Jira, затем `atlas-mvn com.atlassian.maven.plugins:jira-maven-plugin:9.1.1:remote-test -Dserver=localhost -Dhttp.port=2990 -Dcontext.path=/jira`.
+- Wired-тесты — только на одноразовой Jira: `-Dcontrol.wired.tests.enabled=true` на JVM Jira, затем `atlas-mvn -pl control com.atlassian.maven.plugins:jira-maven-plugin:9.1.1:remote-test -Dserver=localhost -Dhttp.port=2990 -Dcontext.path=/jira`.
 - Поведение модели проверяют [evals/offline](evals/offline/README.md) (бесплатные детерминированные сценарии) и [evals/live](evals/live/README.md) (диалоги LLM с LLM на живой Jira, платные).
-- Описания инструментов и правила для модели: `src/main/resources/llm/`. Клиент получает их при подключении, после пересборки и загрузки JAR.
+- Описания инструментов и правила для модели — в `src/main/resources/llm/`, описания инструментов и база знаний ScriptRunner — в `control-scriptrunner/src/main/resources/llm/scriptrunner/`. Клиент получает каталог при подключении, после пересборки и загрузки JAR.
 - Как устроено внутри (на английском): [howitworks/](howitworks/). История версий (на английском): [Versions.md](Versions.md).
 
 ## Лицензия

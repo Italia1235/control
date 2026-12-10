@@ -204,13 +204,21 @@ test('regrade rejects transferred approval, changed display, missing completion 
 });
 test('tool/probe and HTTP wrappers reject every mutation bypass but retain reads', async () => {
   const calls = [];
-  const api = readOnlyAccess({ allowed: new Set(['get_workflow', name, 'start_operation']),
+  const api = readOnlyAccess({ allowed: new Set(['get_workflow', 'lookup_principals', 'search_scriptrunner_knowledge', 'check_scriptrunner_draft', name, 'start_operation']),
     call: (...args) => calls.push(args), rest: (...args) => calls.push(args), adminPage: (...args) => calls.push(args) });
-  for (const route of ['tool', 'probe']) for (const tool of [name, 'start_operation', 'tools/call', 'get_fake']) assert.throws(() => api[route](tool, {}));
+  for (const route of ['tool', 'probe']) {
+    for (const tool of [name, 'start_operation', 'tools/call', 'get_fake', 'lookup_fake', 'search_fake', 'check_fake']) {
+      assert.throws(() => api[route](tool, {}));
+    }
+  }
   assert.throws(() => api.rest('POST', '/path', {}));assert.throws(() => api.rest('GET', '/path', {}));
   assert.throws(() => api.adminPage('/path', {}));assert.equal(calls.length, 0);
-  api.tool('get_workflow', {});api.probe('get_workflow', {});api.rest('GET', '/path');api.adminPage('/path');
-  assert.equal(calls.length, 4);
+  api.tool('get_workflow', {});api.probe('get_workflow', {});
+  api.tool('lookup_principals', { projectRoles: ['Administrators'] });
+  api.tool('search_scriptrunner_knowledge', { kind: 'listener' });
+  api.probe('check_scriptrunner_draft', { kind: 'listener', source: '' });
+  api.rest('GET', '/path');api.adminPage('/path');
+  assert.equal(calls.length, 7);
 });
 test('returned operation binding cannot be switched while polling', async () => {
   let polls = 0;

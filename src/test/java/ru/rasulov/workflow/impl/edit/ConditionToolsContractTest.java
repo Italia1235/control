@@ -9,7 +9,7 @@ import ru.rasulov.common.api.exception.InvalidRequestException;
 import ru.rasulov.common.impl.ActionPlanCodec;
 import ru.rasulov.common.impl.tools.ToolCatalog;
 import ru.rasulov.common.impl.tools.ToolRegistry;
-import ru.rasulov.common.rest.RequestBodies;
+import ru.rasulov.common.impl.tools.RequestBodies;
 import ru.rasulov.workflow.api.*;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowResponse;
@@ -48,6 +48,12 @@ public class ConditionToolsContractTest {
         assertTrue(catalog.isPublished("get_workflow_conditions"));
         assertFalse(catalog.isDomainMutation("get_workflow_conditions"));
         assertFalse(catalog.isPublished("configure_workflow_conditions"));
+        String desc = read.path("description").textValue();
+        for (String word : Arrays.asList("path", "fingerprint", "functionId", "details", "otherDetailsTruncated")) {
+            assertTrue(word + " is described", desc.contains(word));
+        }
+        assertTrue("forbids blind removal of OTHER conditions",
+                desc.toLowerCase().contains("never recommend removing") || desc.toLowerCase().contains("do not recommend removing"));
     }
 
     @Test public void nestedSchemaIsClosedAndTemplateSpecific() throws Exception {
@@ -170,10 +176,10 @@ public class ConditionToolsContractTest {
         WorkflowConditionsView view = new WorkflowConditionsView("W", "ACTIVE", "rev", new ScriptRunnerStatus(true, true, "9.46.0", true, null),
                 List.of(new WorkflowConditionsView.TransitionConditions(21, "Done", root), new WorkflowConditionsView.TransitionConditions(22, "Empty", null)));
         JsonNode json = MAPPER.readTree(GETTER_BLIND.writeValueAsString(view));
-        assertEquals(set("workflow", "version", "revision", "scriptRunner", "transitions"), names(json));
+        assertEquals(set("workflow", "version", "revision", "scriptRunner", "otherDetailsTruncated", "transitions"), names(json));
         assertEquals(set("installed", "enabled", "version", "supported", "reason"), names(json.get("scriptRunner")));
         assertEquals(set("actionId", "name", "root"), names(json.get("transitions").get(0)));
-        Set<String> keys = set("position", "kind", "operator", "children", "group", "roleIds", "roles", "inverted", "type", "className", "cannedScript");
+        Set<String> keys = set("position", "path", "fingerprint", "kind", "operator", "children", "group", "roleIds", "roles", "inverted", "type", "className", "cannedScript");
         JsonNode tree = json.get("transitions").get(0).get("root");
         assertEquals(keys, names(tree));
         for (JsonNode child : tree.get("children")) assertEquals(keys, names(child));

@@ -43,12 +43,13 @@ public class ScreenTools implements ToolProvider {
     private final ScreenSchemeOperationEditor operationEditor;
     private final IssueTypeScreenSchemeAssigner schemeAssigner;
     private final ScreenSchemeCreator schemeCreator;
+    private final ScreenCatalog catalog;
 
     @Inject
     public ScreenTools(ScreenSchemeService service, StandaloneScreenCreator creator, ProjectOperationScreenAssigner assigner,
                        ScreenContentsReader contentsReader, ScreenFieldRemover remover, ScreenLayoutEditor editor,
                        IssueTypeScreenSchemeMappingEditor mappingEditor, ScreenSchemeOperationEditor operationEditor,
-                       IssueTypeScreenSchemeAssigner schemeAssigner, ScreenSchemeCreator schemeCreator) {
+                       IssueTypeScreenSchemeAssigner schemeAssigner, ScreenSchemeCreator schemeCreator, ScreenCatalog catalog) {
         this.service = service;
         this.creator = creator;
         this.assigner = assigner;
@@ -59,6 +60,7 @@ public class ScreenTools implements ToolProvider {
         this.operationEditor = operationEditor;
         this.schemeAssigner = schemeAssigner;
         this.schemeCreator = schemeCreator;
+        this.catalog = catalog;
     }
 
     @Override
@@ -67,6 +69,10 @@ public class ScreenTools implements ToolProvider {
         tools.put("get_project_screens", arguments -> {
             ToolArguments.allowOnly(arguments, "project");
             return service.projectScreens(ToolArguments.text(arguments, "project"));
+        });
+        tools.put("list_screens", arguments -> {
+            ToolArguments.allowOnly(arguments, "query", "limit");
+            return catalog.list(ToolArguments.optionalText(arguments, "query"), ToolArguments.optionalInt(arguments, "limit"));
         });
         tools.put("get_screen_contents", arguments -> {
             ToolArguments.allowOnly(arguments, "screenId", "cursor");

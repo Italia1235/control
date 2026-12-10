@@ -219,17 +219,128 @@ public class WorkflowConditionReaderImplTest {
 
         JsonNode json = MAPPER.readTree(GETTER_BLIND.writeValueAsString(view));
 
-        assertEquals(keys("workflow", "version", "revision", "scriptRunner", "transitions"), names(json));
+        assertEquals(keys("workflow", "version", "revision", "scriptRunner", "otherDetailsTruncated", "transitions"), names(json));
+        assertFalse(json.get("otherDetailsTruncated").booleanValue());
         JsonNode transition = json.get("transitions").get(4);
         assertEquals(keys("actionId", "name", "root"), names(transition));
-        Set<String> nodeKeys = keys("position", "kind", "operator", "children", "group", "roleIds", "roles", "inverted",
-                "type", "className", "cannedScript");
+        Set<String> baseKeys = keys("position", "path", "fingerprint", "kind", "operator", "children", "group",
+                "roleIds", "roles", "inverted", "type", "className", "cannedScript");
         JsonNode root = transition.get("root");
-        assertEquals(nodeKeys, names(root));
-        for (JsonNode child : root.get("children")) assertEquals(nodeKeys, names(child));
-        assertTrue(root.get("children").get(2).get("roleIds").isNull());
-        assertEquals(keys("id", "name"), names(root.get("children").get(1).get("roles").get(0)));
+        assertEquals(baseKeys, names(root));
+        assertEquals("[]", root.get("path").toString());
+        assertEquals(64, root.get("fingerprint").textValue().length());
+        // Child 0: OTHER PermissionCondition has details
+        JsonNode perm = root.get("children").get(0);
+        assertEquals("[1]", perm.get("path").toString());
+        assertEquals("RESOLVE_ISSUES", perm.get("details").get("parameters").get("permission").textValue());
+        // Child 1: PROJECT_ROLE has functionId, no details
+        JsonNode roleNode = root.get("children").get(1);
+        assertEquals("[2]", roleNode.get("path").toString());
+        assertEquals(ConditionFixtures.ID_1, roleNode.get("functionId").textValue());
+        assertFalse(roleNode.has("details"));
+        assertEquals(keys("id", "name"), names(roleNode.get("roles").get(0)));
+        // Child 2: GROUP has neither functionId nor details
+        JsonNode groupNode = root.get("children").get(2);
+        assertEquals(baseKeys, names(groupNode));
+        assertEquals("[3]", groupNode.get("path").toString());
+        assertTrue(groupNode.get("roleIds").isNull());
         assertTrue(json.get("transitions").get(6).get("root").isNull());
+    }
+
+    @Test
+    public void conditionTreeProvidesPathsFingerprintsDuplicateAddressingAndOtherDetailsWithRedaction() throws Exception {
+        WorkflowConditionsView view = reader.read(NAME, "ACTIVE");
+
+        // Nested tree: action 14 = AND -> [1] PermissionCondition, [2] OR -> [2, 1] group Inner, [2, 2] role 10100
+        ConditionNode nestedRoot = transition(view, 14).getRoot();
+        assertEquals(List.of(), nestedRoot.getPath());
+        assertEquals(64, nestedRoot.getFingerprint().length());
+        assertEquals(List.of(1), nestedRoot.getChildren().get(0).getPath());
+        ConditionNode innerOr = nestedRoot.getChildren().get(1);
+        assertEquals(List.of(2), innerOr.getPath());
+        assertEquals(64, innerOr.getFingerprint().length());
+        assertEquals(List.of(2, 1), innerOr.getChildren().get(0).getPath());
+        assertEquals(List.of(2, 2), innerOr.getChildren().get(1).getPath());
+        assertEquals(ConditionFixtures.ID_4, innerOr.getChildren().get(1).getFunctionId());
+        assertNull(innerOr.getChildren().get(1).getDetails());
+
+        // CustomScriptCondition duplicates on same transition + BlockInProgressApprovalCondition (no extra args -> details null)
+        String customCond = "<condition type=\"class\">"
+                + "<arg name=\"FIELD_FUNCTION_ID\">cccccccc-1111-2222-3333-444444444444</arg>"
+                + "<arg name=\"FIELD_NOTES\">Block Cancelled -> Cancelled</arg>"
+                + "<arg name=\"FIELD_SCRIPT_FILE_OR_SCRIPT\">{\"script\":\"issue.status.name != 'Cancelled' // password = \\\"a b c\\\"\",\"scriptPath\":\"https://u:PathSecret@host/c.groovy\"}</arg>"
+                + "<arg name=\"canned-script\">com.onresolve.scriptrunner.canned.jira.workflow.conditions.CustomScriptCondition</arg>"
+                + "<arg name=\"class.name\">com.onresolve.jira.groovy.GroovyCondition</arg></condition>";
+        String bareOther = "<condition type=\"class\"><arg name=\"class.name\">com.atlassian.servicedesk.plugins.approvals.internal.workflow.BlockInProgressApprovalCondition</arg></condition>";
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + EditFixtures.DTD
+                + "\n<workflow><initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"/></results></action></initial-actions>"
+                + "<steps><step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta><actions>"
+                + "<action id=\"70\" name=\"Cancel\"><restrict-to><conditions type=\"AND\">"
+                + customCond + customCond + bareOther
+                + "</conditions></restrict-to><results><unconditional-result old-status=\"a\" status=\"b\" step=\"1\"/></results></action>"
+                + "</actions></step></steps></workflow>";
+        active = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(xml);
+
+        WorkflowConditionsView customView = reader.read(NAME, "ACTIVE");
+        ConditionNode root = transition(customView, 70).getRoot();
+        ConditionNode first = root.getChildren().get(0);
+        ConditionNode second = root.getChildren().get(1);
+        ConditionNode bare = root.getChildren().get(2);
+
+        assertEquals(List.of(1), first.getPath());
+        assertEquals(List.of(2), second.getPath());
+        assertEquals("identical conditions on same transition share fingerprint and differ by path",
+                first.getFingerprint(), second.getFingerprint());
+        assertEquals("Block Cancelled -> Cancelled", first.getDetails().getNote());
+        assertEquals("https://u:[REDACTED]@host/c.groovy", first.getDetails().getScriptPath());
+        assertEquals(Boolean.TRUE, first.getDetails().getRedacted());
+        assertNull("OTHER without extra non-empty args has null details", bare.getDetails());
+
+        String json = GETTER_BLIND.writeValueAsString(customView);
+        assertFalse(json, json.contains("a b c"));
+        assertFalse(json, json.contains("PathSecret"));
+    }
+
+    @Test
+    public void largeConditionWorkflowTruncatesOtherDetailsWithinBudgetAndPreservesPathsAndFingerprints() throws Exception {
+        StringBuilder conds = new StringBuilder();
+        for (int i = 0; i < 35; i++) {
+            conds.append("<condition type=\"class\">")
+                    .append("<arg name=\"FIELD_FUNCTION_ID\">cid-").append(i).append("</arg>")
+                    .append("<arg name=\"FIELD_NOTES\">Note ").append(i).append(" ").append("N".repeat(200)).append("</arg>")
+                    .append("<arg name=\"FIELD_SCRIPT\">").append("C".repeat(550)).append("</arg>")
+                    .append("<arg name=\"canned-script\">com.onresolve.scriptrunner.canned.jira.workflow.conditions.CustomScriptCondition</arg>")
+                    .append("<arg name=\"class.name\">com.onresolve.jira.groovy.GroovyCondition</arg></condition>");
+        }
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + EditFixtures.DTD
+                + "\n<workflow><initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"/></results></action></initial-actions>"
+                + "<steps><step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta><actions>"
+                + "<action id=\"71\" name=\"BigCond\"><restrict-to><conditions type=\"AND\">" + conds
+                + "</conditions></restrict-to><results><unconditional-result old-status=\"a\" status=\"b\" step=\"1\"/></results></action>"
+                + "</actions></step></steps></workflow>";
+        active = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(xml);
+
+        WorkflowConditionsView view = reader.read(NAME, "ACTIVE");
+        assertTrue(view.isOtherDetailsTruncated());
+        List<ConditionNode> children = transition(view, 71).getRoot().getChildren();
+        assertEquals(35, children.size());
+        int totalChars = 0;
+        int omitted = 0;
+        for (int i = 0; i < children.size(); i++) {
+            ConditionNode c = children.get(i);
+            assertEquals(i + 1, c.getPosition());
+            assertEquals(List.of(i + 1), c.getPath());
+            assertEquals("OTHER", c.getKind());
+            assertEquals("class", c.getType());
+            assertEquals("com.onresolve.jira.groovy.GroovyCondition", c.getClassName());
+            assertEquals("com.onresolve.scriptrunner.canned.jira.workflow.conditions.CustomScriptCondition", c.getCannedScript());
+            assertEquals("cid-" + i, c.getFunctionId());
+            assertEquals(64, c.getFingerprint().length());
+            if (Boolean.TRUE.equals(c.getDetails().getOmittedDueToBudget())) omitted++;
+            else totalChars += OtherRuleDetailsTest.countBudgetChars(c.getDetails());
+        }
+        assertTrue(omitted > 0);
+        assertTrue("budget <= 16000, got " + totalChars, totalChars <= 16_000);
     }
 
     private static List<String> kinds(ConditionNode node) {

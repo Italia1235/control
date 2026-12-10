@@ -51,7 +51,8 @@ public class ScreenToolsContractTest {
                 org.mockito.Mockito.mock(IssueTypeScreenSchemeMappingEditor.class),
                 org.mockito.Mockito.mock(ScreenSchemeOperationEditor.class),
                 org.mockito.Mockito.mock(IssueTypeScreenSchemeAssigner.class),
-                org.mockito.Mockito.mock(ScreenSchemeCreator.class)).tools().get("get_screen_contents");
+                org.mockito.Mockito.mock(ScreenSchemeCreator.class),
+                org.mockito.Mockito.mock(ru.rasulov.screens.impl.ScreenCatalog.class)).tools().get("get_screen_contents");
         for (String args : Arrays.asList("{\"screenId\":1,\"extra\":true}", "{}", "{\"screenId\":0}",
                 "{\"screenId\":1.5}", "{\"screenId\":\"1\"}", "{\"screenId\":1,\"cursor\":1}",
                 "{\"screenId\":1,\"cursor\":\"\"}", "{\"screenId\":1,\"cursor\":null}")) {
@@ -60,6 +61,45 @@ public class ScreenToolsContractTest {
         }
         org.mockito.Mockito.verifyNoInteractions(reader);
     }
+    @Test
+    public void listScreensIsReadOnlyBoundedAndRejectsBadArgumentsBeforeTheCatalog() throws Exception {
+        JsonNode tool = tool("list_screens"), schema = tool.get("input_schema"), props = schema.get("properties");
+        assertEquals(new TreeSet<String>(Arrays.asList("query", "limit")), names(props));
+        assertFalse(schema.get("additionalProperties").booleanValue());
+        assertFalse(schema.has("required"));
+        assertEquals("string", props.get("query").get("type").textValue());
+        assertEquals("integer", props.get("limit").get("type").textValue());
+        assertEquals(1, props.get("limit").get("minimum").intValue());
+        assertEquals(100, props.get("limit").get("maximum").intValue());
+        assertTrue(tool.get("annotations").get("readOnlyHint").booleanValue());
+        assertFalse(tool.get("annotations").get("openWorldHint").booleanValue());
+        String description = tool.get("description").textValue();
+        for (String clause : Arrays.asList("create_screen", "edit_screen_layout", "total", "query", "get_screen_contents"))
+            assertTrue(clause, description.contains(clause));
+        ru.rasulov.screens.impl.ScreenCatalog catalog = org.mockito.Mockito.mock(ru.rasulov.screens.impl.ScreenCatalog.class);
+        ru.rasulov.common.impl.tools.ToolCall call = new ru.rasulov.screens.impl.ScreenTools(
+                org.mockito.Mockito.mock(ScreenSchemeService.class),
+                org.mockito.Mockito.mock(StandaloneScreenCreator.class),
+                org.mockito.Mockito.mock(ProjectOperationScreenAssigner.class),
+                org.mockito.Mockito.mock(ScreenContentsReader.class),
+                org.mockito.Mockito.mock(ScreenFieldRemover.class),
+                org.mockito.Mockito.mock(ScreenLayoutEditor.class),
+                org.mockito.Mockito.mock(IssueTypeScreenSchemeMappingEditor.class),
+                org.mockito.Mockito.mock(ScreenSchemeOperationEditor.class),
+                org.mockito.Mockito.mock(IssueTypeScreenSchemeAssigner.class),
+                org.mockito.Mockito.mock(ScreenSchemeCreator.class), catalog).tools().get("list_screens");
+        for (String args : Arrays.asList("{\"extra\":true}", "{\"limit\":1.5}", "{\"limit\":\"2\"}", "{\"query\":1}",
+                "{\"query\":\"x\",\"extra\":1}")) {
+            try { call.call(MAPPER.readTree(args)); org.junit.Assert.fail(args); }
+            catch (ru.rasulov.common.api.exception.InvalidRequestException expected) { }
+        }
+        org.mockito.Mockito.verifyNoInteractions(catalog);
+        call.call(MAPPER.readTree("{\"query\":\"comment\",\"limit\":5}"));
+        call.call(MAPPER.readTree("{}"));
+        org.mockito.Mockito.verify(catalog).list("comment", 5);
+        org.mockito.Mockito.verify(catalog).list(null, null);
+    }
+
     @Test
     public void cloneSchemaListsSupportedScopes() throws Exception {
         JsonNode schema = tool("clone_project_screens").get("input_schema");
@@ -129,7 +169,7 @@ public class ScreenToolsContractTest {
         String description = tool("remove_field_from_screens").get("description").textValue();
         for (String clause : Arrays.asList("get_project_screens", "screenId supplied by the user",
                 "never guess a screen", "ask which operations", "get_screen_contents through every nextCursor",
-                "fieldIds (not names)", "do not traverse workflow usage", "screen-by-field table",
+                "fieldIds (not names)", "workflowUsage", "WORKFLOW_TRANSITION_SCREEN", "WORKFLOW_USAGE_UNKNOWN", "list_screens", "screen-by-field table",
                 "previous tab/position/neighbors", "operations, total project counts",
                 "SHARED_SCREEN", "number of other projects affected", "DEFAULT_SCREEN",
                 "separate line", "REQUIRED_ON_CREATE", "warning, not a refusal", "requiredProjects",

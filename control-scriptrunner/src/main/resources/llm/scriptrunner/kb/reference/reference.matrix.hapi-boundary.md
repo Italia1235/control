@@ -1,0 +1,29 @@
+---
+id: reference.matrix.hapi-boundary
+type: reference
+title: "Граница HAPI vs Jira API (ComponentAccessor)"
+summary: "Короткая матрица: операция → идиоматичный HAPI-вызов (custom fields, комментарии, JSM internal, labels, dueDate, links, watchers, create/subtask, transition, Users/права, Mail.send) → когда нужен ComponentAccessor."
+revision: 2
+kinds: [listener, post_function, validator, condition, behaviour, scheduled_job, script_field, jql_function, mail_handler, rest_endpoint, fragment, console]
+status: documented
+sources: [https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/update-issues.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/update-fields.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/work-with-comments.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/work-with-jira-service-management.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/work-with-issue-links.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/work-with-watchers.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/create-issues.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/transition-issues.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/work-with-users.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/send-emails.md]
+---
+# Граница HAPI vs `ComponentAccessor`
+
+Справка по выбору идиоматичного HAPI вместо многострочного `ComponentAccessor` boilerplate (`DOCUMENTED_ONLY`; сигнатуры подтверждены по `scriptrunner-9.47.0.jar` / `jira-extensions-9.47.0.jar` и закреплённой документации Adaptavist DC).
+
+| Операция | Идиоматичный HAPI-вызов | Когда действительно нужен `ComponentAccessor` / Jira API |
+| --- | --- | --- |
+| **Чтение custom field** | `issue.getCustomFieldValue('Field Name')` или `issue.getCustomFieldValue(10100L)` | Нужен `CustomField` / `FieldConfig` / список доступных `Option` в контексте (`OptionsManager`) |
+| **Запись / очистка custom field** | Текущая задача перехода: `issue.set { setCustomFieldValue('Field Name', 'Val') }` / `clearCustomField('Field Name')`; отдельная задача: `target.update { setCustomFieldValue('Field Name', 'Val') }` | Сторонний custom field без HAPI-поддержки или валидация `Option` в конкретном контексте (`OptionsManager`) |
+| **Правка системных полей** | Текущая задача перехода: `issue.set { setLabels { add('x') } }`; отдельная задача: `target.update { setSummary('...') }` | Нет необходимости в `ComponentAccessor` для поддерживаемых полей |
+| **Комментарий (обычный)** | `issue.addComment(body)` (или `setComment(body)` внутри `update`/`transition`) | Чтение истории комментариев с фильтрацией видимости/ролей (`CommentManager`) |
+| **Комментарий JSM internal** | `issue.addComment(body) { internal() }` | Только если JSM API/свойство недоступно — не заменяй молча на публичный комментарий |
+| **Labels add / remove** | `issue.update { setLabels { add('a'); remove('b') } }` (или в `issue.set { … }`). Делегат `setLabels { … }` — не `java.util.Set`: документированы только `add(String)`, `remove(String)`, `clear()`; не выдумывай `removeAll(collection)` / `addAll(collection)`, для нескольких меток используй `labelsToRemove.each { remove(it) }` | Не нужен `LabelManager` для add/remove/clear |
+| **DueDate** | Чтение `issue.dueDate`; запись `issue.set { setDueDate { set(LocalDate.now().plusDays(3)) } }` (или `set(timestamp)`). Строковый `setDueDate('...')` зависит от формата дат инстанса Jira (`update-fields.md`) — предпочитай типизированный `LocalDate`/`Timestamp` | `MutableIssue.setDueDate(Timestamp)` напрямую, только если HAPI-блок не используется |
+| **Связи (links)** | `source.link('relates to', target)`, `source.unlink(...)`, `issue.inwardLinks` / `outwardLinks` | Проверка метаданных типов связей (`IssueLinkTypeManager`) |
+| **Наблюдатели (watchers)** | `issue.addWatcher(login)`, `issue.removeWatcher(login)`, `issue.watchers` | Не нужен `WatcherManager` для одиночных операций |
+| **Создание задачи / подзадачи** | `Issues.create(projectKey, typeName) { ... }`, `parent.createSubTask(typeName) { ... }` | Не нужен `IssueService` / `IssueInputParameters` для стандартного создания |
+| **Переход workflow** | `target.transition('Done') { setComment('...') }` (не на текущей задаче её post-function) | Проверка доступных переходов/шагов схемы (`WorkflowManager`) |
+| **Пользователи, права, группы, роли** | `Users.runAs(login) { ... }`, `Users.getByName(login)`, `Users.loggedInUser`, `user.canView(issue)`, `user.hasPermission(key, issue)`, `user.isMemberOfGroup(name)`, `user.isMemberOfRole(role, project)` | Полные списки участников группы/роли, администрирование схем прав и ролей (`GroupManager`, `ProjectRoleManager`, `PermissionSchemeManager`) |
+| **Отправка email** | `Mail.send { setTo(addr); setSubject(s); setBody(b) }` | Специфическая настройка SMTP/шаблонов вне очереди `Mail.send` |

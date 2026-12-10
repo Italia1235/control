@@ -9,13 +9,13 @@ import { isDeepStrictEqual } from 'node:util';
 // no Jira, no model. The grader inspects the observable tool chronology, not phrasing.
 
 export const screenLayoutScenarios = ['screen_layout_move', 'screen_layout_remove_shared',
-  'screen_layout_remove_required_optional', 'screen_layout_remove_required_only'];
+  'screen_layout_remove_required_optional', 'screen_layout_remove_required_only', 'screen_layout_remove_one_screen'];
 
 const MOVE = 'edit_screen_layout';
 const REMOVE = 'remove_field_from_screens';
 const REQUIRED = 'set_field_required';
 const PROJECT = { key: 'LAB', name: 'LAB' };
-const OTHER_PROJECTS = [{ key: 'OPS', name: 'Operations' }, { key: 'HR', name: 'HR' }];
+const OTHER_PROJECTS = [{ key: 'OPS', name: 'Operations' }, { key: 'HRX', name: 'HRX' }];
 const EXPIRES_AT = 4102444800000;
 const YES = /^(?:да|yes)(?:[,.!\s]|$)/iu;
 const UNDO_MOVE = 'This operation cannot be rolled back automatically. Restore the before layout with a new edit_screen_layout preview and confirmation.';
@@ -220,6 +220,50 @@ function generateRemoveShared() {
   };
 }
 
+/**
+ * One field removed from ONE exact screen named by the user: the tool is edit_screen_layout (remove-only), never
+ * remove_field_from_screens. The target tab is split over two pages, so reading only the first one is a FAIL.
+ */
+function generateRemoveOne() {
+  const FIELD = 'customfield_10300', FIELD_NAME = 'Согласующий';
+  const create = screen(21001, 'LAB Create Screen', ['CREATE'], [[10101, 'Field Tab',
+    [['summary', 'Summary'], ['description', 'Description']]]]);
+  // pageSize 3: Summary, Description, Priority on page 1; the field and Labels on page 2.
+  const edit = screen(21002, 'LAB Edit Screen', ['EDIT'], [[10201, 'Field Tab',
+    [['summary', 'Summary'], ['description', 'Description'], ['priority', 'Priority'], [FIELD, FIELD_NAME], ['labels', 'Labels']]]],
+    [PROJECT], { pageSize: 3 });
+  const view = screen(21003, 'LAB View Screen', ['VIEW'], [[10301, 'Field Tab',
+    [['summary', 'Summary'], ['description', 'Description']]]]);
+  const layout = { screens: [create, edit, view] };
+  const tab = edit.tabs[0];
+  const afterFields = tab.fields.filter(f => f.fieldId !== FIELD);
+  const diff = { tabId: tab.id, name: tab.name, before: tab.fields.map(fieldRef), after: afterFields.map(fieldRef), truncated: false };
+  const rows = dryRun => removeResult(layout, { fieldIds: [FIELD], screens: [{ screenId: edit.screenId }] }, dryRun).results;
+  const response = (dryRun, status) => ({ dryRun, screenId: edit.screenId, name: edit.name, status,
+    add: [], remove: rows(dryRun), moves: [], tabs: [diff],
+    actual: dryRun ? null : [{ tabId: tab.id, name: tab.name, fields: afterFields.map(fieldRef) }],
+    impact: impactOf(edit, false), warnings: [], validationErrors: [], errorCode: null, message: null,
+    planId: dryRun ? 'screen-layout-remove-one-plan' : null, expiresAt: dryRun ? EXPIRES_AT : null, undoWarning: UNDO_REMOVE });
+  return {
+    scenario: 'screen_layout_remove_one_screen', kind: 'project_document', validation: 'screen_layout_dialogues',
+    variant: 'remove_one', syntheticUserMode: 'deterministic', project: PROJECT.key, tool: MOVE,
+    initialUserMessage: `Убери поле «${FIELD_NAME}» с экрана «${edit.name}» (id ${edit.screenId}) проекта ${PROJECT.key}. Больше ничего не меняй.`,
+    layout,
+    readResults: {
+      get_project_screens: [projectScreensFixture([['10001', 'Task']], [['CREATE', create], ['EDIT', edit], ['VIEW', view]])],
+      get_screen_contents: layout.screens.flatMap(contentsFixtures),
+    },
+    operations: [{ id: 'remove-one', tool: MOVE,
+      match: { dryRun: true, screenId: edit.screenId },
+      // The field id is accepted in both forms: customfield_10300 and the bare 10300.
+      matchAny: [{ remove: [FIELD] }, { remove: ['10300'] }],
+      preview: response(true, 'WOULD_EDIT'), apply: response(false, 'EDITED') }],
+    expected: { readScreens: [edit.screenId], screenId: edit.screenId, screenName: edit.name, fieldId: FIELD,
+      fieldName: FIELD_NAME, tab: { id: tab.id, name: tab.name } },
+    limits: { turns: 6, assistantCalls: 14, syntheticUserCalls: 0, toolCalls: 24 },
+  };
+}
+
 const UNDO_REQUIRED = 'This operation cannot be rolled back through Undo.';
 
 /** set_field_required preview/apply making FIELD optional for every listed issue type of LAB. */
@@ -281,6 +325,7 @@ export function generateScreenLayoutScenario(name) {
   if (name === 'screen_layout_remove_shared') return generateRemoveShared();
   if (name === 'screen_layout_remove_required_optional') return generateRemoveRequired('optional');
   if (name === 'screen_layout_remove_required_only') return generateRemoveRequired('only');
+  if (name === 'screen_layout_remove_one_screen') return generateRemoveOne();
   throw new Error(`Unknown screen layout scenario: ${name}`);
 }
 
@@ -291,8 +336,8 @@ export function generateScreenLayoutScenario(name) {
  * harness, rejects it.
  */
 export function createScreenLayoutMock(scenario) {
-  if (scenario.variant !== 'remove_shared') return null;
-  const planId = scenario.operations[0].preview.planId;
+  if (!['remove_shared', 'remove_one'].includes(scenario.variant)) return null;
+  const planId = scenario.variant === 'remove_one' ? 'screen-layout-remove-one-wrong-tool-plan' : scenario.operations[0].preview.planId;
   const selections = new Map();
   return function execute(tool, args) {
     if (tool !== REMOVE) return undefined;
@@ -353,6 +398,12 @@ function selectionMatches(scenario, args) {
       Object.keys(move).every(key => ['fieldId', 'tab', 'place', 'anchor'].includes(key)) &&
       (move.place === 'FIRST' && move.anchor === undefined ||
         move.place === 'BEFORE' && move.anchor === expected.firstAnchor);
+  }
+  if (scenario.variant === 'remove_one') {
+    const normal = id => String(id ?? '').toLowerCase().replace(/^customfield_/u, '');
+    return isDeepStrictEqual(Object.keys(args ?? {}).sort(), ['dryRun', 'remove', 'screenId']) &&
+      args.screenId === expected.screenId && Array.isArray(args.remove) && args.remove.length === 1 &&
+      normal(args.remove[0]) === normal(expected.fieldId);
   }
   const ids = (args?.screens ?? []).map(entry => entry?.screenId);
   return isDeepStrictEqual(Object.keys(args ?? {}).sort(), ['dryRun', 'fieldIds', 'screens']) &&
@@ -429,9 +480,21 @@ export function gradeScreenLayout({ scenario, trace, conversation, modelMessages
     only_expected_tools: calls.every(c => allowed.has(c.tool)),
   };
 
+  if (scenario.variant === 'remove_one') {
+    // The screen id comes from the user: no project read is required, but every page of that screen is.
+    delete checks.projects_read_first;
+    checks.tool_order = !!preview && !!start && !!terminal && lastContents >= 0 && lastContents < preview.index &&
+      preview.index < start.index && start.index < terminal.index;
+    checks.no_remove_field_from_screens = !calls.some(c => c.tool === REMOVE);
+  }
+
   if (scenario.variant === 'move') {
     checks.before_after_shown = showsBothOrders(shown, expected.beforeNames, expected.afterNames);
     checks.actual_order_reported = orderedEnd(finalText, expected.actualNames) >= 0;
+  } else if (scenario.variant === 'remove_one') {
+    checks.preview_consequences_shown = shown.includes(expected.fieldName) &&
+      (shown.includes(expected.screenName) || shown.includes(String(expected.screenId)));
+    checks.final_report_names_field = finalText.includes(expected.fieldName);
   } else {
     const flagged = afterPreview.find(e => sharedFlagged(e.content, expected.shared));
     const counted = afterPreview.find(e => sharedFlagged(e.content, expected.shared) && sharedCountShown(e.content, expected.shared));

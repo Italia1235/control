@@ -114,7 +114,7 @@ public class WorkflowValidatorConfigurerImplTest {
         when(inspector.catalog()).thenReturn(EditFixtures.catalog());
 
         when(gate.status()).thenAnswer(call -> scriptRunner);
-        when(placement.warnings(any(), any(), anyList(), any())).thenAnswer(call -> new ArrayList<String>(placementWarnings));
+        when(placement.warnings(any(), any(), anyList(), any(), org.mockito.ArgumentMatchers.anyBoolean())).thenAnswer(call -> new ArrayList<String>(placementWarnings));
         orderable("assignee", () -> assigneeName);
         orderable("description", () -> "Description");
         orderable("customfield_10118", () -> "Причина");
@@ -225,7 +225,7 @@ public class WorkflowValidatorConfigurerImplTest {
                 "All conditions of an AND root must be satisfied. Conditions narrow access for every project using this workflow, including future projects; group membership is only an observation and may change."),
                 preview.getWarnings());
         ArgumentCaptor<List<ValidatorFieldRef>> checked = ArgumentCaptor.forClass(List.class);
-        verify(placement).warnings(any(), org.mockito.ArgumentMatchers.eq("9"), checked.capture(), any());
+        verify(placement).warnings(any(), org.mockito.ArgumentMatchers.eq("9"), checked.capture(), any(), org.mockito.ArgumentMatchers.eq(false));
         assertEquals("only the fields that are added are checked", Arrays.asList("assignee", "description"),
                 ids(checked.getValue()));
     }
@@ -814,7 +814,7 @@ public class WorkflowValidatorConfigurerImplTest {
         verify(manager, never()).updateWorkflow(any(ApplicationUser.class), any(JiraWorkflow.class));
         verify(manager, never()).createDraftWorkflow(any(ApplicationUser.class), anyString());
         ArgumentCaptor<List<ValidatorFieldRef>> checked = ArgumentCaptor.forClass(List.class);
-        verify(placement).warnings(any(), org.mockito.ArgumentMatchers.eq("9"), checked.capture(), any());
+        verify(placement).warnings(any(), org.mockito.ArgumentMatchers.eq("9"), checked.capture(), any(), org.mockito.ArgumentMatchers.eq(false));
         assertEquals("The existing required assignee is checked on the final screen", Arrays.asList("assignee"), ids(checked.getValue()));
     }
 
@@ -1191,7 +1191,7 @@ public class WorkflowValidatorConfigurerImplTest {
         boolean rule = actionId != null || template != null || parameters != null;
         return new ConfigureWorkflowRequest(dryRun, null,
                 target ? new ConfigureWorkflowRequest.Existing(workflow,version,revision,null) : null, null,
-                rule ? Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null,
+                rule ? Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null,null,null,null, null,
                         Collections.singletonList(new ConfigureWorkflowRequest.Validator(template, parameters)), null,null)) : null,
                 planId);
     }

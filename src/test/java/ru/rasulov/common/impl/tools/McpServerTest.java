@@ -133,6 +133,33 @@ public class McpServerTest {
     }
 
     @Test
+    public void listenerKnowledgeToolsAreAdvertisedAsReadOnlyWithTheirContextArguments() throws Exception {
+        JsonNode expectedKinds = MAPPER.readTree("[\"select\",\"listener\",\"post_function\",\"validator\",\"condition\","
+                + "\"behaviour\",\"scheduled_job\",\"script_field\",\"jql_function\",\"mail_handler\",\"rest_endpoint\","
+                + "\"fragment\",\"console\"]");
+        JsonNode tools = send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").at("/result/tools");
+        Map<String, JsonNode> knowledge = new LinkedHashMap<>();
+        for (JsonNode tool : tools) {
+            String name = tool.path("name").asText();
+            if (name.startsWith("get_scriptrunner_") || name.equals("search_scriptrunner_knowledge")) {
+                knowledge.put(name, tool);
+                assertTrue(name, tool.at("/annotations/readOnlyHint").asBoolean());
+            }
+        }
+        assertEquals(java.util.Set.of("get_scriptrunner_knowledge", "search_scriptrunner_knowledge"), knowledge.keySet());
+        JsonNode search = knowledge.get("search_scriptrunner_knowledge").at("/inputSchema/properties");
+        assertEquals(expectedKinds, search.at("/kind/enum"));
+        assertTrue(search.at("/types/items/enum").valueStream().anyMatch(type -> "reference".equals(type.asText())));
+        assertFalse(search.has("query"));
+        JsonNode get = knowledge.get("get_scriptrunner_knowledge").path("inputSchema");
+        assertEquals(expectedKinds, get.at("/properties/kind/enum"));
+        java.util.Set<String> required = new java.util.HashSet<>();
+        get.path("required").forEach(field -> required.add(field.asText()));
+        assertEquals(java.util.Set.of("kind", "target", "kbVersion", "ids"), required);
+        assertEquals(5, get.at("/properties/ids/maxItems").asInt());
+    }
+
+    @Test
     public void aToolResultIsTheJsonOfTheServiceAnswerAsTextAndNotAnError() throws Exception {
         JsonNode result = call("list_projects", "{\"query\":\"a\"}").get("result");
 

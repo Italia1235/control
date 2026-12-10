@@ -213,4 +213,58 @@ final class ValidatorFixtures {
             throw new IllegalStateException(e);
         }
     }
+
+    /** A ScriptRunner custom-script validator: its note holds a secret that must be redacted, its script must never be shown. */
+    static final String SR_OTHER = "<validator name=\"\" type=\"class\">"
+            + "<arg name=\"FIELD_NOTES\">Budget check; password=hunter2</arg>"
+            + "<arg name=\"FIELD_SCRIPT_FILE_OR_SCRIPT\">{\"script\":\"throw new Exception('TOP-SECRET-SCRIPT')\"}</arg>"
+            + "<arg name=\"canned-script\">com.onresolve.scriptrunner.canned.jira.workflow.validators.CustomScriptValidator</arg>"
+            + "<arg name=\"class.name\">" + RequiredFieldsDescriptor.CLASS_NAME + "</arg></validator>";
+
+    /**
+     * Removal fixture, steps 1 Open(1), 2 Review(3), 3 Done(5); positions count from 1. Transitions:
+     * 1 initial Create [REQUIRED SP+X, Jira]; 31 global Reopen [REQUIRED SP, OTHER]; 41 common Close [REQUIRED SP];
+     * 21 Done screen 9 [REQUIRED SP+X, COMMENT_REQUIRED, OTHER]; 22 Partial [REQUIRED SP+X];
+     * 23 Twice [REQUIRED SP, REQUIRED X+SP]; 24 Conditional [conditional REQUIRED SP];
+     * 25 Mixed [REQUIRED SP, conditional REQUIRED SP+Y, OTHER]; 26 Odd [not captured FieldRequired, REQUIRED SP];
+     * 27 Gone [REQUIRED of a field that Jira no longer has]; 28 Placed screen 9 [REQUIRED SP, Jira];
+     * 29 Broken no screen [COMMENT_REQUIRED, REQUIRED SP]; 30 Twin same validators as 22 on another transition.
+     */
+    static WorkflowDescriptor removalWorkflow() {
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + DTD + "\n<workflow>"
+                + "<meta name=\"jira.description\">Removal</meta>"
+                + "<initial-actions><action id=\"1\" name=\"Create\"><validators>"
+                + required(ID_3, "customfield_SP|||customfield_X", "") + JIRA_PERMISSION
+                + "</validators><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\">"
+                + "<post-functions>" + EditFixtures.fn("com.atlassian.jira.workflow.function.issue.IssueCreateFunction")
+                + REINDEX + "</post-functions></unconditional-result></results></action></initial-actions>"
+                + "<global-actions>" + action(31, "Reopen", 1, "", "", required(ID_1, "customfield_SP", "") + SR_OTHER)
+                + "</global-actions>"
+                + "<common-actions>" + action(41, "Close", 1, "<meta name=\"jira.fieldscreen.id\">7</meta>", "",
+                required(ID_3, "customfield_SP", "")) + "</common-actions>"
+                + "<steps>"
+                + "<step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta><actions>"
+                + action(11, "Start", 2, "", "", "") + "</actions></step>"
+                + "<step id=\"2\" name=\"Review\"><meta name=\"jira.status.id\">3</meta><actions><common-action id=\"41\"/>"
+                + action(21, "Done", 3, "<meta name=\"jira.fieldscreen.id\">9</meta>", "",
+                required(ID_1, "customfield_SP|||customfield_X", "") + commentRequired(ID_2) + SR_OTHER)
+                + action(22, "Partial", 3, "", "", required(ID_1, "customfield_SP|||customfield_X", ""))
+                + action(23, "Twice", 3, "", "", required(ID_1, "customfield_SP", "") + required(ID_2, "customfield_X|||customfield_SP", ""))
+                + action(24, "Conditional", 3, "", "", required(ID_1, "customfield_SP", "issue.priority"))
+                + action(25, "Mixed", 3, "", "", required(ID_1, "customfield_SP", "")
+                + required(ID_2, "customfield_SP|||customfield_Y", "issue.priority") + SR_OTHER)
+                + action(26, "Odd", 3, "", "", REQUIRED_WITH_EXTRA_ARG + required(ID_1, "customfield_SP", ""))
+                + action(27, "Gone", 3, "", "", required(ID_1, "customfield_gone", ""))
+                + action(28, "Placed", 3, "<meta name=\"jira.fieldscreen.id\">9</meta>", "", required(ID_1, "customfield_SP", "") + JIRA_PERMISSION)
+                + action(29, "Broken", 3, "", "", commentRequired(ID_1) + required(ID_2, "customfield_SP", ""))
+                + action(30, "Twin", 3, "", "", required(ID_1, "customfield_SP|||customfield_X", ""))
+                + "</actions></step>"
+                + "<step id=\"3\" name=\"Done\"><meta name=\"jira.status.id\">5</meta></step>"
+                + "</steps></workflow>";
+        try {
+            return WorkflowUtil.convertXMLtoWorkflowDescriptor(xml);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
 }

@@ -28,7 +28,7 @@ The model only decides which tool to call; the client makes the call. The Jira t
 - Jira 10.3.x, Java 17. Tested on single-node Jira; Jira 9 and clustered Data Center have not been tested.
 - A Jira administrator account with Personal Access Tokens enabled.
 - An MCP client with Streamable HTTP transport and custom headers (Claude Code, Cursor, VS Code, omp; Claude Desktop via `mcp-remote`).
-- Optional: ScriptRunner for Jira — for validators and the project role condition; Jira Service Management with Assets — for Assets fields.
+- Optional: ScriptRunner for Jira — for validators, the project role and user conditions; Jira Service Management with Assets — for Assets fields.
 
 The user-facing texts are in Russian: tool titles shown by the client and parts of the preview texts. Tool descriptions and model rules are in English.
 
@@ -36,12 +36,34 @@ The user-facing texts are in Russian: tool titles shown by the client and parts 
 
 > Start with a staging Jira. The plugin changes live configuration and there is no undo.
 
-1. **Install the plugin.** Get the JAR from [Releases](https://github.com/Italia1235/control/releases) or build it (requires the Atlassian SDK, see [For developers](#for-developers)): `atlas-mvn package` → `target/control-<version>.jar`. In Jira: Administration → Manage apps → Upload app.
+1. **Install the plugin.** Download `control-<version>.jar` from [Releases](https://github.com/Italia1235/control/releases) or [build it from source](#building-from-source). In Jira: Administration → Manage apps → Upload app.
 2. **Create a token.** Administrator profile → Personal Access Tokens → Create token. Set an expiry date.
 3. **Connect your client** (below).
 4. **Check:** ask "which workflows does project X use?" — this only reads.
 
 MCP endpoint: `<Jira base URL>/rest/control/1.0/mcp`, including the context path (for example `https://jira.example.com/rest/control/1.0/mcp`, or locally `http://localhost:2990/jira/rest/control/1.0/mcp`). Only `Authorization: Bearer <PAT>` is accepted: browser cookies and Basic auth get 401, a foreign `Origin` gets 403.
+
+## Building from source
+
+You need JDK 17 and Maven 3.9 or newer; the Atlassian SDK is not required for the build. The first build needs network access: `.mvn/maven.config` points Maven at `.mvn/settings.xml` with Maven Central and the Atlassian public repository.
+
+```bash
+git clone https://github.com/Italia1235/control.git
+cd control
+mvn -DskipTests package
+```
+
+The installable plugin is `target/control-<version>.jar` in the repository root. Upload this file: it already contains the other modules and libraries. Do not upload `control-common-*.jar` or `control-scriptrunner-*.jar` from the module directories, `target/obr/` or `*-tests.jar`. Without `-DskipTests` the same command runs the unit tests of all modules.
+
+The source is a Maven multi-module project; always build from the root:
+
+| Module | Contents |
+| --- | --- |
+| `control-common` | MCP server, tool registry, operations and journal, shared lookups |
+| `control-scriptrunner` | ScriptRunner knowledge base and the Groovy draft checker |
+| `control` | the Jira plugin itself: domain tools (sources in the root `src/`), packaging of the single JAR |
+
+To check the JAR you built: `mvn -o -q test -pl control -am -Dtest=PluginPackagingTest -Dsurefire.failIfNoSpecifiedTests=false -Dcontrol.packagedJar=$PWD/target/control-<version>.jar`.
 
 ## Connecting a client
 
@@ -98,7 +120,7 @@ The Claude.ai and ChatGPT web connectors will not work: they need a public URL w
 
 ## What you can ask for
 
-Example requests; all 49 tools are listed in [TOOLS.md](TOOLS.md).
+Example requests; all 57 tools are listed in [TOOLS.md](TOOLS.md).
 
 | Area | Examples |
 | --- | --- |
@@ -110,7 +132,8 @@ Example requests; all 49 tools are listed in [TOOLS.md](TOOLS.md).
 | Required fields and field configurations | "Make Severity required in PAY" · "Give PAY its own field configuration" |
 | Workflows | "Create a workflow from this diagram (or photo)" · "Assign it to the project" · "Give PAY its own copy of the shared workflows" · "Require a comment on the Done transition" |
 | Statuses | "Rename a status / change its category" |
-| Reading | "Which screens and workflows does PAY use?" |
+| Reading | "Which screens and workflows does PAY use?" · "Find the comment screen" · "Which priorities does PAY have?" |
+| ScriptRunner | "Write a listener that links a new MIG issue to its duplicate" · "Check this post-function script" — the model drafts Groovy with verified HAPI cards and checks it; you install the script yourself |
 
 ## How changes work
 
@@ -143,7 +166,7 @@ Manage apps → Control → **Audit** (`/plugins/servlet/control/applies`, admin
 - **No undo.** Created objects are removed by hand; the `report` block of the result lists what was created and what was reused. The "Rollback requested" field in Audit belongs to an internal rollback mechanism that is not available through MCP.
 - **Shared schemes.** Changing a shared scheme, workflow or context affects every project that uses it. The preview names those projects; to change one project only, first give it its own copy (`clone_project_*`).
 - **Global objects.** Issue types, statuses and resolutions are global: a change is visible to every project.
-- **Workflow rules** — only the supported ones: required fields, comment, group condition (built into Jira) and project role condition, resolution (built-in post functions). Validators and the role condition require ScriptRunner. Arbitrary scripts and post functions are not supported. An active workflow is changed through a draft; publishing is a separate step.
+- **Workflow rules** — only the supported ones: required fields, comment, group, project role, user, reporter/assignee and hidden-transition conditions, a set of Jira's built-in post functions, resolution. Existing validators, conditions and post functions can be removed one by one. Validators and the role and user conditions require ScriptRunner. Arbitrary scripts are not installed: the ScriptRunner tools only help write and check them. An active workflow is changed through a draft; publishing is a separate step.
 - **Assets** — only the Assets object field type; requires Jira Service Management and at least one object schema.
 - **Plugin storage** (Active Objects) has not been tested on Oracle, SQL Server or MySQL.
 - **Do not upgrade the plugin while operations are running.**
@@ -162,12 +185,12 @@ Manage apps → Control → **Audit** (`/plugins/servlet/control/applies`, admin
 
 ## For developers
 
-- Java 17, Atlassian SDK 9.1.1, Node.js 20.6+ for evals (`--env-file`). `atlas-run` starts Jira 10.3 with the plugin and JSM at `http://localhost:2990/jira` (admin/admin). The first run needs network access (repositories in `.mvn/settings.xml`); afterwards `atlas-run -o` works offline.
-- `atlas-mvn test` runs the unit tests. To check a built JAR: `atlas-mvn -o -q test -Dtest=PluginPackagingTest -Dcontrol.packagedJar=target/control-<version>.jar`.
+- Java 17, Maven 3.9+ ([Building from source](#building-from-source)), Node.js 20.6+ for evals (`--env-file`). For a local Jira you also need the Atlassian SDK 9.1.1: from the repository root run `atlas-mvn -DskipTests install`, then `atlas-mvn -pl control com.atlassian.maven.plugins:jira-maven-plugin:9.1.1:run` starts Jira 10.3 with JSM and Control at `http://localhost:2990/jira` (admin/admin). The first run needs network access; add `-o` once the artifacts are cached.
+- `mvn test` runs the unit tests of all modules; one class: `mvn -q test -pl control -am -Dtest=<Class> -Dsurefire.failIfNoSpecifiedTests=false`.
 - GitHub Actions builds and checks the installable plugin JAR, then publishes it as the `control-jar` workflow artifact; the separate `-tests.jar` is excluded.
-- Wired tests run only against a disposable Jira: `-Dcontrol.wired.tests.enabled=true` on the Jira JVM, then `atlas-mvn com.atlassian.maven.plugins:jira-maven-plugin:9.1.1:remote-test -Dserver=localhost -Dhttp.port=2990 -Dcontext.path=/jira`.
+- Wired tests run only against a disposable Jira: `-Dcontrol.wired.tests.enabled=true` on the Jira JVM, then `atlas-mvn -pl control com.atlassian.maven.plugins:jira-maven-plugin:9.1.1:remote-test -Dserver=localhost -Dhttp.port=2990 -Dcontext.path=/jira`.
 - Model behavior is checked by [evals/offline](evals/offline/README.md) (free, deterministic) and [evals/live](evals/live/README.md) (LLM-to-LLM dialogues against a running Jira, paid).
-- Tool descriptions and model rules: `src/main/resources/llm/`. Clients receive them on connect, after the JAR is rebuilt and uploaded.
+- Tool descriptions and model rules are in `src/main/resources/llm/`, ScriptRunner tool descriptions and knowledge in `control-scriptrunner/src/main/resources/llm/scriptrunner/`. Clients receive the catalog on connect, after the JAR is rebuilt and uploaded.
 - Internals: [howitworks/](howitworks/). Release history: [Versions.md](Versions.md).
 
 ## License

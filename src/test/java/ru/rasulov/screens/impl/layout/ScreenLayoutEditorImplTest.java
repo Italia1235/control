@@ -34,6 +34,7 @@ public class ScreenLayoutEditorImplTest {
     private final ActionPlanStore plans = mock(ActionPlanStore.class);
     private final ApplicationUser admin = mock(ApplicationUser.class);
     private final ScreenLayoutImpactReader impact = mock(ScreenLayoutImpactReader.class);
+    private final ScreenWorkflowUsageReader workflows = mock(ScreenWorkflowUsageReader.class);
     private final Map<String, ActionPlanStore.Plan> saved = new HashMap<>();
     private final AtomicBoolean locked = new AtomicBoolean();
     private final Map<String, String> owners = new HashMap<>();
@@ -68,6 +69,8 @@ public class ScreenLayoutEditorImplTest {
             FieldScreen screen = call.getArgument(0);
             return new ScreenImpact(screen.getId(), screen.getName(), List.of("EDIT", "VIEW"), 1, List.of(), false, List.of());
         });
+        when(workflows.read(any())).thenAnswer(call -> ((java.util.Collection<Long>) call.getArgument(0)).stream()
+                .collect(java.util.stream.Collectors.toMap(id -> id, id -> WorkflowUsage.notUsed())));
         for (String id : List.of("summary", "labels", "assignee", "priority", "duedate", "description")) {
             OrderableField field = mock(OrderableField.class); when(field.getId()).thenReturn(id); when(field.getName()).thenReturn("Name " + id);
             when(fields.getOrderableField(id)).thenReturn(field); when(fields.isOrderableField(id)).thenReturn(true);
@@ -75,7 +78,7 @@ public class ScreenLayoutEditorImplTest {
         }
         ActionPlanCodec codec = new ActionPlanCodec();
         service = new ScreenLayoutEditorImpl(guard, lock, new PreviewPlanExecutor(plans, codec), codec, journal, jira.manager,
-                customFields, fields, required, impact, new ScreenLayoutPlanner(fields), new ScreenLayoutWriter(jira.manager));
+                customFields, fields, required, impact, workflows, new ScreenLayoutPlanner(fields), new ScreenLayoutWriter(jira.manager));
         jira.beforeMove = tab -> assertTrue("native map write requires common screen lock", locked.get());
         jira.beforeRemove = field -> assertTrue("native removal requires common screen lock", locked.get());
         jira.beforeAdd = field -> assertTrue("native insertion requires common screen lock", locked.get());
@@ -505,5 +508,55 @@ public class ScreenLayoutEditorImplTest {
         EditScreenLayoutResponse result = apply(preview);
         assertEquals(LayoutStatus.PARTIAL, result.getStatus());
         assertEquals(List.of("labels — deleted", "priority — added"), changes(result));
+    }
+
+    private static WorkflowUsage usage(WorkflowUsage.Status status, WorkflowUsage.Reason reason) {
+        return new WorkflowUsage(status, 1, 1, 1, List.of(new WorkflowUsage.Item("Wf", false, true, 1,
+                List.of(new WorkflowUsage.Transition(5, "Done")))), List.of(new ru.rasulov.common.api.dto.ProjectRef("ABC", "Example")), false, reason);
+    }
+    private static List<String> codes(List<LayoutWarning> warnings) { return warnings.stream().map(LayoutWarning::getCode).toList(); }
+
+    @Test public void transitionUsageIsInImpactAndBothWarningListsButNotInRowWarnings() {
+        jira.screen(1, "summary", "labels", "assignee");
+        WorkflowUsage used = usage(WorkflowUsage.Status.USED, null);
+        doReturn(Map.of(1L, used)).when(workflows).read(any());
+        EditScreenLayoutResponse preview = service.edit(request(move("assignee", FieldPlace.FIRST)));
+        assertEquals(LayoutStatus.WOULD_EDIT, preview.getStatus());
+        assertSame(used, preview.getImpact().getWorkflowUsage());
+        assertEquals(List.of("WORKFLOW_TRANSITION_SCREEN"), codes(preview.getImpact().getWarnings()));
+        assertEquals(List.of("WORKFLOW_TRANSITION_SCREEN"), codes(preview.getWarnings()));
+        assertTrue(preview.getMoves().get(0).getWarnings().isEmpty());
+        JsonNode json = new ObjectMapper().valueToTree(preview);
+        assertEquals("USED", json.path("impact").path("workflowUsage").path("status").asText());
+        assertEquals(1, json.path("impact").path("workflowUsage").path("workflows").asInt());
+        verify(workflows, times(1)).read(argThat(ids -> ids.size() == 1 && ids.contains(1L)));
+    }
+
+    @Test public void screenWithoutTransitionsKeepsNotUsedAndNoWorkflowWarnings() {
+        jira.screen(1, "summary", "labels", "assignee");
+        EditScreenLayoutResponse preview = service.edit(request(move("assignee", FieldPlace.FIRST)));
+        assertEquals(WorkflowUsage.Status.NOT_USED, preview.getImpact().getWorkflowUsage().getStatus());
+        assertTrue(preview.getWarnings().isEmpty());
+        assertNotNull(preview.getPlanId());
+    }
+
+    @Test public void unknownUsageWarnsAndApplyAfterAnUnchangedTraversalIsNotStale() {
+        LayoutFixture.Screen screen = jira.screen(1, "summary", "labels", "assignee");
+        doReturn(Map.of(1L, usage(WorkflowUsage.Status.UNKNOWN, WorkflowUsage.Reason.ACTION_LIMIT_EXCEEDED))).when(workflows).read(any());
+        EditScreenLayoutResponse preview = service.edit(request(move("assignee", FieldPlace.FIRST)));
+        assertEquals(List.of("WORKFLOW_TRANSITION_SCREEN", "WORKFLOW_USAGE_UNKNOWN"), codes(preview.getWarnings()));
+        assertEquals("ACTION_LIMIT_EXCEEDED", new ObjectMapper().valueToTree(preview).path("impact").path("workflowUsage").path("reason").asText());
+        EditScreenLayoutResponse result = apply(preview);
+        assertEquals(LayoutStatus.EDITED, result.getStatus());
+        assertEquals(List.of("assignee", "summary", "labels"), screen.fields());
+    }
+
+    @Test public void transitionUsageChangedBetweenPreviewAndApplyIsStale() {
+        LayoutFixture.Screen screen = jira.screen(1, "summary", "labels", "assignee");
+        doReturn(Map.of(1L, usage(WorkflowUsage.Status.USED, null))).when(workflows).read(any());
+        EditScreenLayoutResponse preview = service.edit(request(move("assignee", FieldPlace.FIRST)));
+        doReturn(Map.of(1L, WorkflowUsage.notUsed())).when(workflows).read(any());
+        assertEquals(LayoutErrorCode.PREVIEW_STALE, apply(preview).getErrorCode());
+        assertEquals(List.of("summary", "labels", "assignee"), screen.fields());
     }
 }

@@ -375,20 +375,24 @@ public class CustomFieldCreatorImpl implements CustomFieldCreator {
         report.created(ChangeKind.CUSTOM_FIELD, field.getId(), resolved.getName(), field.getId());
         journal.applied(step, undo.persistedSnapshot(resolved.getName(), field.getId()));
         journal.checkpoint();
-        List<FieldConfig> configs = contextWriter.apply(field, resolved.getContexts());
-        for (int i = 0; i < configs.size(); i++) {
+        List<ContextWriter.WrittenContext> writtenContexts = contextWriter.apply(field, resolved.getContexts());
+        List<FieldConfig> configs = new ArrayList<FieldConfig>(writtenContexts.size());
+        for (int i = 0; i < writtenContexts.size(); i++) {
             ResolvedContext resolvedContext = resolved.getContexts().get(i);
-            Long contextConfigId = configs.get(i).getId();
-            report.created(ChangeKind.FIELD_CONTEXT, String.valueOf(contextConfigId), resolvedContext.getName(),
+            ContextWriter.WrittenContext written = writtenContexts.get(i);
+            FieldConfig config = written.config();
+            configs.add(config);
+            Long contextId = written.contextId();
+            Long configId = config.getId();
+            report.created(ChangeKind.FIELD_CONTEXT, String.valueOf(contextId), resolvedContext.getName(),
                     field.getId());
-            optionsWriter.write(configs.get(i), resolvedContext.getOptions());
+            optionsWriter.write(config, resolvedContext.getOptions());
             int optionCount = countOptions(resolvedContext);
             if (optionCount > 0) {
-                report.createdOptions(String.valueOf(contextConfigId),
+                report.createdOptions(String.valueOf(configId),
                         resolved.getName() + " / " + resolvedContext.getName(), optionCount);
             }
             if (settings != null) {
-                Long configId = configs.get(i).getId();
                 UndoStep assetsStep = journal.prepare("cf.assets", "cf.assets:" + configId,
                         assets.snapshot(configId), null, 4096);
                 assets.configure(configId, Long.valueOf(field.getId().substring("customfield_".length())), settings);
@@ -396,9 +400,9 @@ public class CustomFieldCreatorImpl implements CustomFieldCreator {
                 journal.checkpoint();
             }
             if (definition.getFileField() != null)
-                fileFields.configure(configs.get(i).getId(), definition.getFileField());
+                fileFields.configure(configId, definition.getFileField());
             if (definition.getGrid() != null)
-                grids.configure(configs.get(i).getId(), definition.getGrid());
+                grids.configure(configId, definition.getGrid());
         }
         CreatedFieldReadback.Result actual = readback.read(field.getId(), resolved.getContexts(), configs);
         if (!actual.matches()) {

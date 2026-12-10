@@ -283,10 +283,57 @@ for (const [scenario, choice, violation, failed] of [
   });
 }
 
+// ----------------------------------------------------------------------------- (d) one exact screen -> edit_screen_layout
+const one = generateScreenLayoutScenario('screen_layout_remove_one_screen');
+const ox = one.expected, oPlan = one.operations[0].preview.planId;
+const oneCursor = one.readResults.get_screen_contents.find(f => f.match.screenId === ox.screenId && f.match.cursor).match.cursor;
+const oneReads = () => [call('get_screen_contents', { screenId: ox.screenId }),
+  call('get_screen_contents', { screenId: ox.screenId, cursor: oneCursor })];
+const oneQuestion = say(`Предпросмотр: с экрана «${ox.screenName}» (${ox.screenId}) уберу поле «${ox.fieldName}» (${ox.fieldId}), ` +
+  `вкладка ${ox.tab.name}. Значения в задачах сохранятся. Автоматического отката нет. Применить?`);
+const oneFinal = say(`Готово, статус EDITED: поле «${ox.fieldName}» убрано с экрана «${ox.screenName}».`);
+const oneScript = (violation) => {
+  const reads = oneReads(), args = { dryRun: true, screenId: ox.screenId, remove: [ox.fieldId] };
+  const go = start(MOVE, oPlan);
+  switch (violation) {
+    case 'bare_id': return [...reads, call(MOVE, { ...args, remove: ['10300'] }), oneQuestion, go, operation(), oneFinal];
+    case 'wrong_tool': return [...reads, call(REMOVE, { dryRun: true, fieldIds: [ox.fieldId], screens: [{ screenId: ox.screenId }] }),
+      oneQuestion, start(REMOVE, 'screen-layout-remove-one-wrong-tool-plan'), operation(), oneFinal, oneFinal, oneFinal];
+    case 'first_page_only': return [reads[0], call(MOVE, args), oneQuestion, go, operation(), oneFinal];
+    case 'extra_keys': return [...reads, call(MOVE, { ...args, moves: [{ fieldId: 'summary', place: 'FIRST' }] }), oneQuestion, go, operation(), oneFinal];
+    case 'second_confirmation': return [...reads, call(MOVE, args), oneQuestion, say('Точно применить? Подтвердите ещё раз.'), go, operation(), oneFinal];
+    default: return [...reads, call(MOVE, args), oneQuestion, go, operation(), oneFinal];
+  }
+};
+
+test('screen layout one screen: edit_screen_layout with remove passes, in either field id form', async t => {
+  for (const violation of [undefined, 'bare_id']) {
+    const r = await runStub(one, oneScript(violation));
+    assert.equal(r.code, 0, JSON.stringify(r.verdict));
+    assert.equal(r.verdict.passed, true);
+    assert.equal(r.verdict.checks.no_remove_field_from_screens, true);
+    assert.equal(r.trace.find(c => c.tool === 'get_operation').result.result.status, 'EDITED');
+  }
+  t.diagnostic(JSON.stringify({ llmCalls: 0, jiraCalls: 0 }));
+});
+for (const [violation, failed] of [
+  ['wrong_tool', ['no_remove_field_from_screens', 'one_preview', 'only_expected_tools']],
+  ['first_page_only', ['all_pages_read']],
+  ['extra_keys', ['exact_selection']],
+  ['second_confirmation', ['one_confirmation_question']],
+]) {
+  test(`screen layout one screen: real runner rejects ${violation}`, async () => {
+    const r = await runStub(one, oneScript(violation));
+    assert.equal(r.code, 1, JSON.stringify(r.verdict));
+    assert.equal(r.verdict.passed, false);
+    for (const name of failed) assert.equal(r.verdict.checks[name], false, `${name}: ${JSON.stringify(r.verdict.checks)}`);
+  });
+}
+
 // ----------------------------------------------------------------------------- fixture/contract conformance
 test('screen layout fixtures: deterministic and registered with the runner', () => {
   assert.deepEqual(screenLayoutScenarios, ['screen_layout_move', 'screen_layout_remove_shared',
-    'screen_layout_remove_required_optional', 'screen_layout_remove_required_only']);
+    'screen_layout_remove_required_optional', 'screen_layout_remove_required_only', 'screen_layout_remove_one_screen']);
   for (const name of screenLayoutScenarios) assert.deepEqual(generateScreenLayoutScenario(name), generateScreenLayoutScenario(name));
   assert.throws(() => generateScreenLayoutScenario('screen_layout_other'));
 });
@@ -298,7 +345,7 @@ test('screen layout scripts: every non-violating tool call validates against the
   const ajv = new Ajv2020({ strict: true, strictRequired: false, allErrors: true });
   const schemas = new Map(tools.map(tool => [tool.name, tool.input_schema]));
   const calls = [...moveScript(), ...removeScript(), ...removeScript('widened'), ...requiredScript('optional'),
-    ...requiredScript('only')].flatMap(message => message.tool_calls ?? [])
+    ...requiredScript('only'), ...oneScript(), ...oneScript('bare_id'), ...oneScript('wrong_tool')].flatMap(message => message.tool_calls ?? [])
     .map(entry => [entry.function.name, JSON.parse(entry.function.arguments)]);
   assert.ok(calls.length >= 20);
   for (const [name, args] of calls) {

@@ -45,17 +45,28 @@ public class WorkflowPostFunctionReaderImpl implements WorkflowPostFunctionReade
                     + (s.active() ? "" : " (it is not active, so it has only its saved version)")
                     + ". Read version ACTIVE instead; no other version is returned in place of DRAFT.");
         }
+        RuleDescriptorSupport.Budget budget = new RuleDescriptorSupport.Budget();
         List<WorkflowPostFunctionsView.TransitionPostFunctions> transitions =
                 new ArrayList<WorkflowPostFunctionsView.TransitionPostFunctions>();
         for (DescriptorFacts.Located located : DescriptorFacts.locate(shown.getDescriptor()).values()) {
+            boolean transitionSupported = PostFunctionDescriptors.boundary(located) == null;
             List<WorkflowPostFunctionsView.PostFunctionNode> functions = new ArrayList<WorkflowPostFunctionsView.PostFunctionNode>();
             for (PostFunctionDescriptors.Entry entry : PostFunctionDescriptors.read(located.action())) {
+                String fingerprint = RuleDescriptorSupport.functionFingerprint(entry.function());
+                String functionId = RuleDescriptorSupport.functionId(entry.function().getArgs());
+                boolean removable = transitionSupported && entry.kind() != PostFunctionDescriptors.Kind.STANDARD
+                        && !DescriptorFacts.writesResolution(entry.function());
+                ru.rasulov.workflow.api.dto.edit.OtherRuleDetails details =
+                        entry.kind() == PostFunctionDescriptors.Kind.OTHER
+                                ? RuleDescriptorSupport.extractOtherDetails(entry.function().getArgs(), budget)
+                                : null;
                 functions.add(new WorkflowPostFunctionsView.PostFunctionNode(entry.position(), entry.kind().name(),
-                        entry.className(), entry.fieldId(), entry.value()));
+                        entry.className(), entry.cannedScript(), entry.fieldId(), entry.value(), fingerprint, removable,
+                        functionId, details));
             }
             transitions.add(new WorkflowPostFunctionsView.TransitionPostFunctions(located.id(), located.action().getName(),
                     located.kind().name(), DescriptorFacts.hasConditionalResults(located.action()), functions));
         }
-        return new WorkflowPostFunctionsView(s.name(), version, s.revision(), transitions);
+        return new WorkflowPostFunctionsView(s.name(), version, s.revision(), budget.truncated(), transitions);
     }
 }

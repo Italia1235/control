@@ -41,7 +41,7 @@ public class LookupServiceTest {
         IssueType bug = issueType("10004", "Bug", false);
         Project shop = project(2, "SHOP", "Webshop", bug);
         Project pay = project(1, "PAY", "Payments", bug, issueType("10002", "Task", false));
-        Project hr = project(3, "HR", "People and payroll");
+        Project hr = project(3, "HRX", "People and payroll");
         when(w.projectManager.getProjects()).thenReturn(Arrays.asList(shop, pay, hr));
 
         ProjectListResponse byName = w.lookup.listProjects("pay", null);
@@ -49,14 +49,14 @@ public class LookupServiceTest {
         ProjectListResponse all = w.lookup.listProjects(null, null);
 
         assertEquals(2, byName.getTotal());
-        assertEquals("HR", byName.getProjects().get(0).getKey());
+        assertEquals("HRX", byName.getProjects().get(0).getKey());
         assertEquals("PAY", byName.getProjects().get(1).getKey());
         assertFalse(byName.getProjects().get(1).isIssueTypesIncluded());
         assertEquals(2, byName.getProjects().get(1).getIssueTypesTotal());
         assertTrue(byName.getProjects().get(1).getIssueTypes().isEmpty());
         assertTrue(exact.getProjects().get(0).isIssueTypesIncluded());
         assertEquals(Arrays.asList("Bug", "Task"), exact.getProjects().get(0).getIssueTypes());
-        assertEquals(Arrays.asList("HR", "PAY", "SHOP"), keys(all));
+        assertEquals(Arrays.asList("HRX", "PAY", "SHOP"), keys(all));
     }
 
     @Test

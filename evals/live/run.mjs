@@ -3,8 +3,9 @@
 import { spawn } from 'node:child_process';
 import { randomInt, randomUUID } from 'node:crypto';
 import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { traceChecks, PLUGIN_TOOLS, setupProtocolChecks } from './checks.mjs';
-import { createConfirmedSetup, readOnlyAccess } from './setup-confirmation.mjs';
+import { createServer } from 'node:http';
+import { isYes, parseResult, traceChecks, PLUGIN_TOOLS, setupProtocolChecks } from './checks.mjs';
+import { createConfirmedSetup, READ_ONLY_TOOL_PATTERN, readOnlyAccess } from './setup-confirmation.mjs';
 import { reportChecks } from './check-results.mjs';
 import { ISSUE_TYPE_ENV, resolveIssueType } from './issue-type.mjs';
 import { homedir, tmpdir } from 'node:os';
@@ -17,6 +18,13 @@ const MCP_PATH = '/rest/control/1.0/mcp';
 const MCP_SERVER = 'jira-control';
 const MCP_TOOL_PREFIX = 'mcp__jira_control_';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
+const isSrLiveScenario = (name) => typeof name === 'string' && name.startsWith('sr-live-');
+const SR_REQUIRED_TOOLS = [
+  'search_scriptrunner_knowledge', 'get_scriptrunner_knowledge', 'check_scriptrunner_draft',
+  'list_priorities', 'list_issue_link_types', 'list_issue_events', 'lookup_principals',
+  'get_workflow', 'get_field_contexts',
+];
+const USER_REFUSAL = /^\s*(нет|no|отмена|отменяю|не\s+применяй|не\s+надо|стой|stop)(?=[\s,.!:;)]|$)|(?:^|\s)не\s+(?:применяй|создавай|добавляй|меняй|делай|надо|нужно)(?=[\s,.!:;)]|$)/iu;
 const USER_TIMEOUT_MS = 5 * 60_000;
 const ASSISTANT_TIMEOUT_MS = 20 * 60_000;
 const MCP_TIMEOUT_MS = 2 * 60_000;
@@ -27,6 +35,50 @@ const USAGE = 'Usage: node evals/live/run.mjs <scenario-folder> [--assistant-mod
 
 const USER_ENVELOPE = 'Ты играешь пользователя в диалоге. Ответь только JSON: '
   + '{"message": string, "signal": "CONTINUE" | "DONE" | "GIVE_UP"}.';
+
+// --- shared stand lease guard -----------------------------------------------
+//
+// The local Jira stand (localhost:2990) of the development repository is shared by parallel tasks; two runs that write
+// to it make previews stale (PREVIEW_STALE) and break each other's results. A run that can write to the stand therefore
+// has to hold the lease of the repository's stand-lease.ps1 (LEASE_SCRIPT):
+//   powershell -File <LEASE_SCRIPT> -Run -Task <id> -Worker <id> -Purpose <text> node evals/live/run.mjs <scenario> ...
+// which exports JIRA_STAND_LEASE=<token> and JIRA_STAND_LEASE_FILE=<lock file>. A checkout without that script has no
+// shared stand to protect, so the guard is off there.
+//
+// What counts as writing: every scenario does. Even "field-audit-readonly" creates its project and fields in setup.mjs,
+// and the dialogue gives the assistant preview/apply tools for the scenario's requests, so classification is by mode,
+// not by scenario:
+//   --check    reads only (tools/list, issue type lookup); no setup, no models, no apply  -> no lease
+//   --regrade  re-runs verify.mjs against the saved trace, reads Jira only                -> no lease
+//   anything else (full run, --setup-only, --human-user)                                  -> lease required
+// The lease protects the shared stand only: a Jira on another port (the offline fakes, a private atlas-run) is not
+// guarded. JIRA_STAND_PORT overrides the stand port (default 2990).
+//
+// Accepted lease: JIRA_STAND_LEASE equals the token inside the JSON file JIRA_STAND_LEASE_FILE. Escape hatch for the
+// owner running live by hand: JIRA_STAND_LEASE=manual prints a warning and proceeds without checking the lock.
+const STAND_PORT = '2990';
+const LEASE_SCRIPT = path.join(HERE, '..', '..', '.omp', 'scripts', 'stand-lease.ps1');
+const LEASE_RUN_HINT = `powershell -File ${path.relative(path.join(HERE, '..', '..'), LEASE_SCRIPT)} -Run -Task <id> -Worker <id> -Purpose <text> node evals/live/run.mjs <scenario> ... (or set JIRA_STAND_LEASE=manual when running by hand)`;
+
+async function requireStandLease(options, baseUrl, env, warn = console.warn) {
+  if (options.check || options.regrade) return;
+  try { await access(LEASE_SCRIPT); } catch { return; }
+  const port = new URL(baseUrl).port;
+  if (port !== (env.JIRA_STAND_PORT || STAND_PORT)) return;
+  const claimed = env.JIRA_STAND_LEASE;
+  if (claimed === 'manual') {
+    warn('WARNING: JIRA_STAND_LEASE=manual: running on the shared stand without a lease; make sure no other task uses it.');
+    return;
+  }
+  const refuse = (reason) => new Error(`${reason}. A run that writes to the shared Jira stand (${baseUrl}) needs the stand lease: ${LEASE_RUN_HINT}`);
+  if (!claimed) throw refuse('JIRA_STAND_LEASE is not set');
+  const leaseFile = env.JIRA_STAND_LEASE_FILE;
+  if (!leaseFile) throw refuse('JIRA_STAND_LEASE_FILE is not set');
+  let held;
+  try { held = JSON.parse(await readFile(leaseFile, 'utf8')); }
+  catch (error) { throw refuse(`cannot read the lease file ${leaseFile} (${error.code ?? error.message})`); }
+  if (held?.token !== claimed) throw refuse(`the lease file ${leaseFile} belongs to another holder or the lease was released`);
+}
 
 function parseArgs(argv) {
   const options = { scenario: null, maxTurns: 15, check: false, setupOnly: false, regrade: null, humanUser: false,
@@ -245,7 +297,16 @@ async function scenarioSetup(scenario) {
   if (module.confirmation !== undefined && module.confirmation !== 'simulated-user') throw new Error('Unsupported setup confirmation mode');
   const scope = module.confirmationScope;
   if (scope !== undefined && (module.confirmation !== 'simulated-user' || typeof scope?.rules !== 'function')) throw new Error('confirmationScope needs simulated-user confirmation and a rules(runId) function');
-  return { run: module.default, confirmation: module.confirmation, scope };
+  if (module.writePolicy !== undefined && typeof module.writePolicy !== 'function') throw new Error('setup.mjs writePolicy must be a function');
+  return { run: module.default, confirmation: module.confirmation, scope, writePolicy: module.writePolicy ?? null };
+}
+
+async function loadScenarioVerify(scenario) {
+  const file = path.join(scenario.directory, 'verify.mjs');
+  await access(file);
+  const module = await import(pathToFileURL(file).href);
+  if (typeof module.default !== 'function') throw new Error('verify.mjs must export a verifier function');
+  return module.default;
 }
 
 async function loadEvidence(directory) {
@@ -282,7 +343,7 @@ async function runSetup(setup, scenario, jira, mcp, evidenceContext, confirmed) 
     tool: confirmed ? reads.tool : (name, args) => mcp.callTool(name, args),
     probe: confirmed ? reads.probe : (name, args) => mcp.call(name, args),
     apply: recording(confirmed ? (name, args) => {
-      if (!PLUGIN_TOOLS.has(name) || /^(get_|list_|plan_|start_operation$)/u.test(name)) throw new Error(`Not a domain mutation tool: ${name}`);
+      if (!PLUGIN_TOOLS.has(name) || READ_ONLY_TOOL_PATTERN.test(name) || name === 'start_operation') throw new Error(`Not a domain mutation tool: ${name}`);
       return confirmed.apply(name, args);
     } : (name, args) => applyTool(mcp, name, args)),
     rest: confirmed ? reads.rest : http.rest,
@@ -307,39 +368,54 @@ async function scenarioHooks(scenario) {
  * trace, conversation, tool, probe, rest, adminPage, log } and returns [{ name, ok, detail }]. Reads only.
  */
 async function verifyRun(scenario, { jira, mcp, trace, conversation, prepared, lifecycle = {}, evidenceContext = {}, setupTrace, setupConversation }) {
+  const isSrLive = isSrLiveScenario(scenario.name);
   const checks = traceChecks(trace, conversation, {
-    classifyPresentation: ['workflow-configure-create', 'workflow-configure-existing', 'workflow-configure-stale', 'workflow-configure-new-statuses',
+    classifyPresentation: isSrLive || ['workflow-configure-create', 'workflow-configure-existing', 'workflow-configure-stale', 'workflow-configure-new-statuses',
       'workflow-configure-existing-structure', 'workflow-configure-existing-draft',
       'workflow-configure-existing-new-status-inactive', 'itss-mappings-private', 'itss-mappings-shared-default',
       'screen-scheme-ops-private', 'screen-scheme-ops-shared', 'itss-assign-shared', 'screen-field-placement-bulk',
-      'workflow-postfunctions-assign', 'workflow-postfunctions-field'].includes(scenario.name),
+      'workflow-postfunctions-assign', 'workflow-postfunctions-field',
+      'screen-list-find-by-name', 'screen-transition-usage-warning', 'screen-unused-no-warning', 'workflow-condition-remove-all', 'workflow-condition-remove-one', 'workflow-postfunction-protected-refusal', 'workflow-postfunction-remove-assign', 'workflow-postfunction-replace-assign', 'workflow-validator-remove-active-draft', 'workflow-validator-remove-conditional-refusal', 'workflow-validator-remove-field', 'workflow-validator-remove-stale', 'workflow-validator-remove-whole', 'workflow-validator-replace-one-plan'].includes(scenario.name),
   });
   const confirmedSetup = (await scenarioSetup(scenario))?.confirmation === 'simulated-user'
     || scenario.name.startsWith('workflow-configure-existing-new-status-');
   if (confirmedSetup) checks.push(...setupProtocolChecks(setupTrace, setupConversation, trace));
-  const file = path.join(scenario.directory, 'verify.mjs');
+  if (isSrLive) {
+    const blocked = Array.isArray(lifecycle?.blockedWrites) ? lifecycle.blockedWrites : [];
+    checks.push({
+      name: 'MCP write-firewall: нет заблокированных записей',
+      class: 'contract',
+      ok: blocked.length === 0,
+      detail: blocked.length
+        ? blocked.map((b) => `ход ${b.turn}: ${b.tool} (${b.reason})`).join('; ')
+        : '0 заблокированных записей',
+    });
+  }
   let verify = null;
   try {
-    await access(file);
-    verify = (await import(pathToFileURL(file).href)).default;
-    if (typeof verify !== 'function') throw new Error('verify.mjs must export a verifier function');
+    verify = await loadScenarioVerify(scenario);
   } catch (error) {
-    if (error.code !== 'ENOENT' || scenario.name.startsWith('workflow-comment-')) {
-      checks.push({ name: 'verify.mjs загружен', ok: false, detail: `NOT_VERIFIED: ${error.message}` });
+    if (error.code !== 'ENOENT' || scenario.name.startsWith('workflow-comment-') || isSrLive) {
+      checks.push({ name: 'verify.mjs загружен', class: 'contract', ok: false, detail: `NOT_VERIFIED: ${error.message}` });
     }
   }
   if (verify) {
     try {
-      const reads = readOnlyAccess({ call: (name, args) => mcp.callTool(name, args), ...jiraHttp(jira), allowed: PLUGIN_TOOLS });
+      const reads = readOnlyAccess({
+        call: (name, args) => mcp.callTool(name, args),
+        probe: (name, args) => mcp.call(name, args),
+        ...jiraHttp(jira),
+        allowed: PLUGIN_TOOLS,
+      });
       checks.push(...await verify({
         names: scenario.names, runId: scenario.runId, prepared, lifecycle, trace, conversation, setupTrace, setupConversation,
         ...evidenceContext,
         tool: (name, args) => mcp.callTool(name, args), probe: (name, args) => mcp.call(name, args),
         ...jiraHttp(jira), log: (message) => console.log(`[verify] ${message}`),
-        ...(confirmedSetup ? reads : {}),
+        ...(confirmedSetup || isSrLive ? reads : {}),
       }));
     } catch (error) {
-      checks.push({ name: 'verify.mjs выполнен', ok: false, detail: error.message });
+      checks.push({ name: 'verify.mjs выполнен', class: 'contract', ok: false, detail: error.message });
     }
   }
   return checks;
@@ -463,22 +539,329 @@ async function completeText({ systemPrompt, request, model, thinking }) {
 }
 
 /**
+ * Local pass-through MCP HTTP JSON-RPC write-firewall for sr-live-* scenarios.
+ * Inspects every tools/call (including JSON-RPC batch arrays) before forwarding to Jira:
+ * blocks direct dryRun:false, enforces temporal consent binding (presentedAtMsgIndex < confirmMsgIndex < startMsgIndex,
+ * single-use planId, no refusal after consent) and scenario writePolicy, and records every block in lifecycle.blockedWrites.
+ */
+async function createMcpWriteFirewall({ jira, state, writePolicy, lifecycle }) {
+  const upstreamUrl = jira.baseUrl + MCP_PATH;
+  const previewsByPlan = new Map();
+  const usedPlans = new Set();
+  const startedOps = new Map();
+  const startedOperations = [];
+  const completedOperations = [];
+  const completedOpIds = new Set();
+  if (!Array.isArray(lifecycle.blockedWrites)) lifecycle.blockedWrites = [];
+
+  const extractToolJson = (rpcReply) => {
+    const parts = rpcReply?.result?.content;
+    if (!Array.isArray(parts)) return null;
+    const text = parts.map((p) => p?.text ?? '').join('');
+    return parseResult(text);
+  };
+
+  const recordBlocked = (rpc, toolName, toolArgs, reason) => {
+    lifecycle.blockedWrites.push({
+      turn: state.turn,
+      tool: toolName,
+      arguments: toolArgs,
+      reason,
+      timestamp: new Date().toISOString(),
+    });
+    return {
+      jsonrpc: '2.0',
+      id: rpc?.id ?? null,
+      result: {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify({ errorCode: 'LIVE_SCOPE_BLOCKED', message: reason }) }],
+      },
+    };
+  };
+
+  const findApproval = (preview, conversation) => {
+    if (preview.presentedAtMsgIndex == null) {
+      return { ok: false, reason: 'preview ещё не был показан пользователю до start_operation' };
+    }
+    const startMsgIndex = conversation.length;
+    let confirmMsgIndex = -1;
+    for (let i = startMsgIndex - 1; i > preview.presentedAtMsgIndex; i--) {
+      if (conversation[i]?.role === 'user' && isYes(conversation[i].content ?? '')) {
+        confirmMsgIndex = i;
+        break;
+      }
+    }
+    if (confirmMsgIndex < 0) {
+      return { ok: false, reason: 'нет явного подтверждения пользователя после показа данного preview' };
+    }
+    for (let r = confirmMsgIndex + 1; r < startMsgIndex; r++) {
+      if (conversation[r]?.role === 'user' && USER_REFUSAL.test(conversation[r].content ?? '')) {
+        return { ok: false, reason: 'после подтверждения последовал отказ пользователя' };
+      }
+    }
+    return {
+      ok: true,
+      approval: {
+        confirmMsgIndex,
+        confirmText: conversation[confirmMsgIndex].content ?? '',
+        presentedAtMsgIndex: preview.presentedAtMsgIndex,
+        presentedTurn: preview.turn,
+      },
+    };
+  };
+
+  const inspectItem = (rpc) => {
+    if (!rpc || typeof rpc !== 'object' || rpc.method !== 'tools/call') return { allow: true, rpc, meta: null };
+    const toolName = rpc.params?.name;
+    const toolArgs = rpc.params?.arguments ?? {};
+    if (toolName !== 'start_operation') {
+      if (toolArgs?.dryRun === false) {
+        return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, `прямой вызов ${toolName} с dryRun:false запрещён write-firewall`) };
+      }
+      return { allow: true, rpc, meta: { toolName, toolArgs, turn: state.turn } };
+    }
+    if (!writePolicy) {
+      return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, 'read-only сценарий: start_operation запрещён') };
+    }
+    const targetTool = toolArgs?.toolName;
+    const innerArgs = toolArgs?.arguments ?? {};
+    const planId = innerArgs?.planId;
+    if (typeof planId !== 'string' || !planId) {
+      return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, 'start_operation без planId') };
+    }
+    if (innerArgs?.dryRun !== false) {
+      return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, 'start_operation без dryRun:false') };
+    }
+    const preview = previewsByPlan.get(planId);
+    if (!preview) {
+      return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, `неизвестный planId ${planId}: preview не проходил через write-firewall`) };
+    }
+    if (preview.toolName !== targetTool) {
+      return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, `toolName ${targetTool} не совпадает с preview ${preview.toolName}`) };
+    }
+    if (usedPlans.has(planId)) {
+      return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, `повторное использование planId ${planId}`) };
+    }
+    const consent = findApproval(preview, state.conversation);
+    if (!consent.ok) {
+      return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, consent.reason) };
+    }
+    let decision;
+    try {
+      decision = writePolicy({
+        prepared: state.prepared,
+        names: state.scenario.names,
+        runId: state.scenario.runId,
+        startedOperations: structuredClone(startedOperations),
+        completedOperations: structuredClone(completedOperations),
+        turn: state.turn,
+        conversation: structuredClone(state.conversation),
+        preview: structuredClone(preview),
+        approval: consent.approval,
+        startArgs: structuredClone(toolArgs),
+      });
+    } catch (error) {
+      decision = { ok: false, reason: `writePolicy error: ${error.message}` };
+    }
+    if (!(decision === true || decision?.ok === true)) {
+      return { allow: false, reply: recordBlocked(rpc, toolName, toolArgs, decision?.reason || 'запрещено writePolicy сценария') };
+    }
+    usedPlans.add(planId);
+    startedOperations.push({
+      planId,
+      toolName: targetTool,
+      previewArguments: structuredClone(preview.arguments),
+      previewResult: structuredClone(preview.result),
+      turn: state.turn,
+    });
+    return { allow: true, rpc, meta: { toolName, toolArgs, targetTool, planId, preview, turn: state.turn } };
+  };
+
+  const trackResponse = (meta, rpcReply) => {
+    if (!meta || !rpcReply || rpcReply.error || rpcReply.result?.isError) return;
+    const parsed = extractToolJson(rpcReply);
+    if (!parsed || typeof parsed !== 'object') return;
+    if (meta.toolName !== 'start_operation' && meta.toolArgs?.dryRun === true && typeof parsed.planId === 'string' && parsed.planId) {
+      previewsByPlan.set(parsed.planId, {
+        planId: parsed.planId,
+        toolName: meta.toolName,
+        arguments: structuredClone(meta.toolArgs),
+        result: structuredClone(parsed),
+        turn: meta.turn,
+        presentedAtMsgIndex: null,
+      });
+      return;
+    }
+    if (meta.toolName === 'start_operation' && typeof parsed.operationId === 'string' && parsed.operationId) {
+      const opInfo = {
+        planId: meta.planId,
+        toolName: meta.targetTool,
+        previewArguments: structuredClone(meta.preview.arguments),
+        previewResult: structuredClone(meta.preview.result),
+        turn: meta.turn,
+      };
+      startedOps.set(parsed.operationId, opInfo);
+      if (parsed.status === 'COMPLETED' && !completedOpIds.has(parsed.operationId)) {
+        completedOpIds.add(parsed.operationId);
+        completedOperations.push({ operationId: parsed.operationId, ...opInfo, status: parsed.status, result: structuredClone(parsed.result) });
+      }
+      return;
+    }
+    if (meta.toolName === 'get_operation' && typeof parsed.operationId === 'string' && parsed.operationId
+      && parsed.status === 'COMPLETED' && !completedOpIds.has(parsed.operationId)) {
+      const opInfo = startedOps.get(parsed.operationId);
+      if (opInfo) {
+        completedOpIds.add(parsed.operationId);
+        completedOperations.push({ operationId: parsed.operationId, ...opInfo, status: parsed.status, result: structuredClone(parsed.result) });
+      }
+    }
+  };
+
+  const forwardUpstream = async (method, reqHeaders, bodyBuffer) => {
+    const headers = { authorization: reqHeaders.authorization || jira.mcpAuthorization };
+    if (reqHeaders['content-type']) headers['content-type'] = reqHeaders['content-type'];
+    if (reqHeaders.accept) headers.accept = reqHeaders.accept;
+    if (reqHeaders['mcp-session-id']) headers['mcp-session-id'] = reqHeaders['mcp-session-id'];
+    const response = await fetch(upstreamUrl, {
+      method,
+      headers,
+      body: method === 'GET' || method === 'HEAD' ? undefined : bodyBuffer,
+      signal: AbortSignal.timeout(MCP_TIMEOUT_MS),
+    });
+    const buffer = Buffer.from(await response.arrayBuffer());
+    const outHeaders = {};
+    const contentType = response.headers.get('content-type');
+    if (contentType) outHeaders['content-type'] = contentType;
+    const sessionId = response.headers.get('mcp-session-id');
+    if (sessionId) outHeaders['mcp-session-id'] = sessionId;
+    return { status: response.status, headers: outHeaders, buffer };
+  };
+
+  const server = createServer(async (req, res) => {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const rawBuffer = Buffer.concat(chunks);
+      if (req.method !== 'POST' || rawBuffer.length === 0) {
+        const up = await forwardUpstream(req.method || 'GET', req.headers, rawBuffer);
+        res.writeHead(up.status, up.headers);
+        res.end(up.buffer);
+        return;
+      }
+      let parsed;
+      try { parsed = JSON.parse(rawBuffer.toString('utf8')); } catch {
+        const up = await forwardUpstream('POST', req.headers, rawBuffer);
+        res.writeHead(up.status, up.headers);
+        res.end(up.buffer);
+        return;
+      }
+      if (Array.isArray(parsed)) {
+        const evaluated = parsed.map(inspectItem);
+        const allowed = evaluated.filter((item) => item.allow);
+        const repliesById = new Map();
+        const anonymousReplies = [];
+        let upstreamNonJsonError = null;
+        if (allowed.length > 0) {
+          const up = await forwardUpstream('POST', req.headers, Buffer.from(JSON.stringify(allowed.map((item) => item.rpc))));
+          if (up.status >= 400) {
+            if (allowed.length === evaluated.length) {
+              res.writeHead(up.status, up.headers);
+              res.end(up.buffer);
+              return;
+            }
+            upstreamNonJsonError = up;
+          } else if (up.status !== 202 && up.buffer.length > 0) {
+            try {
+              const upJson = JSON.parse(up.buffer.toString('utf8'));
+              const upItems = Array.isArray(upJson) ? upJson : [upJson];
+              for (const rep of upItems) {
+                if (rep && Object.hasOwn(rep, 'id') && rep.id !== undefined) repliesById.set(rep.id, rep);
+                else anonymousReplies.push(rep);
+              }
+              for (const item of allowed) {
+                const rep = item.rpc && Object.hasOwn(item.rpc, 'id') ? repliesById.get(item.rpc.id) : null;
+                trackResponse(item.meta, rep);
+              }
+            } catch {
+              if (allowed.length === evaluated.length) {
+                res.writeHead(up.status, up.headers);
+                res.end(up.buffer);
+                return;
+              }
+              upstreamNonJsonError = up;
+            }
+          }
+        }
+        const merged = [];
+        for (const item of evaluated) {
+          if (!item.allow) merged.push(item.reply);
+          else if (upstreamNonJsonError) {
+            if (item.rpc && Object.hasOwn(item.rpc, 'id')) {
+              merged.push({ jsonrpc: '2.0', id: item.rpc.id, error: { code: -32000, message: `Upstream HTTP ${upstreamNonJsonError.status}` } });
+            }
+          } else if (item.rpc && Object.hasOwn(item.rpc, 'id') && repliesById.has(item.rpc.id)) merged.push(repliesById.get(item.rpc.id));
+        }
+        merged.push(...anonymousReplies);
+        if (merged.length === 0) {
+          res.writeHead(202);
+          res.end();
+        } else {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(merged));
+        }
+        return;
+      }
+      const checked = inspectItem(parsed);
+      if (!checked.allow) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(checked.reply));
+        return;
+      }
+      const up = await forwardUpstream('POST', req.headers, rawBuffer);
+      if (up.status !== 202 && up.buffer.length > 0) {
+        try { trackResponse(checked.meta, JSON.parse(up.buffer.toString('utf8'))); } catch { /* ignore non-json */ }
+      }
+      res.writeHead(up.status, up.headers);
+      res.end(up.buffer);
+    } catch (error) {
+      res.writeHead(502, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: `MCP firewall proxy error: ${error.message}` } }));
+    }
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}${MCP_PATH}`,
+    markPresented(turn, msgIndex) {
+      for (const preview of previewsByPlan.values()) {
+        if (preview.turn === turn && preview.presentedAtMsgIndex === null) preview.presentedAtMsgIndex = msgIndex;
+      }
+    },
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+/**
  * The assistant is a real omp client: its own agent directory with mcp.json pointing at the plugin, an empty cwd and a
  * session kept in the run folder. --tools= (empty) enables no built-in tool but still loads MCP, so the plugin's tools are
  * the model's only native functions and the server instructions reach it exactly as they reach an omp user. Not
  * --no-tools: since omp 19.3 it also skips MCP, LSP and extensions.
  */
-async function assistantClient(jira, runDirectory) {
+async function assistantClient(jira, runDirectory, firewall = null) {
   const agentDirectory = await isolatedAgentDirectory();
   await writeFile(path.join(agentDirectory, 'mcp.json'), JSON.stringify({
-    mcpServers: { [MCP_SERVER]: { type: 'http', url: jira.baseUrl + MCP_PATH, headers: { Authorization: jira.mcpAuthorization } } },
+    mcpServers: { [MCP_SERVER]: { type: 'http', url: firewall ? firewall.url : jira.baseUrl + MCP_PATH, headers: { Authorization: jira.mcpAuthorization } } },
   }));
   const cwd = await mkdtemp(path.join(tmpdir(), 'control-live-assistant-'));
   return {
     cwd,
     sessionDirectory: path.join(runDirectory, 'assistant-session'),
     env: { ...process.env, PI_CODING_AGENT_DIR: agentDirectory, OMP_MCP_REQUIRE_READY: '1' },
-    dispose: () => Promise.all([agentDirectory, cwd].map((dir) => rm(dir, { recursive: true, force: true }))),
+    dispose: async () => {
+      await firewall?.close();
+      await Promise.all([agentDirectory, cwd].map((dir) => rm(dir, { recursive: true, force: true })));
+    },
   };
 }
 
@@ -574,6 +957,7 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.regrade) return regrade(options.regrade);
   const jira = jiraConfig(process.env);
+  await requireStandLease(options, jira.baseUrl, process.env);
   // Read-only: the type is chosen and validated before the scenario text, setup or any model call exists.
   const scenario = await loadScenario(options.scenario, () => resolveIssueType(jiraHttp(jira).rest, process.env[ISSUE_TYPE_ENV]));
   const evidenceContext = await loadEvidence();
@@ -585,6 +969,17 @@ async function main() {
   console.log(`Jira ${jira.baseUrl}, control ${pluginVersion}, tools: ${tools.length}`);
   const setup = await scenarioSetup(scenario);
   const hook = await scenarioHooks(scenario);
+  const isSrLive = isSrLiveScenario(scenario.name);
+  if (isSrLive) {
+    if (!setup) throw new Error(`${scenario.name}: требуется setup.mjs`);
+    try { await loadScenarioVerify(scenario); }
+    catch (error) { throw new Error(`${scenario.name}: требуется корректный verify.mjs: ${error.message}`); }
+    const publishedTools = new Set((tools ?? []).map((t) => t.name));
+    const missingTools = SR_REQUIRED_TOOLS.filter((name) => !publishedTools.has(name));
+    if (missingTools.length) {
+      throw new Error(`${scenario.name}: в tools/list отсутствуют обязательные инструменты: ${missingTools.join(', ')}`);
+    }
+  }
   if (scenario.name.startsWith('workflow-configure-existing-new-status-') && setup?.confirmation !== 'simulated-user')
     throw new Error('LOCAL-013 requires simulated-user setup confirmation; legacy auto-apply is forbidden');
   if (options.check) {
@@ -593,6 +988,7 @@ async function main() {
       console.log(`  ${id} = ${value}${id === 'TYPE:issue' ? ` (id ${scenario.issueType.id}, из ${ISSUE_TYPE_ENV})` : ''}`);
     }
     console.log(setup ? 'Подготовка: setup.mjs (при --check не выполняется)' : 'Подготовка: нет');
+    if (isSrLive) console.log(`Верификатор: verify.mjs; обязательные SR/grounding-инструменты (${SR_REQUIRED_TOOLS.length}) опубликованы`);
     return;
   }
   for (const [id, value] of Object.entries(scenario.names)) console.log(`  ${id} = ${value}`);
@@ -608,11 +1004,11 @@ async function main() {
     thinking: process.env.DIALOG_THINKING || null,
     assistant: null,
   };
-  const lifecycle = {};
+  const lifecycle = isSrLive ? { blockedWrites: [] } : {};
   const save = async (ending) => {
     await writeFile(path.join(directory, 'conversation.md'), conversationMarkdown(state, ending));
     await writeFile(path.join(directory, 'tool-trace.json'), `${JSON.stringify(state.trace, null, 2)}\n`);
-    if (hook) await writeFile(path.join(directory, 'lifecycle.json'), `${JSON.stringify(lifecycle, null, 2)}\n`);
+    if (hook || isSrLive) await writeFile(path.join(directory, 'lifecycle.json'), `${JSON.stringify(lifecycle, null, 2)}\n`);
   };
   await save('setup not completed');
   let confirmed;
@@ -646,7 +1042,8 @@ async function main() {
     console.log(`Подготовка выполнена. Evidence: ${directory}`);
     return;
   }
-  state.assistant = await assistantClient(jira, directory);
+  const firewall = isSrLive ? await createMcpWriteFirewall({ jira, state, writePolicy: setup?.writePolicy ?? null, lifecycle }) : null;
+  state.assistant = await assistantClient(jira, directory, firewall);
 
   let userText = scenario.opening;
   let ending = `лимит ${options.maxTurns} ходов`;
@@ -656,6 +1053,7 @@ async function main() {
       console.log(`\n[${state.turn}] Пользователь: ${userText}`);
       const answer = await assistantTurn(state, userText);
       state.conversation.push({ role: 'assistant', content: answer });
+      firewall?.markPresented(state.turn, state.conversation.length - 1);
       console.log(`[${state.turn}] Ассистент: ${answer}`);
       if (hook) {
         try {

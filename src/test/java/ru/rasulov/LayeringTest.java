@@ -27,22 +27,32 @@ public class LayeringTest {
 
     @Test
     public void featuresDependOnCommonAndThemselvesOnly() throws IOException {
-        File root = new File("src/main/java/ru/rasulov");
-        assertTrue("run from the project root, cannot find " + root.getAbsolutePath(), root.isDirectory());
-        List<String> areas = new ArrayList<String>();
-        for (File area : root.listFiles(File::isDirectory)) {
-            areas.add(area.getName());
+        List<File> roots = List.of(new File("src/main/java/ru/rasulov"),
+                new File("control-common/src/main/java/ru/rasulov"),
+                new File("control-scriptrunner/src/main/java/ru/rasulov"));
+        java.util.Map<String, List<File>> directories = new java.util.LinkedHashMap<>();
+        for (File root : roots) {
+            assertTrue("cannot find " + root.getAbsolutePath(), root.isDirectory());
+            for (File area : root.listFiles(File::isDirectory)) {
+                directories.computeIfAbsent(area.getName(), ignored -> new ArrayList<>()).add(area);
+            }
         }
+        var areas = directories.keySet();
         assertTrue("the common area is missing", areas.contains(COMMON));
         assertTrue("there is no feature besides common", areas.size() > 1);
 
         List<String> violations = new ArrayList<String>();
         for (String area : areas) {
-            for (File source : javaFiles(new File(root, area))) {
-                String text = new String(Files.readAllBytes(source.toPath()), StandardCharsets.UTF_8);
-                for (String other : referencedAreas(text)) {
-                    if (areas.contains(other) && !allowed(area, other)) {
-                        violations.add(source.getPath().replace('\\', '/') + " uses ru.rasulov." + other);
+            var sourcePaths = new java.util.HashSet<java.nio.file.Path>();
+            for (File directory : directories.get(area)) {
+                for (File source : javaFiles(directory)) {
+                    var relativePath = directory.toPath().relativize(source.toPath());
+                    assertTrue("duplicate source in area " + area + ": " + relativePath, sourcePaths.add(relativePath));
+                    String text = new String(Files.readAllBytes(source.toPath()), StandardCharsets.UTF_8);
+                    for (String other : referencedAreas(text)) {
+                        if (areas.contains(other) && !allowed(area, other)) {
+                            violations.add(source.getPath().replace('\\', '/') + " uses ru.rasulov." + other);
+                        }
                     }
                 }
             }

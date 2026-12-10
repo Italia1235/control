@@ -99,10 +99,11 @@ public final class WorkflowView {
         private final String screenId;
         private final Rule resolution;
         private final List<String> unsupported;
+        private final EventInfo event;
 
         public TransitionView(int actionId, String kind, String name, List<Integer> sourceStepIds,
                               List<Integer> targetStepIds, String screenId, Rule resolution,
-                              List<String> unsupported) {
+                              List<String> unsupported, EventInfo event) {
             this.actionId = actionId;
             this.kind = kind;
             this.name = name;
@@ -111,6 +112,7 @@ public final class WorkflowView {
             this.screenId = screenId;
             this.resolution = resolution;
             this.unsupported = Immutables.listOf(unsupported);
+            this.event = event;
         }
 
         @JsonProperty("actionId") public int getActionId() { return actionId; }
@@ -124,6 +126,22 @@ public final class WorkflowView {
         @JsonProperty("resolution") public Rule getResolution() { return resolution; }
         /** Why edits of some fields of this transition are refused; empty when all are possible. */
         @JsonProperty("unsupported") public List<String> getUnsupported() { return unsupported; }
+        /** Event fired by the standard {@code FireIssueEventFunction} in the unconditional result, or {@code null}. */
+        @JsonProperty("event") public EventInfo getEvent() { return event; }
+    }
+
+    /** Event fired on a transition by Jira's standard {@code FireIssueEventFunction}. */
+    public static final class EventInfo {
+        private final Long eventTypeId;
+        private final String eventTypeName;
+
+        public EventInfo(Long eventTypeId, String eventTypeName) {
+            this.eventTypeId = eventTypeId;
+            this.eventTypeName = eventTypeName;
+        }
+
+        @JsonProperty("eventTypeId") public Long getEventTypeId() { return eventTypeId; }
+        @JsonProperty("eventTypeName") public String getEventTypeName() { return eventTypeName; }
     }
 
     /** The resolution rule of a transition: SET (value), CLEAR, PRESERVE (nothing writes it) or UNKNOWN (reason). */

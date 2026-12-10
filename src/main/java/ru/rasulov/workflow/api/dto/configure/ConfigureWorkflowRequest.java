@@ -6,7 +6,7 @@ import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import ru.rasulov.common.api.exception.InvalidRequestException;
-import ru.rasulov.common.rest.RequestBodies;
+import ru.rasulov.common.impl.tools.RequestBodies;
 import ru.rasulov.workflow.api.WorkflowLimits;
 import ru.rasulov.workflow.api.dto.edit.WorkflowChange;
 import java.util.Arrays;
@@ -38,11 +38,11 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
     private static void checkBlocks(JsonNode value,String path) {
         if(value.isObject()) value.fields().forEachRemaining(entry -> {
             String at=path.isEmpty()?entry.getKey():path+"."+entry.getKey();
-            if(entry.getValue().isNull() && List.of("create","existing","changes","newScreens","transitionRules","screen","addValidators","addConditions","addPostFunctions","parameters","rules").contains(entry.getKey()))
+            if(entry.getValue().isNull() && List.of("create","existing","changes","newScreens","transitionRules","screen","removeValidators","removeRequiredFields","removeConditions","removePostFunctions","addValidators","addConditions","addPostFunctions","parameters","rules").contains(entry.getKey()))
                 throw new InvalidRequestException("Block '"+entry.getKey()+"' cannot be null; omit it instead (request path: "+at+").");
             if(entry.getKey().equals("addConditions") && !entry.getValue().isObject())
                 throw new InvalidRequestException("Block 'addConditions' must be an object with operator and rules, not "+entry.getValue().getNodeType().name().toLowerCase()+" (request path: "+at+").");
-            if(List.of("addValidators","addPostFunctions","rules").contains(entry.getKey()) && !entry.getValue().isArray() && !entry.getValue().isNull())
+            if(List.of("removeValidators","removeRequiredFields","removeConditions","removePostFunctions","addValidators","addPostFunctions","rules").contains(entry.getKey()) && !entry.getValue().isArray() && !entry.getValue().isNull())
                 throw new InvalidRequestException("Block '"+entry.getKey()+"' must be an array, not "+entry.getValue().getNodeType().name().toLowerCase()+" (request path: "+at+").");
             if (at.equals("existing.changes") && (!entry.getValue().isArray() || entry.getValue().isEmpty()
                     || entry.getValue().size() > WorkflowLimits.MAX_CHANGES))
@@ -78,6 +78,38 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
                     });
                 }
             }
+            if (path.endsWith(".removeValidators")) {
+                String at = path + "[" + i + "]";
+                if (!item.isObject()) throw new InvalidRequestException("removeValidators entries must be objects {position, expectedFingerprint} (request path: " + at + ").");
+                JsonNode position = item.get("position"), fingerprint = item.get("expectedFingerprint");
+                if (position != null && !(position.isIntegralNumber() && position.canConvertToInt()))
+                    throw new InvalidRequestException("removeValidators position must be an integer (request path: " + at + ".position).");
+                if (fingerprint != null && !fingerprint.isTextual())
+                    throw new InvalidRequestException("removeValidators expectedFingerprint must be text (request path: " + at + ".expectedFingerprint).");
+            }
+            if (path.endsWith(".removeConditions")) {
+                String at = path + "[" + i + "]";
+                if (!item.isObject()) throw new InvalidRequestException("removeConditions entries must be objects {path, expectedFingerprint} (request path: " + at + ").");
+                JsonNode nodePath = item.get("path"), fingerprint = item.get("expectedFingerprint");
+                if (nodePath != null) {
+                    if (!nodePath.isArray()) throw new InvalidRequestException("removeConditions path must be an array of integers (request path: " + at + ".path).");
+                    for (JsonNode index : nodePath) if (!(index.isIntegralNumber() && index.canConvertToInt()))
+                        throw new InvalidRequestException("removeConditions path must contain only integers (request path: " + at + ".path).");
+                }
+                if (fingerprint != null && !fingerprint.isTextual())
+                    throw new InvalidRequestException("removeConditions expectedFingerprint must be text (request path: " + at + ".expectedFingerprint).");
+            }
+            if (path.endsWith(".removePostFunctions")) {
+                String at = path + "[" + i + "]";
+                if (!item.isObject()) throw new InvalidRequestException("removePostFunctions entries must be objects {position, expectedFingerprint} (request path: " + at + ").");
+                JsonNode position = item.get("position"), fingerprint = item.get("expectedFingerprint");
+                if (position != null && !(position.isIntegralNumber() && position.canConvertToInt()))
+                    throw new InvalidRequestException("removePostFunctions position must be an integer (request path: " + at + ".position).");
+                if (fingerprint != null && !fingerprint.isTextual())
+                    throw new InvalidRequestException("removePostFunctions expectedFingerprint must be text (request path: " + at + ".expectedFingerprint).");
+            }
+            if (path.endsWith(".removeRequiredFields") && !item.isTextual())
+                throw new InvalidRequestException("removeRequiredFields must contain only text field IDs (request path: " + path + "[" + i + "]).");
             if (path.endsWith(".addPostFunctions")) {
                 String at = path + "[" + i + "]";
                 if (!item.isObject() || !item.path("template").isTextual())
@@ -126,11 +158,28 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
     }
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record TransitionRule(@JsonProperty String transitionKey, @JsonProperty Integer actionId, @JsonProperty ScreenChoice screen,
+            @JsonProperty List<RemoveValidator> removeValidators, @JsonProperty List<String> removeRequiredFields,
+            @JsonProperty List<RemoveCondition> removeConditions, @JsonProperty List<RemovePostFunction> removePostFunctions,
             @JsonProperty List<Validator> addValidators, @JsonProperty Conditions addConditions, @JsonProperty List<PostFunction> addPostFunctions) {
         public TransitionRule {
+            if (removeValidators != null) removeValidators = ru.rasulov.common.api.dto.Immutables.listOf(removeValidators);
+            if (removeRequiredFields != null) removeRequiredFields = ru.rasulov.common.api.dto.Immutables.listOf(removeRequiredFields);
+            if (removeConditions != null) removeConditions = ru.rasulov.common.api.dto.Immutables.listOf(removeConditions);
+            if (removePostFunctions != null) removePostFunctions = ru.rasulov.common.api.dto.Immutables.listOf(removePostFunctions);
             if (addValidators != null) addValidators = ru.rasulov.common.api.dto.Immutables.listOf(addValidators);
             if (addPostFunctions != null) addPostFunctions = ru.rasulov.common.api.dto.Immutables.listOf(addPostFunctions);
         }
+    }
+    /** Addresses one validator of a transition as read by {@code get_workflow_validators}: its position and its fingerprint. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RemoveValidator(@JsonProperty Integer position, @JsonProperty String expectedFingerprint) { }
+    /** Addresses one post-function of a transition as read by {@code get_workflow_postfunctions}: its position and its fingerprint. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RemovePostFunction(@JsonProperty Integer position, @JsonProperty String expectedFingerprint) { }
+    /** Addresses one node of the condition tree of a transition as read by {@code get_workflow_conditions}: its path and its fingerprint. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RemoveCondition(@JsonProperty List<Integer> path, @JsonProperty String expectedFingerprint) {
+        public RemoveCondition { if (path != null) path = ru.rasulov.common.api.dto.Immutables.listOf(path); }
     }
     /** {@code update_issue_field} takes fieldId and value; the two assign templates take no parameters. */
     @JsonInclude(JsonInclude.Include.NON_NULL)

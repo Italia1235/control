@@ -118,14 +118,17 @@ public class EditToolsContractTest {
         WorkflowView view = new WorkflowView("W", "ACTIVE", "rev", 5L, "d", false, true, false,
                 Arrays.asList(new WorkflowView.StepView(1, "1", "Open", "new", "", true)),
                 Arrays.asList(new WorkflowView.TransitionView(11, "LOCAL", "Start", Arrays.asList(1), Arrays.asList(2),
-                        "7", new WorkflowView.Rule("SET", "1", "Fixed", null), new ArrayList<String>())),
+                        "7", new WorkflowView.Rule("SET", "1", "Fixed", null), new ArrayList<String>(),
+                        new WorkflowView.EventInfo(13L, "Generic Event"))),
                 Arrays.asList("c"), new WorkflowView.Consumers(0, 0, null, null, false), Collections.<String>emptyList());
         JsonNode json = MAPPER.readTree(GETTER_BLIND.writeValueAsString(view));
         assertEquals(new TreeSet<String>(Arrays.asList("workflow", "version", "revision", "nativeId", "description",
                 "system", "active", "hasDraft", "steps", "transitions", "capabilities", "consumers", "draftDiff")),
                 names(json));
         assertEquals(new TreeSet<String>(Arrays.asList("actionId", "kind", "name", "sourceStepIds", "targetStepIds",
-                "screenId", "resolution", "unsupported")), names(json.get("transitions").get(0)));
+                "screenId", "resolution", "unsupported", "event")), names(json.get("transitions").get(0)));
+        assertEquals(new TreeSet<String>(Arrays.asList("eventTypeId", "eventTypeName")),
+                names(json.get("transitions").get(0).get("event")));
         assertEquals(new TreeSet<String>(Arrays.asList("stepId", "statusId", "name", "category", "description",
                 "initial")), names(json.get("steps").get(0)));
         assertNotNull(MAPPER.readTree(GETTER_BLIND.writeValueAsString(RenameWorkflowResponse.stale())).get("errorCode"));

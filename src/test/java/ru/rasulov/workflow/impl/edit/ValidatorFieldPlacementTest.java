@@ -256,6 +256,88 @@ public class ValidatorFieldPlacementTest {
         assertTrue(warnings.toString(), warnings.stream().anyMatch(w -> w.contains("ABC / Bug") && w.contains("Description")));
     }
 
+    // ---- INITIAL (Create) transition ---------------------------------------------------------------------------
+
+    @Test
+    public void initialTransitionProducesNoWarningsWhenAllFieldsAreOnCreateScreenOfEveryPair() {
+        FieldScreen withDesc = screen("description");
+        usingScreens(abc, abcBug, screenScheme(withDesc, screen(), screen(), null));
+        usingScreens(abc, abcTask, screenScheme(withDesc, screen(), screen(), null));
+        usingScreens(xyz, xyzBug, screenScheme(withDesc, screen(), screen(), null));
+
+        List<String> warnings = placement.warnings(main, null, Arrays.asList(DESCRIPTION), null, true);
+
+        assertTrue("expected 0 warnings when field is on every CREATE screen: " + warnings, warnings.isEmpty());
+    }
+
+    @Test
+    public void initialTransitionWarnsWhenFieldIsOnlyOnEditOrViewScreenAndNamesAffectedPairs() {
+        usingScreens(abc, abcBug, screenScheme(screen("description"), screen(), screen(), null));
+        usingScreens(abc, abcTask, screenScheme(screen(), screen("description"), screen(), null));
+        usingScreens(xyz, xyzBug, screenScheme(screen(), screen(), screen("description"), null));
+
+        List<String> warnings = placement.warnings(main, null, Arrays.asList(DESCRIPTION), null, true);
+
+        assertEquals(warnings.toString(), 1, warnings.size());
+        String warning = warnings.get(0);
+        assertTrue(warning, warning.contains("CREATE screen"));
+        assertFalse(warning, warning.contains("ABC / Bug"));
+        assertTrue(warning, warning.contains("ABC / Task"));
+        assertTrue(warning, warning.contains("XYZ / Bug"));
+    }
+
+    @Test
+    public void initialTransitionCountsDefaultItemOfScreenSchemeAsCreateScreen() {
+        FieldScreen withDesc = screen("description");
+        for (Object[] pair : new Object[][] {{abc, abcBug}, {abc, abcTask}, {xyz, xyzBug}}) {
+            FieldScreenScheme onlyDefault = mock(FieldScreenScheme.class);
+            List<FieldScreenSchemeItem> defaultItem = Arrays.asList(item(null, withDesc));
+            when(onlyDefault.getFieldScreenSchemeItems()).thenReturn(defaultItem);
+            usingScreens((Project) pair[0], (IssueType) pair[1], onlyDefault);
+        }
+
+        assertTrue(placement.warnings(main, null, Arrays.asList(DESCRIPTION), null, true).isEmpty());
+    }
+
+    @Test
+    public void initialTransitionPreservesHiddenFieldWarning() {
+        usingEverywhere("description");
+        hiddenIn.put("ABC/2", Collections.singleton("description"));
+
+        List<String> warnings = placement.warnings(main, null, Arrays.asList(DESCRIPTION), null, true);
+
+        assertEquals(warnings.toString(), 1, warnings.size());
+        assertTrue(warnings.get(0), warnings.get(0).toLowerCase().contains("hidden"));
+        assertTrue(warnings.get(0), warnings.get(0).contains("ABC / Task"));
+    }
+
+    @Test
+    public void initialTransitionOnUnassignedWorkflowWarnsThatCreateScreensWereNotChecked() {
+        schemes.clear();
+
+        List<String> warnings = placement.warnings(main, null, Arrays.asList(DESCRIPTION), null, true);
+
+        assertEquals(warnings.toString(), 1, warnings.size());
+        assertTrue(warnings.get(0), warnings.get(0).contains("not assigned"));
+        assertTrue(warnings.get(0), warnings.get(0).contains("CREATE"));
+        assertTrue(warnings.get(0), warnings.get(0).contains("Description"));
+        verifyNoInteractions(layouts);
+        verifyNoInteractions(screenSchemes);
+    }
+
+    @Test
+    public void initialFactsDistinguishCreateScreenFromEditScreenAndFromNonInitialMode() {
+        usingScreens(abc, abcBug, screenScheme(screen(), screen("description"), screen(), null));
+        Object regularFacts = placement.facts(main, Arrays.asList(DESCRIPTION));
+        Object initialFactsWithoutCreate = placement.facts(main, Arrays.asList(DESCRIPTION), true);
+        assertFalse("initial facts must differ from non-initial facts", regularFacts.equals(initialFactsWithoutCreate));
+
+        usingScreens(abc, abcBug, screenScheme(screen("description"), screen(), screen(), null));
+        Object initialFactsWithCreate = placement.facts(main, Arrays.asList(DESCRIPTION), true);
+        assertFalse("moving field onto CREATE screen must change initial facts for PREVIEW_STALE",
+                initialFactsWithoutCreate.equals(initialFactsWithCreate));
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private String transitionScreen(FieldScreen screen) {

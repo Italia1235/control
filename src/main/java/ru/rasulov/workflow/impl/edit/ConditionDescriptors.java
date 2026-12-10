@@ -5,11 +5,14 @@ import com.opensymphony.workflow.loader.ConditionDescriptor;
 import com.opensymphony.workflow.loader.ConditionsDescriptor;
 import com.opensymphony.workflow.loader.DescriptorFactory;
 import com.opensymphony.workflow.loader.RestrictionDescriptor;
+import ru.rasulov.workflow.api.dto.edit.EditErrorCode;
+import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.RoleRef;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -169,34 +172,53 @@ final class ConditionDescriptors {
 
     /** The root of the transition's conditions as a tree; null when the transition has none. */
     static ConditionNode read(ActionDescriptor action, LongFunction<String> roleName) {
-        ConditionsDescriptor root = root(action);
-        return root == null ? null : compound(root, 1, roleName);
+        return read(action, roleName, new RuleDescriptorSupport.Budget());
     }
 
-    private static ConditionNode compound(ConditionsDescriptor group, int position, LongFunction<String> roleName) {
+    /** The root of the transition's conditions as a tree, sharing one per-response budget for OTHER details. */
+    static ConditionNode read(ActionDescriptor action, LongFunction<String> roleName, RuleDescriptorSupport.Budget budget) {
+        ConditionsDescriptor root = root(action);
+        return root == null ? null : compound(root, 1, List.of(), roleName, budget);
+    }
+
+    private static ConditionNode compound(ConditionsDescriptor group, int position, List<Integer> path,
+                                          LongFunction<String> roleName, RuleDescriptorSupport.Budget budget) {
         List<ConditionNode> children = new ArrayList<ConditionNode>();
+        List<String> childFingerprints = new ArrayList<String>();
         int index = 0;
         for (Object child : children(group)) {
             index++;
-            children.add(child instanceof ConditionsDescriptor
-                    ? compound((ConditionsDescriptor) child, index, roleName)
-                    : leaf((ConditionDescriptor) child, index, roleName));
+            List<Integer> childPath = new ArrayList<Integer>(path.size() + 1);
+            childPath.addAll(path);
+            childPath.add(index);
+            ConditionNode node = child instanceof ConditionsDescriptor
+                    ? compound((ConditionsDescriptor) child, index, childPath, roleName, budget)
+                    : leaf((ConditionDescriptor) child, index, childPath, roleName, budget);
+            children.add(node);
+            childFingerprints.add(node.getFingerprint());
         }
-        return ConditionNode.compound(position, operator(group), children);
+        String op = operator(group);
+        String fingerprint = RuleDescriptorSupport.compoundFingerprint(op, childFingerprints);
+        return ConditionNode.compound(position, op, children).withAddressing(path, fingerprint, null, null);
     }
 
-    private static ConditionNode leaf(ConditionDescriptor condition, int position, LongFunction<String> roleName) {
-        String group = capturedGroup(condition);
-        if (group != null) return ConditionNode.group(position, group);
-        NativeCondition nativeCondition = capturedNative(condition);
-        if (nativeCondition != null) return nativeCondition.describe(position);
-        UserList userList = capturedUserList(condition);
-        if (userList != null) return userList.describe(position);
-        RoleForm role = capturedRole(condition);
-        if (role != null) return describe(Candidate.roles(role.ids(), role.inverted()), position, roleName);
+    private static ConditionNode leaf(ConditionDescriptor condition, int position, List<Integer> path,
+                                      LongFunction<String> roleName, RuleDescriptorSupport.Budget budget) {
+        String fingerprint = RuleDescriptorSupport.conditionFingerprint(condition);
         Map<?, ?> args = condition.getArgs();
+        String functionId = RuleDescriptorSupport.functionId(args);
+        String group = capturedGroup(condition);
+        if (group != null) return ConditionNode.group(position, group).withAddressing(path, fingerprint, functionId, null);
+        NativeCondition nativeCondition = capturedNative(condition);
+        if (nativeCondition != null) return nativeCondition.describe(position).withAddressing(path, fingerprint, functionId, null);
+        UserList userList = capturedUserList(condition);
+        if (userList != null) return userList.describe(position).withAddressing(path, fingerprint, functionId, null);
+        RoleForm role = capturedRole(condition);
+        if (role != null) return describe(Candidate.roles(role.ids(), role.inverted()), position, roleName)
+                .withAddressing(path, fingerprint, functionId, null);
         return ConditionNode.other(position, blankToNull(condition.getType()), text(args.get(ARG_CLASS)),
-                text(args.get(ARG_CANNED)));
+                text(args.get(ARG_CANNED)))
+                .withAddressing(path, fingerprint, functionId, RuleDescriptorSupport.extractOtherDetails(args, budget));
     }
 
     /** The node that reading the descriptor gives for a condition of this candidate, once it has been added. */
@@ -207,6 +229,209 @@ final class ConditionDescriptors {
         List<RoleRef> refs = new ArrayList<RoleRef>();
         for (Long id : candidate.roleIds()) refs.add(new RoleRef(id, roleName.apply(id)));
         return ConditionNode.projectRole(position, candidate.roleIds(), refs, candidate.invert());
+    }
+
+    /** The full root-child node (with path, fingerprint and functionId) that reading gives after {@code apply}. */
+    static ConditionNode describe(Candidate candidate, int position, String functionId, LongFunction<String> roleName) {
+        ConditionDescriptor descriptor = createCondition(candidate, functionId);
+        return describe(candidate, position, roleName).withAddressing(
+                List.of(position),
+                RuleDescriptorSupport.conditionFingerprint(descriptor),
+                RuleDescriptorSupport.functionId(descriptor.getArgs()),
+                null);
+    }
+
+    // ---- removing -----------------------------------------------------------------------------------------------
+
+    /** What removing a node does to the access to the transition. */
+    enum Effect { WIDENS, NARROWS, REMOVES_ALL }
+
+    /** A node of the condition tree as get_workflow_conditions reports it: its 1-based path and its fingerprint. */
+    record Address(List<Integer> path, String fingerprint) { }
+
+    /** A node that was removed because the request addressed it; {@code node} is it as it was read, {@code note} the redacted note of an OTHER condition. */
+    record Removed(List<Integer> path, ConditionNode node, Effect effect, String note) { }
+
+    /** A group that lost its last child and was removed with it (never the root). */
+    record Emptied(List<Integer> path, String operator) { }
+
+    /** A group whose type was set to AND; {@code from} is the type it had, empty when it had none. */
+    record Normalized(List<Integer> path, String from) { }
+
+    /** All paths are those of the tree as it was read. {@code cleared}: the root lost all its children, no restrict-to is left. */
+    record Removal(List<Removed> removed, List<Emptied> emptied, boolean cleared, List<Normalized> normalized) { }
+
+    private record Cut(ConditionsDescriptor parent, Object child) { }
+
+    private static final Pattern FINGERPRINT = Pattern.compile("[0-9a-f]{64}");
+
+    static boolean hasConditions(ActionDescriptor action) {
+        return root(action) != null;
+    }
+
+    /**
+     * Removes the addressed nodes of the transition's tree: every path and fingerprint is checked against the tree as it
+     * stands (the version that get_workflow_conditions read) before anything changes, so a refusal leaves the descriptor
+     * untouched. A group left without children goes with its last child, up to the root (then no restrict-to is left); a
+     * group left with one child, or with several and no type, gets the type AND. Refuses with VALIDATION_ERROR when an
+     * address is not the one that was read, and with UNSUPPORTED_DESCRIPTOR when the group that loses a child is neither
+     * AND nor OR, because then what the removal does to the access cannot be told.
+     */
+    static Removal remove(ActionDescriptor action, List<Address> addresses, String label) {
+        ConditionsDescriptor root = root(action);
+        if (root == null) {
+            throw refuse(EditErrorCode.VALIDATION_ERROR, label + " has no conditions, so there is nothing to remove. Read get_workflow_conditions again for this version.");
+        }
+        ConditionNode tree = read(action, id -> null);
+        Map<List<Integer>, ConditionNode> nodes = new HashMap<List<Integer>, ConditionNode>();
+        index(tree, nodes);
+        List<List<Integer>> paths = new ArrayList<List<Integer>>();
+        for (Address address : addresses) {
+            if (address == null || address.path() == null || address.fingerprint() == null) {
+                throw refuse(EditErrorCode.VALIDATION_ERROR, label + ": every removeConditions entry needs a path and an expectedFingerprint.");
+            }
+            List<Integer> path = new ArrayList<Integer>(address.path());
+            ConditionNode node = path.isEmpty() ? null : nodes.get(path);
+            if (node == null) {
+                throw refuse(EditErrorCode.VALIDATION_ERROR, label + ": there is no condition at path " + path + " (paths count from 1; the root has "
+                        + "no path, to remove all conditions remove all its children). Read get_workflow_conditions again for this version.");
+            }
+            if (!FINGERPRINT.matcher(address.fingerprint()).matches()) {
+                throw refuse(EditErrorCode.VALIDATION_ERROR, label + ": the expectedFingerprint of path " + path + " must be the 64 lowercase hex "
+                        + "characters that get_workflow_conditions returned.");
+            }
+            for (List<Integer> other : paths) {
+                if (startsWith(path, other) || startsWith(other, path)) {
+                    throw refuse(EditErrorCode.VALIDATION_ERROR, label + ": path " + path + " and path " + other + " in removeConditions are the same node "
+                            + "or one lies inside the other; list a node once, and not inside a group that is removed as a whole.");
+                }
+            }
+            if (!node.getFingerprint().equals(address.fingerprint())) {
+                throw refuse(EditErrorCode.VALIDATION_ERROR, label + ": the condition at path " + path + " is not the one that was read. Nothing is "
+                        + "removed. Read get_workflow_conditions again for this version and send the path and fingerprint it returns.");
+            }
+            paths.add(path);
+        }
+        paths.sort(ConditionDescriptors::comparePaths);
+        Set<List<Integer>> emptied = new HashSet<List<Integer>>();
+        vanishes(tree, new HashSet<List<Integer>>(paths), emptied);
+        Set<List<Integer>> affected = new HashSet<List<Integer>>();
+        List<Removed> removed = new ArrayList<Removed>();
+        for (List<Integer> path : paths) {
+            List<Integer> top = path;
+            while (!top.isEmpty() && emptied.contains(parent(top))) top = parent(top);
+            Effect effect = Effect.REMOVES_ALL;
+            if (!top.isEmpty()) {
+                List<Integer> parent = parent(top);
+                String operator = nodes.get(parent).getOperator();
+                if (AND.equals(operator)) effect = Effect.WIDENS;
+                else if (OR.equals(operator)) effect = Effect.NARROWS;
+                else {
+                    throw refuse(EditErrorCode.UNSUPPORTED_DESCRIPTOR, label + ": the group at path " + parent + " is joined by '" + operator
+                            + "', which is neither AND nor OR, so what removing from it does to the access cannot be told and nothing is removed.");
+                }
+                affected.add(parent);
+            }
+            removed.add(new Removed(path, nodes.get(path), effect, note(root, path, nodes.get(path))));
+        }
+        List<Cut> cuts = new ArrayList<Cut>();
+        for (List<Integer> path : paths) cuts.add(cut(root, path));
+        List<List<Integer>> emptiedPaths = new ArrayList<List<Integer>>(emptied);
+        emptiedPaths.sort(ConditionDescriptors::comparePaths);
+        List<Emptied> emptiedGroups = new ArrayList<Emptied>();
+        for (List<Integer> path : emptiedPaths) {
+            if (path.isEmpty()) continue;
+            cuts.add(cut(root, path));
+            emptiedGroups.add(new Emptied(path, nodes.get(path).getOperator()));
+        }
+        List<List<Integer>> affectedPaths = new ArrayList<List<Integer>>(affected);
+        affectedPaths.sort(ConditionDescriptors::comparePaths);
+        List<ConditionsDescriptor> touched = new ArrayList<ConditionsDescriptor>();
+        for (List<Integer> path : affectedPaths) touched.add(groupAt(root, path));
+
+        for (Cut cut : cuts) detach(cut.parent(), cut.child());
+        boolean cleared = emptied.contains(Collections.<Integer>emptyList());
+        if (cleared) action.setRestriction(null);
+        List<Normalized> normalized = new ArrayList<Normalized>();
+        for (int i = 0; i < touched.size(); i++) {
+            ConditionsDescriptor group = touched.get(i);
+            String type = group.getType();
+            boolean untyped = type == null || type.isEmpty();
+            int left = children(group).size();
+            if ((left == 1 && !AND.equals(type)) || (left > 1 && untyped)) {
+                group.setType(AND);
+                normalized.add(new Normalized(affectedPaths.get(i), untyped ? "" : type));
+            }
+        }
+        return new Removal(removed, emptiedGroups, cleared, normalized);
+    }
+
+    private static EditFailure refuse(EditErrorCode code, String message) {
+        return new EditFailure(code, message);
+    }
+
+    private static void index(ConditionNode node, Map<List<Integer>, ConditionNode> nodes) {
+        nodes.put(node.getPath(), node);
+        if (node.getChildren() != null) for (ConditionNode child : node.getChildren()) index(child, nodes);
+    }
+
+    /** Whether the node (or, for a group, all its children) is removed; collects the groups that are emptied. */
+    private static boolean vanishes(ConditionNode node, Set<List<Integer>> gone, Set<List<Integer>> emptied) {
+        if (gone.contains(node.getPath())) return true;
+        List<ConditionNode> children = node.getChildren();
+        if (children == null || children.isEmpty()) return false;
+        boolean all = true;
+        for (ConditionNode child : children) all &= vanishes(child, gone, emptied);
+        if (all) emptied.add(node.getPath());
+        return all;
+    }
+
+    private static boolean startsWith(List<Integer> path, List<Integer> prefix) {
+        return prefix.size() <= path.size() && path.subList(0, prefix.size()).equals(prefix);
+    }
+
+    private static List<Integer> parent(List<Integer> path) {
+        return new ArrayList<Integer>(path.subList(0, path.size() - 1));
+    }
+
+    private static int comparePaths(List<Integer> a, List<Integer> b) {
+        for (int i = 0; i < Math.min(a.size(), b.size()); i++) {
+            int order = Integer.compare(a.get(i), b.get(i));
+            if (order != 0) return order;
+        }
+        return Integer.compare(a.size(), b.size());
+    }
+
+    private static ConditionsDescriptor groupAt(ConditionsDescriptor root, List<Integer> path) {
+        ConditionsDescriptor group = root;
+        for (int index : path) group = (ConditionsDescriptor) children(group).get(index - 1);
+        return group;
+    }
+
+    private static Cut cut(ConditionsDescriptor root, List<Integer> path) {
+        ConditionsDescriptor parent = groupAt(root, parent(path));
+        return new Cut(parent, children(parent).get(path.get(path.size() - 1) - 1));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void detach(ConditionsDescriptor parent, Object child) {
+        List<Object> list = parent.getConditions();
+        for (java.util.Iterator<Object> it = list.iterator(); it.hasNext(); ) {
+            if (it.next() == child) {
+                it.remove();
+                return;
+            }
+        }
+    }
+
+    /** The redacted note of an OTHER condition, read from its arguments with a budget of its own; null for the rest. */
+    private static String note(ConditionsDescriptor root, List<Integer> path, ConditionNode node) {
+        if (!WorkflowConditionsView.OTHER.equals(node.getKind())) return null;
+        ConditionsDescriptor parent = groupAt(root, parent(path));
+        ConditionDescriptor condition = (ConditionDescriptor) children(parent).get(path.get(path.size() - 1) - 1);
+        ru.rasulov.workflow.api.dto.edit.OtherRuleDetails details =
+                RuleDescriptorSupport.extractOtherDetails(condition.getArgs(), new RuleDescriptorSupport.Budget());
+        return details == null ? null : details.getNote();
     }
 
     // ---- checking and adding ------------------------------------------------------------------------------------
@@ -280,9 +505,24 @@ final class ConditionDescriptors {
         } else if (root.getType() == null || root.getType().isEmpty()) {
             root.setType(AND);
         }
-        ConditionDescriptor created = factory.createConditionDescriptor();
-        created.setType(TYPE_CLASS);
+        ConditionDescriptor created = createCondition(candidate, functionId);
         created.setParent(root);
+        List<Object> list = root.getConditions();
+        if (list == null) {
+            list = new ArrayList<Object>();
+            root.setConditions(list);
+        }
+        list.add(created);
+        return list.size();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ConditionDescriptor createCondition(Candidate candidate, String functionId) {
+        ConditionDescriptor created = DescriptorFactory.getFactory().createConditionDescriptor();
+        created.setType(TYPE_CLASS);
+        // Jira reads a condition without a name back with the empty name (and writes the same XML for both), so the
+        // preview fingerprints the condition as it is saved and read, and a later removal can address it.
+        created.setName("");
         Map<String, String> args = created.getArgs();
         if (candidate.isGroup()) {
             args.put(ARG_CLASS, GROUP_CLASS);
@@ -306,13 +546,7 @@ final class ConditionDescriptors {
             }
             args.put(ARG_CLASS, ROLE_CLASS);
         }
-        List<Object> list = root.getConditions();
-        if (list == null) {
-            list = new ArrayList<Object>();
-            root.setConditions(list);
-        }
-        list.add(created);
-        return list.size();
+        return created;
     }
 
     // ---- recognition --------------------------------------------------------------------------------------------

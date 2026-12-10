@@ -48,5 +48,129 @@
       },
       "additionalProperties": false
     }
+  },
+  {
+    "name": "list_priorities",
+    "description": "List Jira priorities (id, name, sequence). Without project: the global Jira priority list ordered by sequence then id. With a project key: only the priorities enabled in that project's Priority Scheme, in scheme order. Filter by case-insensitive substring query on id or name; returns at most limit (default 20, max 100) out of total matches. If total exceeds the returned list, narrow query or raise limit before concluding. Substitute an id automatically only when there is one case-insensitive exact match on name.",
+    "annotations": {
+      "title": "Список приоритетов Jira",
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Case-insensitive substring of priority id or name. Omit to list priorities."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "How many priorities to return (1..100). Default 20."
+        },
+        "project": {
+          "type": "string",
+          "description": "Optional Jira project key. When provided, returns only priorities enabled in that project's Priority Scheme (in scheme order); when omitted, returns the global Jira priority list."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_issue_link_types",
+    "description": "List Jira issue link types (id, name, inward, outward, style) and whether issue linking is enabled (linkingEnabled). Includes system link types (sub-task, epic), which have a non-null style; ordinary user link types (such as Relates or Blocks) have style=null. Filter by case-insensitive substring query on id, name, inward or outward; returns at most limit (default 20, max 100) out of total matches, sorted by name then id.",
+    "annotations": {
+      "title": "Список типов связей задач Jira",
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Case-insensitive substring of link type id, name, inward or outward. Omit to list link types."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "How many issue link types to return (1..100). Default 20."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_issue_events",
+    "description": "List Jira issue event types (id, name, system) sorted by id ascending, where id is the numeric Jira eventTypeId. Filter by case-insensitive substring query on id or name; returns at most limit (default 20, max 100) out of total matches.",
+    "annotations": {
+      "title": "Список событий задач Jira",
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Case-insensitive substring of event id or name. Omit to list event types."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "How many event types to return (1..100). Default 20."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "lookup_principals",
+    "description": "Point-check whether explicitly named Jira usernames, groups or projectRoles exist (and whether users are active, or the numeric id of a project role), returning only {name, exists, active}, {name, exists} and {id, name, exists} in request order without directory dumps or PII. Call only when the user explicitly asks to verify a login, group or project role, or when a script needs the numeric id of a project role by name; do not call merely to check a supplied login when drafting. Total names across all three arrays must be 1..10, non-blank (1..256 chars), with no case-insensitive duplicates within an array.",
+    "annotations": {
+      "title": "Проверка пользователей, групп и ролей Jira",
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "usernames": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxItems": 10,
+          "description": "Exact Jira usernames to check for existence and active status."
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxItems": 10,
+          "description": "Exact Jira group names to check for existence."
+        },
+        "projectRoles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxItems": 10,
+          "description": "Project role names (matched case-insensitively) to resolve to numeric id and existence."
+        }
+      },
+      "additionalProperties": false
+    }
   }
 ]

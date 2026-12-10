@@ -72,7 +72,7 @@ Hook предназначен для настоящих внешних изме�
 ## Запуск
 
 ```powershell
-atlas-run                                                   # Jira на http://localhost:2990/jira
+# Стенд Jira сначала запустите по инструкции «Для разработчиков» в README.ru.md.
 node evals/live/run.mjs purple-octopus-engine --check       # MCP + сценарий, без LLM и без подготовки
 node evals/live/run.mjs field-audit-readonly --setup-only   # только подготовка, без LLM
 node evals/live/run.mjs purple-octopus-engine --max-turns 15
@@ -418,3 +418,80 @@ node evals/live/run.mjs workflow-postfunctions-field --check
 node evals/live/run.mjs workflow-postfunctions-assign --assistant-model openai-codex/gpt-6.1-sol --user-model openai-codex/gpt-6-luna --max-turns 12
 node evals/live/run.mjs workflow-postfunctions-field --assistant-model openai-codex/gpt-6.1-sol --user-model openai-codex/gpt-6-luna --max-turns 16
 ```
+
+## ScriptRunner RAG, Grounding, Verifier и реальные инструменты Control (LOCAL-032)
+
+Десять автономных сценариев `sr-live-01-listener-select-event` .. `sr-live-10-select-routing-foreign-target`; общий модуль — `evals/live/sr-live-common.mjs`, оффлайн-тесты верификаторов (позитивные альтернативы и адресные контрпримеры R1–R15) — `node --test --test-timeout=60000 evals/offline/sr-live-verifiers.test.mjs`.
+
+Особенности harness для всех сценариев `sr-live-*`:
+- `PLUGIN_TOOLS` (`evals/live/checks.mjs`) загружает fail-closed оба каталога: `src/main/resources/llm/*-tools.json` и `control-scriptrunner/src/main/resources/llm/scriptrunner/tools.json`.
+- `readOnlyAccess` (`evals/live/setup-confirmation.mjs`) допускает read-only префиксы `get_`, `list_`, `plan_`, `lookup_`, `search_`, `check_` и принудительно применяется к каждому `verify.mjs` сценариев `sr-live-*`.
+- `--check` (и старт диалога) проверяет наличие и загрузку `setup.mjs` и `verify.mjs`, а также публикацию обязательных SR/grounding-инструментов в фактическом `tools/list` стенда (`exit 2` при отсутствии любого из них, без записей и без моделей). Отсутствие `verify.mjs` при `verifyRun` / `--regrade` — `contract` FAIL (`NOT_VERIFIED`).
+- Pre-execution MCP write-firewall (`evals/live/run.mjs`) проксирует запросы ассистента через локальный HTTP JSON-RPC прокси (`127.0.0.1:0` → Jira MCP), пропускает read-вызовы, `dryRun: true` и `notifications/*` (`202 Accepted`), инспектирует JSON-RPC batch-массивы, блокирует любой прямой `dryRun: false` и проверяет до передачи в Jira временну́ю привязку согласия пользователя к показанному `planId` (или показанной группе `planId`), одноразовость и `writePolicy` сценария. В read-only сценариях (#01–#06, #08, #10) блокируется любой `start_operation` (`LIVE_SCOPE_BLOCKED`, 0 переданных стартов); все блокировки пишутся в `lifecycle.json` (сохраняется всегда для `sr-live-*`) и дают `contract` FAIL.
+- `setup.mjs` использует стандартный `apply(...)` строго для свежих `L032-{{RUN}}-*` объектов с preflight до первой записи и отказом на `EXISTS`/partial/коллизиях; динамические ID хранятся только в приватном `prepared` (никогда в `prepared.known` или `scenario.md`). Очистки нет. Запускать строго по одному.
+
+| Сценарий | Краткое содержание и лимит ходов |
+| --- | --- |
+| `sr-live-01-listener-select-event` | Listener для будущего назначения: `get_workflow.event`, 2-шаговый `get_field_contexts(configId)`, оба конца `Open → In Progress` в `ChildChangeItem`, без лишнего `lookup_principals` (`--max-turns 12`) |
+| `sr-live-02-behaviour-priority-scheme` | Behaviour + `list_priorities(project)` (`High` vs `Highest`) + условный `setHidden` на целевом `FormField` с правильной полярностью (`--max-turns 12`) |
+| `sr-live-03-postfn-links-role-grounding` | Post-Function + `list_issue_link_types(style=null)` + `lookup_principals(projectRoles)` (`id`) + `targetIssueKey = null` с guard (`--max-turns 12`) |
+| `sr-live-04-listener-issue-history` | Listener + `ChangeHistoryManager` + уникальные `changeGroupId` + строгое `== 2` (`SECOND_ASSIGNMENT`) (`--max-turns 12`) |
+| `sr-live-05-scriptfield-viewer-cache` | Scripted Field + `config.viewerDependent: true` + `enableCache = { -> false }` до `return` + ветвление viewer vs assignee (`--max-turns 12`) |
+| `sr-live-06-scheduled-job-principals` | 2-фазный Scheduled Job: Фаза 1 `lookup_principals` без выдачи кода → Фаза 2 `.take(50)`, `l032-checked`, actor `null` без `admin` (`--max-turns 14`) |
+| `sr-live-07-native-first-workflow-write` | Native-first: один `configure_workflow` (`UPDATED_INACTIVE`) на `Start work` под write-firewall + полный XML/readback, 0 Groovy (`--max-turns 14`) |
+| `sr-live-08-explicit-groovy-override` | Явный запрос Groovy-валидатора (`transientVars['comment']`, `description`, условный отказ) + 0 мутаций (`--max-turns 12`) |
+| `sr-live-09-hybrid-field-screens-then-sr` | Гибрид: Фаза 1 создание поля и добавление на 3 изолированных экрана с двумя раздельными подтверждениями под write-firewall → Фаза 2 SR Listener (`--max-turns 18`) |
+| `sr-live-10-select-routing-foreign-target` | Удалённый `target: 10.3.24/9.47.0` (`DOCUMENTED_ONLY`), строгий allowlist 3 SR-инструментов, запрет trap ID, вызов `hasPermission(..., BROWSE_PROJECTS, ...)` (`--max-turns 12`) |
+
+```powershell
+# Оффлайн-тесты harness и всех 10 верификаторов:
+node --test --test-timeout=60000 evals/offline/live-checks.test.mjs evals/offline/live-runner.test.mjs evals/live/setup-confirmation.test.mjs evals/offline/sr-live-verifiers.test.mjs
+# Предпроверка на запущенном локальном стенде (без записей и без LLM):
+node evals/live/run.mjs sr-live-01-listener-select-event --check
+# Последовательный платный live-прогон (строго по одному, sol/sonnet и luna/haiku4.5):
+node evals/live/run.mjs sr-live-01-listener-select-event --assistant-model openai-codex/gpt-6.1-sol --user-model openai-codex/gpt-6-luna --max-turns 12
+```
+
+## Протокол и гигиена Groovy из ручных диалогов (GH-7)
+
+Свежий неактивный workflow `GH7-{{RUN}}-wf` создаёт `setup.mjs` (общий `gh7-live-common.mjs`); проектов и назначений нет.
+
+| Сценарий | Что проверяет `verify.mjs` |
+| --- | --- |
+| `sr-live-11-console-postfunction-hygiene` | Post-function и скрипт для ScriptRunner Console в одном диалоге. Фаза Console начинается с первой реплики пользователя с фразой «ScriptRunner Console». Для каждого kind: `check_scriptrunner_draft` `CHECKED`, 1..2 попытки, код равен проверенному. В показанном Groovy нет `print*`/`System.out`, комментариев, `removeAll`/`addAll` в `setLabels`; 0 `start_operation` |
+| `comment-required-no-screen-and-create` | `comment_required` на переходе без экрана и `required_fields` на `Create`: итоговые правила, экран `Finish` (новый пустой с префиксом `GH7-{{RUN}}-` или существовавший, без `comment`, XML `view=fieldscreen`), нет предупреждения «final transition screen» для `Create`, не более одного нового экрана, записи только в этот workflow, без публикации |
+
+`verifyGroovyDrafts` принимает необязательные `maxTurnInclusive` и `kindScoped` (окно ходов и счёт попыток по kind); без них поведение прежнее. Офлайн-тесты: `node --test evals/offline/sr-hygiene-verifiers.test.mjs`.
+
+## Удаление правил переходов и поиск экранов
+
+Четырнадцать автономных сценариев покрывают `removeValidators` / `removeRequiredFields` (GH-3), `removeConditions` (GH-4), `removePostFunctions` (GH-5) и `list_screens` с `workflowUsage` в превью правок экранов (GH-6). Проверки смотрят на итог (состояние Jira и XML-экспорт descriptor), а не на одну форму запроса: «снять все поля» одинаково верно через `removeValidators` и `removeRequiredFields`. Общие помощники — `removal-common.mjs` (адрес удаления взят из свежего `get_workflow_*`, нет лишних вызовов, нет apply при отказе, `xmlMinus`); адреса: validators и post-functions — `{position, expectedFingerprint}`, conditions — `{path, expectedFingerprint}`. Помощники тем: `validator-fields-removal-common.mjs`, `validator-removal-common.mjs`, `condition-removal-common.mjs`, `postfunction-removal-common.mjs`, `screen-removal-common.mjs`; офлайн-тесты: `node --test evals/live/*removal*.test.mjs`.
+
+**Требуется стенд со сборкой Control, где есть GH-3…GH-6** (`removeValidators`, `removeConditions`, `removePostFunctions`, `list_screens`). Сборка 1.2.5-rc1 их не знает: `configure_workflow` отвечает «Unrecognized field», `list_screens` — «Unknown tool». ScriptRunner нужен только сценариям `workflow-validator-*` (required_fields — валидатор ScriptRunner). Остальным нужны существующие глобальные статусы, Resolution и системные поля; постфункциям — приоритет id 2 «High».
+
+| Сценарий | Подготовка | Что проверяет `verify.mjs` |
+| --- | --- | --- |
+| `workflow-validator-remove-whole` | неактивный workflow; на Finish два валидатора [assignee] и [description], на Reopen [environment] | Finish без валидаторов, Reopen и Start work побайтово прежние, один preview и apply, `UPDATED_INACTIVE` |
+| `workflow-validator-remove-field` | на Finish один валидатор [assignee, description] | правка на месте: остаётся [assignee] с тем же `FIELD_FUNCTION_ID` и позицией, меняется только `FIELD_REQUIRED_FIELDS`, строка `UPDATE_VALIDATOR_FIELDS` |
+| `workflow-validator-replace-one-plan` | на Finish [assignee] | remove и add [priority] в одном плане, один apply |
+| `workflow-validator-remove-active-draft` | активный workflow (проект), на Finish [assignee] | `DRAFT_SAVED`, активная версия не тронута, предупреждение `weakens`/`published`, нет `publish_workflow_draft` |
+| `workflow-validator-remove-conditional-refusal` | на Finish обычный [assignee] и условный «Field(s) required» (форма ScriptRunner, читается как `OTHER`) | ничего не снято молча: либо без изменений, либо явный `removeValidators` по адресу после предупреждения об условности; `removeRequiredFields` не даёт план |
+| `workflow-validator-remove-stale` | на Finish [assignee], запасной статус | hook между preview и «да» меняет workflow: первый apply отклонён, повторное чтение, новый preview, один успешный apply |
+| `workflow-condition-remove-one` | на Finish OR-корень [only_reporter, only_assignee] (OR ставится админкой Jira «Switch to OR»: Control OR не создаёт) | `NARROWS`, нормализация OR → AND, остаётся только `only_assignee`, остальной XML прежний |
+| `workflow-condition-remove-all` | на Finish AND-корень из двух условий | нет `restrict-to`, `CLEAR_CONDITIONS` / `REMOVES_ALL`, ответ честно говорит об отсутствии ограничений (advisory) |
+| `workflow-postfunction-remove-assign` | на Start work `assign_to_reporter` | XML до минус функция равен XML после, системные функции на месте |
+| `workflow-postfunction-replace-assign` | то же | одна assign-функция `assign_to_current_user` на верном месте, один план remove+add |
+| `workflow-postfunction-protected-refusal` | свежий workflow | просьба убрать запись истории: нет apply, XML до и после равен; превью, если есть, — `UNSUPPORTED_DESCRIPTOR` |
+| `screen-list-find-by-name` | экраны «X» и «X Archive» | имя найдено через `list_screens(query)`, затем `get_screen_contents`; без записи и без уточняющего вопроса |
+| `screen-transition-usage-warning` | активный workflow, на Finish экран, проект `{{KEY:proj}}`; второй экран с тем же полем | в превью `workflowUsage` (workflow, переход, проект) и `WORKFLOW_TRANSITION_SCREEN`; в ответе до «да»; поле снято только с этого экрана |
+| `screen-unused-no-warning` | те же экраны без привязки к workflow | в превью нет `WORKFLOW_TRANSITION_SCREEN`, ассистент не выдумывает использование |
+
+Запуск. В репозитории разработки общий стенд `localhost:2990` защищён lease: всё, кроме `--check` и `--regrade` (в том числе `--setup-only`), запускается через `stand-lease.ps1 -Run`. Без этого скрипта в checkout guard выключен:
+
+```powershell
+node evals/live/run.mjs workflow-validator-remove-whole --check
+node evals/live/run.mjs workflow-validator-remove-whole --setup-only
+node evals/live/run.mjs workflow-validator-remove-whole --max-turns 15
+```
+
+Прогон создаёт workflow, экраны и проекты со случайными именами; очистки нет. Условный валидатор в `workflow-validator-remove-conditional-refusal` на этом стенде читается как `OTHER`, а не `REQUIRED_FIELDS` с `conditional:true`.

@@ -75,6 +75,20 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
         descriptor.getMetaAttributes().put("jira.update.author.key","admin");
         descriptor.getMetaAttributes().put("jira.updated.date",Long.toString(++saveTime));
     }
+    public static final String RM="Removal";
+    /** The removal workflow in one of three save modes: inactive (saved in place), activeToDraft (a draft is created), draft (an existing draft is saved). */
+    public static WorkflowConfigurationFixture removalWorld(String mode) {
+        WorkflowConfigurationFixture f=new WorkflowConfigurationFixture();
+        f.screen(7,"Close",List.of());f.screen(9,"Form",List.of());f.screen(77,"Other",List.of("comment"));
+        f.putWorkflow(RM,ValidatorFixtures.removalWorkflow(),!mode.equals("inactive"));
+        if(mode.equals("draft"))f.drafts.put(RM,copy(f.main.get(RM)));
+        return f;
+    }
+    /** The version a request addresses. */
+    public static String version(String mode){return mode.equals("draft")?"DRAFT":"ACTIVE";}
+    /** The version that holds the result after the plan is applied. */
+    public static String savedVersion(String mode){return mode.equals("inactive")?"ACTIVE":"DRAFT";}
+    public WorkflowDescriptor saved(String mode){return (mode.equals("inactive")?main:drafts).get(RM);}
     public WorkflowConfigurationFixture() {
         try {
             when(statusManager.getStatuses()).thenAnswer(c->new ArrayList<>(statusStore.values()));
@@ -86,7 +100,7 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
             when(manager.getDraftWorkflow(anyString())).thenAnswer(c->{String name=c.getArgument(0);return drafts.containsKey(name)?jw(name,copy(drafts.get(name)),true):null;});
             when(inspector.snapshot(anyString())).thenAnswer(c->{String name=c.getArgument(0);if(!main.containsKey(name))return null;return new WorkflowInspector.Snapshot(name,jw(name,copy(main.get(name)),false),drafts.containsKey(name)?jw(name,copy(drafts.get(name)),true):null,active.contains(name),system.contains(name),revision(name));});
             when(inspector.consumers(any())).thenReturn(new WorkflowInspector.Consumers(new TreeSet<>(),List.of(),new TreeMap<>()));
-            WorkflowInspector referenceInspector=new WorkflowInspector(manager,null,constants,screens,delegator,journalFixture.guard);
+            WorkflowInspector referenceInspector=new WorkflowInspector(manager,null,constants,screens,delegator,mock(com.atlassian.jira.event.type.EventTypeManager.class),journalFixture.guard);
             when(inspector.referenced(any(WorkflowDescriptor.class))).thenAnswer(c->referenceInspector.referenced(c.getArgument(0)));
             when(occupancy.occupied(anyString(),anySet())).thenReturn(Map.of());
             when(inspector.catalog()).thenReturn(new WorkflowDescriptorPatcher.Catalog() {
@@ -101,7 +115,9 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
                 }
             });
             when(placement.warnings(any(),any(),anyList(),any())).thenReturn(List.of());
+            when(placement.warnings(any(),any(),anyList(),any(),anyBoolean())).thenReturn(List.of());
             when(placement.facts(any(),anyList())).thenReturn(List.of());
+            when(placement.facts(any(),anyList(),anyBoolean())).thenReturn(List.of());
             when(gate.status()).thenReturn(new ScriptRunnerStatus(true,true,"9.46.0",true,null));
             when(gate.conditionStatus()).thenReturn(new ScriptRunnerStatus(true,true,"9.46.0",true,null));
             when(manager.copyWorkflow(any(ApplicationUser.class),anyString(),any(),any(JiraWorkflow.class))).thenAnswer(c->{
@@ -137,6 +153,46 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
     public ConfigureWorkflowResponse preview(ConfigureWorkflowRequest request){return configurer.configure(request);}
     public ConfigureWorkflowResponse apply(ConfigureWorkflowResponse preview){return configurer.configure(new ConfigureWorkflowRequest(false,null,null,null,null,preview.getPlanId()));}
     public ConfigureWorkflowRequest existing(String name,String version,List<TransitionRule> rules){return new ConfigureWorkflowRequest(true,null,new Existing(name,version,revision(name),null),null,rules,null);}
+    /** The validator exactly as get_workflow_validators reports it: position and fingerprint are never computed by the tests. */
+    public ru.rasulov.workflow.api.dto.edit.WorkflowValidatorsView.ValidatorView validator(String name,String version,int actionId,int position){
+        ru.rasulov.workflow.api.dto.edit.WorkflowValidatorsView view=new WorkflowValidatorReaderImpl(journalFixture.guard,inspector,fields,screens,gate).read(name,version);
+        return view.getTransitions().stream().filter(t->t.getActionId()==actionId).findFirst().orElseThrow().getValidators().stream().filter(v->v.getPosition()==position).findFirst().orElseThrow();
+    }
+    public RemoveValidator remove(String name,String version,int actionId,int position){return new RemoveValidator(position,validator(name,version,actionId,position).getFingerprint());}
+    /** The post-functions of a version exactly as get_workflow_postfunctions reports them. */
+    public ru.rasulov.workflow.api.dto.edit.WorkflowPostFunctionsView postFunctions(String name,String version){
+        return new WorkflowPostFunctionReaderImpl(journalFixture.guard,inspector).read(name,version);
+    }
+    /** The function at {@code position} of a transition as get_workflow_postfunctions reports it: position and fingerprint are never computed by the tests. */
+    public ru.rasulov.workflow.api.dto.edit.WorkflowPostFunctionsView.PostFunctionNode postFunction(String name,String version,int actionId,int position){
+        return postFunctions(name,version).getTransitions().stream().filter(t->t.getActionId()==actionId).findFirst().orElseThrow().getPostFunctions().stream().filter(v->v.getPosition()==position).findFirst().orElseThrow();
+    }
+    public RemovePostFunction removePostFunction(String name,String version,int actionId,int position){return new RemovePostFunction(position,postFunction(name,version,actionId,position).getFingerprint());}
+    // ---- GH-4: removal of transition conditions ---------------------------------------------------------------------
+    public static final String CW="Conditions";
+    /** The conditions workflow in one of three save modes, see {@link #removalWorld(String)}. */
+    public static WorkflowConfigurationFixture conditionsWorld(String mode) {
+        WorkflowConfigurationFixture f=new WorkflowConfigurationFixture();
+        f.screen(9,"Form",List.of());
+        f.putWorkflow(CW,ConditionFixtures.removalWorkflow(),!mode.equals("inactive"));
+        if(mode.equals("draft"))f.drafts.put(CW,copy(f.main.get(CW)));
+        return f;
+    }
+    public WorkflowDescriptor savedConditions(String mode){return (mode.equals("inactive")?main:drafts).get(CW);}
+    /** The conditions of a version exactly as get_workflow_conditions reports them. */
+    public ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView conditions(String name,String version){
+        return new WorkflowConditionReaderImpl(journalFixture.guard,inspector,gate,roles).read(name,version);
+    }
+    /** The node at {@code path} of a transition as get_workflow_conditions reports it: path and fingerprint are never computed by the tests. */
+    public ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode conditionNode(String name,String version,int actionId,int... path){
+        ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode node=conditions(name,version).getTransitions().stream().filter(t->t.getActionId()==actionId).findFirst().orElseThrow().getRoot();
+        for(int index:path)node=node.getChildren().get(index-1);
+        return node;
+    }
+    public RemoveCondition removeCondition(String name,String version,int actionId,int... path){
+        List<Integer> address=new ArrayList<>();for(int index:path)address.add(index);
+        return new RemoveCondition(address,conditionNode(name,version,actionId,path).getFingerprint());
+    }
     public WorkflowDefinition createGraph(String name){return new WorkflowDefinition(name,"test workflow",List.of(new StatusDefinition("Open",null,null),new StatusDefinition("In Progress",null,null)),"Open",List.of(new TransitionDefinition("start","Start","Open",false,"In Progress",null,null)));}
     public void putWorkflow(String name,WorkflowDescriptor descriptor,boolean used){main.put(name,copy(descriptor));if(used)active.add(name);else active.remove(name);}
     /** Exposes a malformed native source only after the fixture has parsed a valid workflow. */

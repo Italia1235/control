@@ -71,7 +71,8 @@ public class IssueTypeScreenSchemeMappingMcpSmokeTest {
                             mock(ScreenFieldRemover.class), mock(ScreenLayoutEditor.class), editor,
                             mock(ru.rasulov.screens.api.ScreenSchemeOperationEditor.class),
                             mock(ru.rasulov.screens.api.IssueTypeScreenSchemeAssigner.class),
-                            mock(ru.rasulov.screens.api.ScreenSchemeCreator.class)),
+                            mock(ru.rasulov.screens.api.ScreenSchemeCreator.class),
+                            mock(ru.rasulov.screens.impl.ScreenCatalog.class)),
                     new ChangeTools(f.journal, f.guard, runner, f.plans, applies)));
             McpServer server = new McpServer(f.guard, catalog, registry[0]);
             int tops = world.topCatalog.size(), fields = world.fieldCatalog.size();
@@ -88,7 +89,7 @@ public class IssueTypeScreenSchemeMappingMcpSmokeTest {
 
             // 1. ONE preview for REPLACE DEFAULT + REMOVE + ADD + a NO_CHANGE row
             JsonNode preview = call(server, TOOL, preview("shared itss", row("REPLACE", "DEFAULT", "Alt SS"),
-                    row("REMOVE", "Vacation", null), row("ADD", "Story", "HR SS"), row("REPLACE", "Bug", "32")));
+                    row("REMOVE", "Vacation", null), row("ADD", "Story", "HRX SS"), row("REPLACE", "Bug", "32")));
             assertEquals(preview.toString(), "WOULD_CHANGE", preview.path("status").asText());
             assertTrue(preview.path("planId").isTextual());
             assertEquals(3, preview.path("projects").path("linked").asInt());
@@ -144,7 +145,7 @@ public class IssueTypeScreenSchemeMappingMcpSmokeTest {
             // 5. a failing row: a new preview, PARTIALLY_CHANGED from the read-back, then a fresh preview finishes the rest
             world.failUpdateNumber = 3;
             JsonNode second = call(server, TOOL, preview("Shared ITSS", row("REPLACE", "Bug", "Alt SS"), row("REPLACE", "Story", "Alt SS"),
-                    row("REPLACE", "DEFAULT", "HR SS")));
+                    row("REPLACE", "DEFAULT", "HRX SS")));
             ObjectNode apply2 = JSON.createObjectNode();
             apply2.put("dryRun", false); apply2.put("planId", second.path("planId").asText());
             ObjectNode start2 = JSON.createObjectNode();
@@ -158,7 +159,7 @@ public class IssueTypeScreenSchemeMappingMcpSmokeTest {
             assertEquals("NOT_ATTEMPTED", partial.path("rows").get(1).path("result").asText());
             assertEquals("not rolled back", Long.valueOf(31), world.table(world.shared).get("DEFAULT"));
             JsonNode finish = call(server, TOOL, preview("Shared ITSS", row("REPLACE", "Bug", "Alt SS"), row("REPLACE", "Story", "Alt SS"),
-                    row("REPLACE", "DEFAULT", "HR SS")));
+                    row("REPLACE", "DEFAULT", "HRX SS")));
             assertEquals("the unfinished rows only", "NO_CHANGE", finish.path("rows").get(2).path("change").asText());
             assertEquals("CHANGE", finish.path("rows").get(0).path("change").asText());
         } finally {

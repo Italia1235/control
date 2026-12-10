@@ -13,6 +13,7 @@ Each bundled JAR keeps its original `META-INF/LICENSE` and `META-INF/NOTICE` fil
 | com.fasterxml.jackson.core:jackson-databind | 2.22.4 | Apache License 2.0 | `META-INF/LICENSE`, `META-INF/NOTICE` |
 | com.fasterxml.jackson.core:jackson-core | 2.22.4 | Apache License 2.0 | `META-INF/LICENSE`, `META-INF/NOTICE`, plus licenses below |
 | com.fasterxml.jackson.core:jackson-annotations | 2.22 (Bundle-Version 2.22.0) | Apache License 2.0 | `META-INF/LICENSE`, `META-INF/NOTICE` |
+| org.yaml:snakeyaml | 2.5 | Apache License 2.0 | https://bitbucket.org/snakeyaml/snakeyaml/src/2.5/LICENSE.txt |
 | FastDoubleParser (shaded into jackson-core) | as bundled by jackson-core 2.22.4 | MIT | `META-INF/FastDoubleParser-LICENSE` |
 | fast_double_parser (portions, via FastDoubleParser) | as bundled | Boost Software License 1.0 | `META-INF/FastDoubleParser-ThirdParty-LICENSE` |
 | fast_float (portions, via FastDoubleParser) | as bundled | MIT | `META-INF/FastDoubleParser-ThirdParty-LICENSE` |

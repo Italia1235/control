@@ -1,5 +1,6 @@
 package ru.rasulov.workflow.api.dto.edit;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import ru.rasulov.common.api.dto.Immutables;
 
@@ -22,14 +23,21 @@ public final class WorkflowValidatorsView {
     private final String version;
     private final String revision;
     private final ScriptRunnerStatus scriptRunner;
+    private final boolean otherDetailsTruncated;
     private final List<TransitionValidators> transitions;
 
     public WorkflowValidatorsView(String workflow, String version, String revision, ScriptRunnerStatus scriptRunner,
                                   List<TransitionValidators> transitions) {
+        this(workflow, version, revision, scriptRunner, false, transitions);
+    }
+
+    public WorkflowValidatorsView(String workflow, String version, String revision, ScriptRunnerStatus scriptRunner,
+                                  boolean otherDetailsTruncated, List<TransitionValidators> transitions) {
         this.workflow = workflow;
         this.version = version;
         this.revision = revision;
         this.scriptRunner = scriptRunner;
+        this.otherDetailsTruncated = otherDetailsTruncated;
         this.transitions = Immutables.listOf(transitions);
     }
 
@@ -38,6 +46,7 @@ public final class WorkflowValidatorsView {
     /** The revision of get_workflow for the same workflow: pass it as expectedRevision. */
     @JsonProperty("revision") public String getRevision() { return revision; }
     @JsonProperty("scriptRunner") public ScriptRunnerStatus getScriptRunner() { return scriptRunner; }
+    @JsonProperty("otherDetailsTruncated") public boolean isOtherDetailsTruncated() { return otherDetailsTruncated; }
     @JsonProperty("transitions") public List<TransitionValidators> getTransitions() { return transitions; }
 
     /** One transition with its validators. */
@@ -79,9 +88,18 @@ public final class WorkflowValidatorsView {
         private final String className;
         private final String cannedScript;
         private final String problem;
+        private final String fingerprint;
+        private final String functionId;
+        private final OtherRuleDetails details;
 
         public ValidatorView(int position, String kind, List<String> fieldIds, List<ValidatorFieldRef> fields,
                              Boolean conditional, String type, String className, String cannedScript, String problem) {
+            this(position, kind, fieldIds, fields, conditional, type, className, cannedScript, problem, null, null, null);
+        }
+
+        public ValidatorView(int position, String kind, List<String> fieldIds, List<ValidatorFieldRef> fields,
+                             Boolean conditional, String type, String className, String cannedScript, String problem,
+                             String fingerprint, String functionId, OtherRuleDetails details) {
             this.position = position;
             this.kind = kind;
             this.fieldIds = fieldIds == null ? null : Immutables.listOf(fieldIds);
@@ -91,6 +109,9 @@ public final class WorkflowValidatorsView {
             this.className = className;
             this.cannedScript = cannedScript;
             this.problem = problem;
+            this.fingerprint = fingerprint;
+            this.functionId = functionId;
+            this.details = details;
         }
 
         @JsonProperty("position") public int getPosition() { return position; }
@@ -103,5 +124,10 @@ public final class WorkflowValidatorsView {
         @JsonProperty("cannedScript") public String getCannedScript() { return cannedScript; }
         /** A diagnosis of a validator that cannot work as it stands; null when there is none. */
         @JsonProperty("problem") public String getProblem() { return problem; }
+        @JsonProperty("fingerprint") public String getFingerprint() { return fingerprint; }
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("functionId") public String getFunctionId() { return functionId; }
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("details") public OtherRuleDetails getDetails() { return details; }
     }
 }

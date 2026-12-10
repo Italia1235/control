@@ -87,6 +87,28 @@ final class ConditionFixtures {
         return "<conditions type=\"" + operator + "\">" + String.join("", conditions) + "</conditions>";
     }
 
+    /** A ScriptRunner custom-script condition: its note holds a secret that must be redacted, its script must never be shown. */
+    static final String SR_CONDITION = "<condition type=\"class\">"
+            + "<arg name=\"FIELD_NOTES\">Budget check; password=hunter2</arg>"
+            + "<arg name=\"FIELD_SCRIPT_FILE_OR_SCRIPT\">{\"script\":\"throw new Exception('TOP-SECRET-SCRIPT')\"}</arg>"
+            + "<arg name=\"FIELD_FUNCTION_ID\">" + ID_2 + "</arg>"
+            + "<arg name=\"canned-script\">com.onresolve.scriptrunner.canned.jira.workflow.conditions.CustomScriptCondition</arg>"
+            + "<arg name=\"class.name\">" + ConditionDescriptors.ROLE_CLASS + "</arg></condition>";
+
+    /** A Jira condition without arguments: {@code only_reporter}, {@code only_assignee} or {@code hide_transition}. */
+    static String nativeCondition(ConditionDescriptors.NativeCondition condition) {
+        return "<condition type=\"class\"><arg name=\"class.name\">" + condition.className + "</arg></condition>";
+    }
+
+    /** The ScriptRunner user conditions in the captured form; {@code ids} as stored, invert "" or "on". */
+    static String userList(ConditionDescriptors.UserTemplate template, String functionId, String ids, String invert) {
+        return "<condition type=\"class\"><arg name=\"" + template.listArg + "\">" + ids + "</arg>"
+                + "<arg name=\"FIELD_FUNCTION_ID\">" + functionId + "</arg>"
+                + "<arg name=\"" + template.invertArg + "\">" + invert + "</arg>"
+                + "<arg name=\"canned-script\">" + template.cannedClass + "</arg>"
+                + "<arg name=\"class.name\">" + ConditionDescriptors.ROLE_CLASS + "</arg></condition>";
+    }
+
     private static final String VALIDATOR = "<validators><validator name=\"\" type=\"class\"><arg name=\"permission\">"
             + "Resolve Issue</arg><arg name=\"class.name\">com.atlassian.jira.workflow.validator.PermissionValidator"
             + "</arg></validator></validators>";
@@ -137,6 +159,62 @@ final class ConditionFixtures {
                 + action(20, "Exported", 3, and(ROLE_INVERT_EXPORTED_ORDER))
                 + action(19, "InNested", 3, "<restrict-to><conditions type=\"AND\">" + nested("AND", group("Team-A"),
                         role(ID_2, "10002", "")) + "</conditions></restrict-to>")
+                + "</actions></step>"
+                + "<step id=\"3\" name=\"Done\"><meta name=\"jira.status.id\">5</meta></step>"
+                + "</steps></workflow>";
+        try {
+            return WorkflowUtil.convertXMLtoWorkflowDescriptor(xml);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The name under which the planner and native tests store {@link #removalWorkflow()}. */
+    static final String REMOVAL = "Conditions";
+
+    /**
+     * GH-4 removal fixture. Steps 1 Open(1), 2 In Progress(3), 3 Done(5). Transitions:
+     * 1 initial Create AND [group Init-A, role 10002]; 32 global GlobalCond AND [group Glob-A, permission];
+     * 41 common Close AND [permission]; 21 Flat AND [group Team-A, role 10002]; 22 Script AND [custom script condition,
+     * group Team-A]; 15 OrRoot OR [group Team-A, permission]; 24 OrThree OR [group Team-A, group Team-B, permission];
+     * 14 Nested AND [permission, OR [group Inner, role 10100 inverted]]; 19 InNested AND [AND [group Team-A, role 10002]];
+     * 27 Plain without conditions; 28 Odd AND [group with an extra argument, group Team-A];
+     * 30 Kinds AND [only_reporter, only_assignee, hide_transition, users, inverted user_in_fields, inverted role];
+     * 33 OrNested OR [group Team-A, AND [permission, group Team-B]]. The DTD allows only AND and OR as a group type, so a
+     * group without a type or with another one exists only in memory (a test sets it).
+     */
+    static WorkflowDescriptor removalWorkflow() {
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + DTD + "\n<workflow>"
+                + "<meta name=\"jira.description\">Conditions</meta>"
+                + "<initial-actions><action id=\"1\" name=\"Create\">" + and(group("Init-A"), role(ID_1, "10002", ""))
+                + "<results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"><post-functions>"
+                + EditFixtures.fn("com.atlassian.jira.workflow.function.issue.IssueCreateFunction") + REINDEX
+                + "</post-functions></unconditional-result></results></action></initial-actions>"
+                + "<global-actions>" + action(32, "GlobalCond", 1, and(group("Glob-A"), PERMISSION)) + "</global-actions>"
+                + "<common-actions>" + action(41, "Close", 1, and(PERMISSION)) + "</common-actions>"
+                + "<steps>"
+                + "<step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta><actions>"
+                + action(10, "Start", 2, "") + "</actions></step>"
+                + "<step id=\"2\" name=\"In Progress\"><meta name=\"jira.status.id\">3</meta><actions>"
+                + "<common-action id=\"41\"/>"
+                + action(21, "Flat", 3, and(group("Team-A"), role(ID_1, "10002", "")))
+                + action(22, "Script", 3, and(SR_CONDITION, group("Team-A")))
+                + action(15, "OrRoot", 3, or(group("Team-A"), PERMISSION))
+                + action(24, "OrThree", 3, or(group("Team-A"), group("Team-B"), PERMISSION))
+                + action(14, "Nested", 3, "<restrict-to><conditions type=\"AND\">" + PERMISSION
+                        + nested("OR", group("Inner"), role(ID_4, "10100", "on")) + "</conditions></restrict-to>")
+                + action(19, "InNested", 3, "<restrict-to><conditions type=\"AND\">"
+                        + nested("AND", group("Team-A"), role(ID_2, "10002", "")) + "</conditions></restrict-to>")
+                + action(27, "Plain", 3, "")
+                + action(28, "Odd", 3, and(GROUP_WITH_EXTRA_ARG, group("Team-A")))
+                + action(30, "Kinds", 3, and(nativeCondition(ConditionDescriptors.NativeCondition.REPORTER),
+                        nativeCondition(ConditionDescriptors.NativeCondition.ASSIGNEE),
+                        nativeCondition(ConditionDescriptors.NativeCondition.HIDE),
+                        userList(ConditionDescriptors.UserTemplate.USERS, ID_1, "alice|||bob", ""),
+                        userList(ConditionDescriptors.UserTemplate.FIELDS, ID_2, "assignee|||customfield_10200", "on"),
+                        role(ID_4, "10100", "on")))
+                + action(33, "OrNested", 3, "<restrict-to><conditions type=\"OR\">" + group("Team-A")
+                        + nested("AND", PERMISSION, group("Team-B")) + "</conditions></restrict-to>")
                 + "</actions></step>"
                 + "<step id=\"3\" name=\"Done\"><meta name=\"jira.status.id\">5</meta></step>"
                 + "</steps></workflow>";

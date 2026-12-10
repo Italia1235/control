@@ -124,19 +124,130 @@ public class WorkflowPostFunctionReaderImplTest {
     }
 
     @Test
-    public void theSerializedViewKeepsEveryKeyAndNeverExposesArguments() throws Exception {
-        JsonNode json = MAPPER.readTree(MAPPER.writeValueAsString(reader.read(NAME, "ACTIVE")));
-        assertEquals(java.util.Set.of("workflow", "version", "revision", "transitions"), names(json));
+    public void theSerializedViewKeepsEveryKeyExposesCannedScriptFingerprintRemovableAndOtherDetails() throws Exception {
+        WorkflowPostFunctionsView view = reader.read(NAME, "ACTIVE");
+        JsonNode json = MAPPER.readTree(MAPPER.writeValueAsString(view));
+        assertEquals(java.util.Set.of("workflow", "version", "revision", "otherDetailsTruncated", "transitions"), names(json));
+        assertFalse(json.get("otherDetailsTruncated").booleanValue());
         JsonNode mixed = null;
         for (JsonNode t : json.get("transitions")) if (t.get("actionId").intValue() == 12) mixed = t;
         assertEquals(java.util.Set.of("actionId", "name", "kind", "hasConditionalResults", "postFunctions"), names(mixed));
+
+        // STANDARD: removable=false, cannedScript=null, no details
+        JsonNode std = mixed.get("postFunctions").get(0);
+        assertEquals(java.util.Set.of("position", "kind", "className", "cannedScript", "fieldId", "value", "fingerprint", "removable"), names(std));
+        assertTrue(std.get("cannedScript").isNull());
+        assertFalse(std.get("removable").booleanValue());
+        assertEquals(64, std.get("fingerprint").textValue().length());
+
+        // ASSIGN_TO_REPORTER on LOCAL transition: removable=true, cannedScript=null, no details
         JsonNode reporter = mixed.get("postFunctions").get(1);
-        assertEquals(java.util.Set.of("position", "kind", "className", "fieldId", "value"), names(reporter));
+        assertEquals(java.util.Set.of("position", "kind", "className", "cannedScript", "fieldId", "value", "fingerprint", "removable"), names(reporter));
+        assertTrue(reporter.get("cannedScript").isNull());
         assertTrue(reporter.get("fieldId").isNull());
         assertTrue(reporter.get("value").isNull());
-        assertEquals("priority", mixed.get("postFunctions").get(2).get("fieldId").textValue());
-        assertFalse(json.toString().contains("TOP-SECRET"));
-        assertFalse(json.toString().contains("7f1d2c9e"));
+        assertTrue(reporter.get("removable").booleanValue());
+        assertEquals(64, reporter.get("fingerprint").textValue().length());
+
+        // UPDATE_ISSUE_FIELD: removable=true
+        JsonNode update = mixed.get("postFunctions").get(2);
+        assertEquals("priority", update.get("fieldId").textValue());
+        assertTrue(update.get("removable").booleanValue());
+
+        // ScriptRunner OTHER: cannedScript + functionId + fingerprint + removable=true
+        JsonNode sr = mixed.get("postFunctions").get(3);
+        assertEquals("TOP-SECRET-SCRIPT", sr.get("cannedScript").textValue());
+        assertEquals("7f1d2c9e", sr.get("functionId").textValue());
+        assertTrue(sr.get("removable").booleanValue());
+        assertEquals(64, sr.get("fingerprint").textValue().length());
+        assertFalse("no extra args besides class/canned/functionId -> no details", sr.has("details"));
+
+        // Unsupported transitions (INITIAL=1, COMMON=41, conditional=14) -> all functions have removable=false
+        for (int actionId : new int[]{1, 41, 14}) {
+            for (PostFunctionNode node : transition(view, actionId).getPostFunctions()) {
+                assertFalse("transition " + actionId + " pos " + node.getPosition() + " must not be removable",
+                        node.isRemovable());
+            }
+        }
+        // Resolution writer on plain LOCAL transition 11 -> removable=false: the resolution is managed by UPDATE_TRANSITION.resolution
+        assertFalse(transition(view, 11).getPostFunctions().get(1).isRemovable());
+        // every other function of a supported transition keeps its baseline value
+        assertTrue(transition(view, 12).getPostFunctions().get(2).isRemovable());
+        assertTrue(transition(view, 15).getPostFunctions().get(1).isRemovable());
+    }
+
+    @Test
+    public void postFunctionDuplicatesShareFingerprintDifferByPositionAndRedactSecretsWithinBudget() throws Exception {
+        String customFn = "<function type=\"class\">"
+                + "<arg name=\"FIELD_FUNCTION_ID\">ffff1111-2222-3333-4444-555555555555</arg>"
+                + "<arg name=\"FIELD_NOTES\">Sync external</arg>"
+                + "<arg name=\"FIELD_SCRIPT_FILE_OR_SCRIPT\">{\"script\":\"def k = 'Authorization: Bearer my-secret-token-99'\",\"scriptPath\":\"https://u:FnPass@host/pf.groovy\"}</arg>"
+                + "<arg name=\"canned-script\">com.onresolve.scriptrunner.canned.jira.workflow.postfunctions.CustomScriptFunction</arg>"
+                + "<arg name=\"class.name\">com.onresolve.jira.groovy.GroovyFunctionPlugin</arg></function>";
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + EditFixtures.DTD
+                + "\n<workflow><initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"/></results></action></initial-actions>"
+                + "<steps><step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta><actions>"
+                + "<action id=\"80\" name=\"Done\"><results><unconditional-result old-status=\"a\" status=\"b\" step=\"1\">"
+                + "<post-functions>" + customFn + customFn + EditFixtures.HISTORY + "</post-functions>"
+                + "</unconditional-result></results></action></actions></step></steps></workflow>";
+        active = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(xml);
+
+        WorkflowPostFunctionsView view = reader.read(NAME, "ACTIVE");
+        List<PostFunctionNode> fns = transition(view, 80).getPostFunctions();
+        assertEquals(3, fns.size());
+        assertEquals(1, fns.get(0).getPosition());
+        assertEquals(2, fns.get(1).getPosition());
+        assertEquals("identical post-functions share fingerprint and differ by position",
+                fns.get(0).getFingerprint(), fns.get(1).getFingerprint());
+        assertEquals("com.onresolve.scriptrunner.canned.jira.workflow.postfunctions.CustomScriptFunction", fns.get(0).getCannedScript());
+        assertTrue(fns.get(0).isRemovable());
+        assertFalse("STANDARD history is not removable", fns.get(2).isRemovable());
+        assertEquals("Sync external", fns.get(0).getDetails().getNote());
+        assertEquals("https://u:[REDACTED]@host/pf.groovy", fns.get(0).getDetails().getScriptPath());
+        assertEquals(Boolean.TRUE, fns.get(0).getDetails().getRedacted());
+
+        String json = MAPPER.writeValueAsString(view);
+        assertFalse(json, json.contains("my-secret-token-99"));
+        assertFalse(json, json.contains("FnPass"));
+
+        // Large workflow budget exhaustion
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 35; i++) {
+            many.append("<function type=\"class\">")
+                    .append("<arg name=\"FIELD_FUNCTION_ID\">fid-").append(i).append("</arg>")
+                    .append("<arg name=\"FIELD_NOTES\">Note ").append(i).append(" ").append("N".repeat(200)).append("</arg>")
+                    .append("<arg name=\"FIELD_SCRIPT\">").append("P".repeat(550)).append("</arg>")
+                    .append("<arg name=\"canned-script\">com.onresolve.scriptrunner.canned.jira.workflow.postfunctions.CustomScriptFunction</arg>")
+                    .append("<arg name=\"class.name\">com.onresolve.jira.groovy.GroovyFunctionPlugin</arg></function>");
+        }
+        String bigXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + EditFixtures.DTD
+                + "\n<workflow><initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"/></results></action></initial-actions>"
+                + "<steps><step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta><actions>"
+                + "<action id=\"81\" name=\"BigPf\"><results><unconditional-result old-status=\"a\" status=\"b\" step=\"1\">"
+                + "<post-functions>" + many + "</post-functions></unconditional-result></results></action>"
+                + "</actions></step></steps></workflow>";
+        active = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(bigXml);
+
+        WorkflowPostFunctionsView bigView = reader.read(NAME, "ACTIVE");
+        assertTrue(bigView.isOtherDetailsTruncated());
+        List<PostFunctionNode> bigList = transition(bigView, 81).getPostFunctions();
+        assertEquals(35, bigList.size());
+        int totalChars = 0;
+        int omitted = 0;
+        for (int i = 0; i < bigList.size(); i++) {
+            PostFunctionNode f = bigList.get(i);
+            assertEquals(i + 1, f.getPosition());
+            assertEquals("OTHER", f.getKind());
+            assertEquals("com.onresolve.jira.groovy.GroovyFunctionPlugin", f.getClassName());
+            assertEquals("com.onresolve.scriptrunner.canned.jira.workflow.postfunctions.CustomScriptFunction", f.getCannedScript());
+            assertEquals("fid-" + i, f.getFunctionId());
+            assertEquals(64, f.getFingerprint().length());
+            assertTrue(f.isRemovable());
+            if (Boolean.TRUE.equals(f.getDetails().getOmittedDueToBudget())) omitted++;
+            else totalChars += OtherRuleDetailsTest.countBudgetChars(f.getDetails());
+        }
+        assertTrue(omitted > 0);
+        assertTrue("budget <= 16000, got " + totalChars, totalChars <= 16_000);
     }
 
     private static java.util.Set<String> names(JsonNode object) {

@@ -70,20 +70,23 @@ public class WorkflowValidatorReaderImpl implements WorkflowValidatorReader {
                     + (s.active() ? "" : " (it is not active, so it has only its saved version)")
                     + ". Read version ACTIVE instead; no other version is returned in place of DRAFT.");
         }
+        RuleDescriptorSupport.Budget budget = new RuleDescriptorSupport.Budget();
         List<WorkflowValidatorsView.TransitionValidators> transitions =
                 new ArrayList<WorkflowValidatorsView.TransitionValidators>();
         for (DescriptorFacts.Located located : DescriptorFacts.locate(shown.getDescriptor()).values()) {
             String screenId = DescriptorFacts.meta(located.action()).get(DescriptorFacts.SCREEN_META);
             transitions.add(new WorkflowValidatorsView.TransitionValidators(located.id(), located.action().getName(),
-                    screenId, screenName(screenId), validators(located.action(), screenId)));
+                    screenId, screenName(screenId), validators(located.action(), screenId, budget)));
         }
-        return new WorkflowValidatorsView(s.name(), version, s.revision(), gate.status(), transitions);
+        return new WorkflowValidatorsView(s.name(), version, s.revision(), gate.status(), budget.truncated(), transitions);
     }
 
     private List<WorkflowValidatorsView.ValidatorView> validators(com.opensymphony.workflow.loader.ActionDescriptor action,
-                                                                  String screenId) {
+                                                                  String screenId, RuleDescriptorSupport.Budget budget) {
         List<WorkflowValidatorsView.ValidatorView> views = new ArrayList<WorkflowValidatorsView.ValidatorView>();
         for (RequiredFieldsDescriptor.Entry entry : RequiredFieldsDescriptor.scan(action)) {
+            String fingerprint = RuleDescriptorSupport.validatorFingerprint(entry.validator());
+            String functionId = RuleDescriptorSupport.functionId(entry.validator().getArgs());
             if (entry.requiredFields()) {
                 List<ValidatorFieldRef> refs = new ArrayList<ValidatorFieldRef>();
                 for (String id : entry.fieldIds()) {
@@ -92,15 +95,16 @@ public class WorkflowValidatorReaderImpl implements WorkflowValidatorReader {
                 }
                 views.add(new WorkflowValidatorsView.ValidatorView(entry.position(),
                         WorkflowValidatorsView.REQUIRED_FIELDS, entry.fieldIds(), refs, entry.conditional(), null,
-                        null, null, null));
+                        null, null, null, fingerprint, functionId, null));
             } else if (entry.commentRequired()) {
                 views.add(new WorkflowValidatorsView.ValidatorView(entry.position(),
                         WorkflowValidatorsView.COMMENT_REQUIRED, null, null, null, null, null, null,
-                        problem(action, screenId)));
+                        problem(action, screenId), fingerprint, functionId, null));
             } else {
                 views.add(new WorkflowValidatorsView.ValidatorView(entry.position(), WorkflowValidatorsView.OTHER,
                         null, null, null, entry.type(), blankToNull(entry.className()),
-                        blankToNull(entry.cannedScript()), null));
+                        blankToNull(entry.cannedScript()), null, fingerprint, functionId,
+                        RuleDescriptorSupport.extractOtherDetails(entry.validator().getArgs(), budget)));
             }
         }
         return views;

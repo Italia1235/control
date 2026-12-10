@@ -1,0 +1,73 @@
+[
+  {
+    "name": "search_scriptrunner_knowledge",
+    "description": "Get the ScriptRunner authoring contract, mandatory pitfalls and HAPI/reference summaries for a Jira Data Center extension point. Pass kind=select only when the extension point is ambiguous from the request; otherwise pass the concrete extension kind directly (listener, post_function, validator, condition, behaviour, scheduled_job, script_field, jql_function, mail_handler, rest_endpoint, fragment, console). Respect context.assurance (VERIFIED_ON_PAIR vs DOCUMENTED_ONLY) and context.instanceMatch: DOCUMENTED_ONLY is pinned documentation, not runtime verification on the installed pair. Use summaries when sufficient; retrieve needed full cards together through get_scriptrunner_knowledge. Omit target to use the verified installed pair or the catalog fallback. On MISMATCH use the returned target. If the read fails, still draft from known APIs and note the limitation. Never search the web or fetch external pages (vendor docs, search engines, code search, page readers) for signatures or examples: use these cards and known HAPI/public Jira Data Center APIs. Groovy source must contain no code comments (//, /* ... */); put explanations in prose outside the code block. This tool does not verify, install or execute the draft.",
+    "annotations": {"title": "Каталог знаний ScriptRunner", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "enum": ["select", "listener", "post_function", "validator", "condition", "behaviour", "scheduled_job", "script_field", "jql_function", "mail_handler", "rest_endpoint", "fragment", "console"]},
+        "target": {"type": "object", "properties": {"jira": {"type": "string"}, "scriptRunner": {"type": "string"}}, "required": ["jira", "scriptRunner"], "additionalProperties": false},
+        "types": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"enum": ["contract", "recipe", "pitfall", "example", "checklist", "reference"]}}
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_scriptrunner_knowledge",
+    "description": "Read up to five relevant cards and dependencies. Copy kind, target and kbVersion from search_scriptrunner_knowledge; search again on KB_VERSION_CHANGED if the cards are needed. Cards are examples, not an allowlist. If a card or the tool is unavailable, still draft the requested Groovy using known HAPI or public Jira Data Center APIs. Do not invent signatures or bypass permissions. Never search the web or fetch external pages (vendor docs, search engines, code search, page readers) for signatures or examples: use these cards and known HAPI/public Jira Data Center APIs. Reading a card does not install or verify a script.",
+    "annotations": {"title": "Карточки знаний ScriptRunner", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "enum": ["select", "listener", "post_function", "validator", "condition", "behaviour", "scheduled_job", "script_field", "jql_function", "mail_handler", "rest_endpoint", "fragment", "console"]},
+        "target": {"type": "object", "properties": {"jira": {"type": "string"}, "scriptRunner": {"type": "string"}}, "required": ["jira", "scriptRunner"], "additionalProperties": false},
+        "kbVersion": {"type": "string", "minLength": 1},
+        "ids": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "minLength": 1}}
+      },
+      "required": ["kind", "target", "kbVersion", "ids"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "check_scriptrunner_draft",
+    "description": "Statically check a concrete ScriptRunner Groovy draft and its planned UI config before presenting it to the user. Strictly read-only: does not compile, execute, install or query Jira. Pass one of the 12 concrete kinds (never select), copy target and kbVersion from search_scriptrunner_knowledge, pass the exact Groovy source (1..50000 UTF-16 units) and optional typed config for that kind (listener: events/projects/excludeCreate; post_function: position; behaviour: hooks/controlledFields; script_field: viewerDependent/searcher; scheduled_job: actor/limit; other kinds: {} or omitted). Groovy source must contain no code comments (//, /* ... */); put explanations in prose outside the code block. Call once per independent Groovy block with at most one retry after fixing; on KB_VERSION_CHANGED refresh once via search_scriptrunner_knowledge. Present a block as ready only after the latest call for that exact source and config returns CHECKED with empty errors. Address warnings, answer questions, and briefly show applicable notCheckable items.",
+    "annotations": {"title": "Проверка черновика ScriptRunner", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "enum": ["listener", "post_function", "validator", "condition", "behaviour", "scheduled_job", "script_field", "jql_function", "mail_handler", "rest_endpoint", "fragment", "console"]},
+        "target": {"type": "object", "properties": {"jira": {"type": "string", "minLength": 1}, "scriptRunner": {"type": "string", "minLength": 1}}, "required": ["jira", "scriptRunner"], "additionalProperties": false},
+        "kbVersion": {"type": "string", "minLength": 1},
+        "source": {"type": "string", "minLength": 1, "maxLength": 50000, "description": "Exact Groovy source without code comments (no // or /* ... */); put explanations in prose outside the code block."},
+        "config": {
+          "type": "object",
+          "properties": {
+            "events": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+            "projects": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+            "excludeCreate": {"type": "boolean"},
+            "position": {"type": "string", "enum": ["before_save", "after_save"]},
+            "hooks": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "enum": ["initialiser", "field_change"]}},
+            "controlledFields": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+            "viewerDependent": {"type": "boolean"},
+            "searcher": {"type": "string", "minLength": 1, "maxLength": 256},
+            "actor": {"type": "string", "minLength": 1, "maxLength": 256},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 2147483647}
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "listener"}}}, "then": {"properties": {"config": {"type": "object", "properties": {"events": {}, "projects": {}, "excludeCreate": {}}, "additionalProperties": false}}}},
+        {"if": {"properties": {"kind": {"const": "post_function"}}}, "then": {"properties": {"config": {"type": "object", "properties": {"position": {}}, "additionalProperties": false}}}},
+        {"if": {"properties": {"kind": {"const": "behaviour"}}}, "then": {"properties": {"config": {"type": "object", "properties": {"hooks": {}, "controlledFields": {}}, "additionalProperties": false}}}},
+        {"if": {"properties": {"kind": {"const": "script_field"}}}, "then": {"properties": {"config": {"type": "object", "properties": {"viewerDependent": {}, "searcher": {}}, "additionalProperties": false}}}},
+        {"if": {"properties": {"kind": {"const": "scheduled_job"}}}, "then": {"properties": {"config": {"type": "object", "properties": {"actor": {}, "limit": {}}, "additionalProperties": false}}}},
+        {"if": {"properties": {"kind": {"enum": ["validator", "condition", "jql_function", "mail_handler", "rest_endpoint", "fragment", "console"]}}}, "then": {"properties": {"config": {"type": "object", "maxProperties": 0, "additionalProperties": false}}}}
+      ],
+      "required": ["kind", "target", "kbVersion", "source"],
+      "additionalProperties": false
+    }
+  }
+]
