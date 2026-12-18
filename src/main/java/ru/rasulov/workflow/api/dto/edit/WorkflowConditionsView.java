@@ -99,7 +99,8 @@ public final class WorkflowConditionsView {
      * {@code children}; OTHER fills {@code type}, {@code className} and {@code cannedScript}. USERS fills
      * {@code userKeys}, USER_IN_FIELDS fills {@code fieldIds}, and both fill {@code inverted}. PREVIOUS_STATUS fills
      * {@code statusId}, {@code statusName} (the current name of the status; null when Jira has no such status any more),
-     * {@code mode} ({@code IMMEDIATELY_PREVIOUS} or {@code ANY_PREVIOUS}) and {@code inverted}.
+     * {@code mode} ({@code IMMEDIATELY_PREVIOUS} or {@code ANY_PREVIOUS}); it is ScriptRunner's built-in condition
+     * "Checks the issue has been in a status previously", which has no inversion.
      */
     public static final class ConditionNode {
         private final int position;
@@ -194,8 +195,8 @@ public final class WorkflowConditionsView {
             return new ConditionNode(position, USER_IN_FIELDS, null, null, null, null, null, inverted, null, null, null, null, fieldIds);
         }
 
-        public static ConditionNode previousStatus(int position, String statusId, String statusName, String mode, boolean inverted) {
-            return new ConditionNode(position, PREVIOUS_STATUS, null, null, null, null, null, inverted, null, null, null, null, null,
+        public static ConditionNode previousStatus(int position, String statusId, String statusName, String mode) {
+            return new ConditionNode(position, PREVIOUS_STATUS, null, null, null, null, null, null, null, null, null, null, null,
                     statusId, statusName, mode, List.of(), null, null, null);
         }
 

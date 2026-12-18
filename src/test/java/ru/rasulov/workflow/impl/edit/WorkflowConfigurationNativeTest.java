@@ -690,7 +690,7 @@ public class WorkflowConfigurationNativeTest {
 
     // ---- GH-58: the previous_status condition ----------------------------------------------------------------------
     private static final String PS=WorkflowConfigurationFixture.PS;
-    private static Condition previous(String statusId,String mode,Boolean invert){return new Condition("previous_status",new Parameters(null,null,null,invert,null,statusId,mode));}
+    private static Condition previous(String statusId,String mode){return new Condition("previous_status",new Parameters(null,null,null,null,null,statusId,mode));}
     private static TransitionRule addingPrevious(int id,Condition... added){return new TransitionRule(null,id,null,null,null,null, null,null,new Conditions("AND",List.of(added)),null);}
     private static ConfigureWorkflowResponse appliedPrevious(WorkflowConfigurationFixture f,String version,TransitionRule... rules) {
         f.nativeCalls.clear();
@@ -708,22 +708,26 @@ public class WorkflowConfigurationNativeTest {
         assertEquals("the preview shows what is read after the apply",json(stored),json(previewed));
     }
     @Test public void aPreviousStatusConditionIsSavedAtTheEndOfTheAndRootAndReadBackInEveryModeAndRepeatingTheRequestChangesNothing() {
-        for(String mode:List.of("inactive","activeToDraft","draft"))for(String m:List.of("IMMEDIATELY_PREVIOUS","ANY_PREVIOUS"))for(boolean invert:List.of(false,true))
+        for(String mode:List.of("inactive","activeToDraft","draft"))for(String m:List.of("IMMEDIATELY_PREVIOUS","ANY_PREVIOUS"))
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld(mode)) {
-            String label=mode+" "+m+" "+invert,v=WorkflowConfigurationFixture.version(mode),sv=WorkflowConfigurationFixture.savedVersion(mode);
+            String label=mode+" "+m,v=WorkflowConfigurationFixture.version(mode),sv=WorkflowConfigurationFixture.savedVersion(mode);
             WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(PS));
-            TransitionRule rule=addingPrevious(21,previous("1",m,invert));
+            TransitionRule rule=addingPrevious(21,previous("1",m));
             ConfigureWorkflowResponse preview=appliedPrevious(f,v,rule);
             WorkflowDescriptor saved=f.savedPrevious(mode);
             List<com.opensymphony.workflow.loader.ConditionDescriptor> stored=new ArrayList<>();
             for(Object c:act(saved,21).getRestriction().getConditionsDescriptor().getConditions())stored.add((com.opensymphony.workflow.loader.ConditionDescriptor)c);
             assertEquals(label,3,stored.size());
             assertEquals(label,conditionXmls(original,21),conditionXmls(saved,21).subList(0,2));
-            assertEquals(label,Map.of("class.name","ru.rasulov.workflow.impl.condition.PreviousStatusCondition","statusId","1","mode",m,"invert",Boolean.toString(invert)),
-                    new HashMap<Object,Object>(stored.get(2).getArgs()));
+            Map<Object,Object> args=new HashMap<Object,Object>(stored.get(2).getArgs());
+            Object functionId=args.remove("FIELD_FUNCTION_ID");
+            assertTrue(label+": "+functionId,functionId instanceof String && !((String)functionId).isEmpty());
+            assertEquals(label,Map.of("class.name","com.onresolve.jira.groovy.GroovyCondition",
+                    "canned-script","com.onresolve.scriptrunner.canned.jira.workflow.conditions.PreviousStatusCondition",
+                    "FIELD_STATUS_ID","1","FIELD_IMMEDIATELY_PREVIOUS",m.equals("IMMEDIATELY_PREVIOUS")?"on":""),args);
             assertEquals(label,"class",stored.get(2).getType());assertEquals(label,"",stored.get(2).getName());assertFalse(label,stored.get(2).isNegate());
             ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode node=f.conditionNode(PS,sv,21,3);
-            assertEquals(label,List.of("PREVIOUS_STATUS","1","Open",m,invert),List.of(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted()));
+            assertEquals(label,Arrays.asList("PREVIOUS_STATUS","1","Open",m,null,functionId),Arrays.asList(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted(),node.getFunctionId()));
             assertEquals(label,List.of("GROUP","PROJECT_ROLE"),List.of(f.conditionNode(PS,sv,21,1).getKind(),f.conditionNode(PS,sv,21,2).getKind()));
             assertPreviousSaved(f,sv,saved,preview,21);
             assertOtherActionsUntouched(original,saved,21);
@@ -734,27 +738,27 @@ public class WorkflowConfigurationNativeTest {
             assertEquals(label+": "+again.getMessage(),"UNCHANGED",again.getStatus());assertNull(again.getPlanId());
             assertTrue(label,again.getDiff().stream().noneMatch(d->d.startsWith("ADD_CONDITION")));
             assertEquals(calls,f.nativeCalls.size());assertEquals(before,DescriptorFacts.definition(f.savedPrevious(mode)));
-            long leaves=ConditionDescriptors.leaves(act(f.savedPrevious(mode),21)).stream().filter(c->c.getArgs().containsKey("statusId")).count();
+            long leaves=ConditionDescriptors.leaves(act(f.savedPrevious(mode),21)).stream().filter(c->c.getArgs().containsKey("FIELD_STATUS_ID")).count();
             assertEquals(label,1,leaves);
         }
     }
     @Test public void aTransitionWithoutConditionsGetsANewAndRootAndAStatusOutsideTheVersionIsAddedWithAWarning() {
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
             WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(PS));
-            ConfigureWorkflowResponse preview=appliedPrevious(f,"ACTIVE",addingPrevious(22,previous("2","IMMEDIATELY_PREVIOUS",true)));
+            ConfigureWorkflowResponse preview=appliedPrevious(f,"ACTIVE",addingPrevious(22,previous("2","IMMEDIATELY_PREVIOUS")));
             assertTrue(preview.getWarnings().toString(),preview.getWarnings().stream().anyMatch(w->w.contains("'In Progress' (2) is not a step of this workflow version")));
             WorkflowDescriptor saved=f.savedPrevious("inactive");
             assertEquals("AND",operatorOf(act(saved,22).getRestriction().getConditionsDescriptor()));
             assertEquals(1,act(saved,22).getRestriction().getConditionsDescriptor().getConditions().size());
             ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode node=f.conditionNode(PS,"ACTIVE",22,1);
-            assertEquals(List.of("PREVIOUS_STATUS","2","In Progress","IMMEDIATELY_PREVIOUS",true),List.of(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted()));
+            assertEquals(List.of("PREVIOUS_STATUS","2","In Progress","IMMEDIATELY_PREVIOUS"),List.of(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode()));
             assertPreviousSaved(f,"ACTIVE",saved,preview,22);
             assertOtherActionsUntouched(original,saved,22);
         }
     }
     @Test public void aStatusRemovedOrRenamedBetweenPreviewAndApplyMakesThePlanStaleWithoutAWrite() {
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
-            TransitionRule rule=addingPrevious(21,previous("1","ANY_PREVIOUS",null));
+            TransitionRule rule=addingPrevious(21,previous("1","ANY_PREVIOUS"));
             ConfigureWorkflowResponse removed=f.preview(f.existing(PS,"ACTIVE",List.of(rule)));assertNotNull(removed.getMessage(),removed.getPlanId());
             String before=DescriptorFacts.definition(f.main.get(PS));
             f.statusStore.remove("1");
@@ -765,7 +769,7 @@ public class WorkflowConfigurationNativeTest {
             assertEquals(again.getMessage(),"UNKNOWN_STATUS",again.getErrorCode());assertNull(again.getPlanId());
         }
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
-            ConfigureWorkflowResponse preview=f.preview(f.existing(PS,"ACTIVE",List.of(addingPrevious(21,previous("1","ANY_PREVIOUS",null)))));assertNotNull(preview.getMessage(),preview.getPlanId());
+            ConfigureWorkflowResponse preview=f.preview(f.existing(PS,"ACTIVE",List.of(addingPrevious(21,previous("1","ANY_PREVIOUS")))));assertNotNull(preview.getMessage(),preview.getPlanId());
             when(f.statusStore.get("1").getName()).thenReturn("Reopened");
             ConfigureWorkflowResponse result=f.apply(preview);
             assertEquals(result.getMessage(),"PREVIEW_STALE",result.getErrorCode());assertTrue(f.nativeCalls.isEmpty());
@@ -776,7 +780,7 @@ public class WorkflowConfigurationNativeTest {
             String v=WorkflowConfigurationFixture.version(mode),sv=WorkflowConfigurationFixture.savedVersion(mode);
             WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(PS));
             ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode node=f.conditionNode(PS,v,23,2);
-            assertEquals(List.of("PREVIOUS_STATUS","1","Open","IMMEDIATELY_PREVIOUS",false),List.of(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted()));
+            assertEquals(List.of("PREVIOUS_STATUS","1","Open","IMMEDIATELY_PREVIOUS"),List.of(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode()));
             when(f.statusStore.get("1").getName()).thenReturn("Reopened");
             ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode renamed=f.conditionNode(PS,v,23,2);
             assertEquals(mode,"Reopened",renamed.getStatusName());
@@ -792,12 +796,12 @@ public class WorkflowConfigurationNativeTest {
             assertOtherActionsUntouched(original,saved,23);
         }
     }
-    @Test public void anInvertedPreviousStatusConditionIsRemovedWithItsInversionInTheDiff() {
+    @Test public void anAddedPreviousStatusConditionIsRemovedByItsPathAndFingerprint() {
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
-            appliedPrevious(f,"ACTIVE",addingPrevious(22,previous("1","ANY_PREVIOUS",true)));
+            appliedPrevious(f,"ACTIVE",addingPrevious(22,previous("1","ANY_PREVIOUS")));
             String fp=f.conditionNode(PS,"ACTIVE",22,1).getFingerprint();
             ConfigureWorkflowResponse preview=appliedPrevious(f,"ACTIVE",WorkflowConfigurationPlannerTest.dropping(22,f.removeCondition(PS,"ACTIVE",22,1)));
-            assertEquals(List.of("REMOVE_CONDITION: 22 path [1] PREVIOUS_STATUS fingerprint "+fp+" effect REMOVES_ALL statusId 1 mode ANY_PREVIOUS inverted"),
+            assertEquals(List.of("REMOVE_CONDITION: 22 path [1] PREVIOUS_STATUS fingerprint "+fp+" effect REMOVES_ALL statusId 1 mode ANY_PREVIOUS"),
                     preview.getDiff().stream().filter(d->d.startsWith("REMOVE_CONDITION")).toList());
             assertNull("no restriction is left",act(f.main.get(PS),22).getRestriction());
         }

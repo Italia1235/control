@@ -9,7 +9,6 @@ import ru.rasulov.workflow.api.dto.edit.EditErrorCode;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.RoleRef;
-import ru.rasulov.workflow.impl.condition.PreviousStatusHistory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -60,10 +59,29 @@ final class ConditionDescriptors {
             Arrays.asList(ARG_ROLES, ARG_FUNCTION_ID, ARG_INVERT, ARG_CANNED, ARG_CLASS)));
 
     private static final Function<String, String> NO_STATUS_NAMES = id -> null;
-    private static final Set<String> PREVIOUS_STATUS_ARGS = PreviousStatusHistory.ARGS;
+    static final String PREVIOUS_STATUS_CANNED = "com.onresolve.scriptrunner.canned.jira.workflow.conditions.PreviousStatusCondition";
+    private static final String ARG_STATUS_ID = "FIELD_STATUS_ID";
+    private static final String ARG_IMMEDIATELY_PREVIOUS = "FIELD_IMMEDIATELY_PREVIOUS";
+    private static final Set<String> PREVIOUS_STATUS_ARGS = Set.of(ARG_CLASS, ARG_CANNED, ARG_FUNCTION_ID, ARG_STATUS_ID, ARG_IMMEDIATELY_PREVIOUS);
+    /** The Jira ID of a status: 1 to 18 digits. */
+    static final Pattern STATUS_ID = Pattern.compile("[0-9]{1,18}");
 
-    /** {@code CONFLICT}: the condition is the opposite of one the root has, so the transition could never run. */
-    enum Outcome { ADD, UNCHANGED, UNSUPPORTED, CONFLICT }
+    enum Outcome { ADD, UNCHANGED, UNSUPPORTED }
+
+    /**
+     * Which statuses of the history count for ScriptRunner's previous-status condition: IMMEDIATELY_PREVIOUS (its box
+     * ticked) is the status the issue came from at its last status change; ANY_PREVIOUS is any status the issue has ever
+     * been in, the current stay included.
+     */
+    enum PreviousMode {
+        IMMEDIATELY_PREVIOUS, ANY_PREVIOUS;
+
+        /** The mode of this exact name; null for anything else. */
+        static PreviousMode of(String name) {
+            for (PreviousMode mode : values()) if (mode.name().equals(name)) return mode;
+            return null;
+        }
+    }
 
     enum NativeCondition {
         REPORTER("only_reporter", "AllowOnlyReporter"),
@@ -128,18 +146,14 @@ final class ConditionDescriptors {
         }
     }
 
-    /** A recognized Control {@code previous_status} condition: the status ID, the mode and the inversion. */
-    record PreviousStatus(String statusId, PreviousStatusHistory.Mode mode, boolean inverted) {
+    /** A recognized ScriptRunner {@code previous_status} condition: the status ID and the mode. */
+    record PreviousStatus(String statusId, PreviousMode mode) {
         ConditionNode describe(int position, String statusName) {
-            return ConditionNode.previousStatus(position, statusId, statusName, mode.name(), inverted);
-        }
-
-        boolean sameStatusAndMode(PreviousStatus other) {
-            return statusId.equals(other.statusId) && mode == other.mode;
+            return ConditionNode.previousStatus(position, statusId, statusName, mode.name());
         }
 
         @Override public String toString() {
-            return "previous_status statusId " + statusId + " mode " + mode + (inverted ? " inverted" : "");
+            return "previous_status statusId " + statusId + " mode " + mode;
         }
     }
 
@@ -161,12 +175,12 @@ final class ConditionDescriptors {
             return new Candidate(null, null, false, null, new UserList(template, List.copyOf(ids), invert), null);
         }
 
-        static Candidate previousStatus(String statusId, PreviousStatusHistory.Mode mode, boolean invert) {
-            return new Candidate(null, null, false, null, null, new PreviousStatus(statusId, mode, invert));
+        static Candidate previousStatus(String statusId, PreviousMode mode) {
+            return new Candidate(null, null, false, null, null, new PreviousStatus(statusId, mode));
         }
 
         boolean usesScriptRunner() {
-            return roleIds != null || userList != null;
+            return roleIds != null || userList != null || previousStatus != null;
         }
 
         boolean isGroup() {
@@ -520,13 +534,7 @@ final class ConditionDescriptors {
             if (candidate.nativeCondition() != null) {
                 if (candidate.nativeCondition() == capturedNative(condition)) present = true;
             } else if (requestedPrevious != null) {
-                PreviousStatus stored = capturedPreviousStatus(condition);
-                if (stored != null && stored.sameStatusAndMode(requestedPrevious)) {
-                    if (stored.inverted() == requestedPrevious.inverted()) present = true;
-                    else return new Check(Outcome.CONFLICT, "The transition already has " + stored + " and the request adds "
-                            + requestedPrevious + ": the issue would have to satisfy both, so the transition could never run. Nothing is added; "
-                            + "remove the existing condition first (removeConditions) if the request should replace it.", groupInRoot);
-                }
+                if (requestedPrevious.equals(capturedPreviousStatus(condition))) present = true;
             } else if (candidate.userList() != null) {
                 UserList requested = candidate.userList();
                 UserList stored = capturedUserList(condition);
@@ -615,10 +623,11 @@ final class ConditionDescriptors {
             args.put(ARG_CLASS, candidate.nativeCondition().className);
         } else if (candidate.previousStatus() != null) {
             PreviousStatus previous = candidate.previousStatus();
-            args.put(PreviousStatusHistory.ARG_CLASS, PreviousStatusHistory.CONDITION_CLASS);
-            args.put(PreviousStatusHistory.ARG_STATUS_ID, previous.statusId());
-            args.put(PreviousStatusHistory.ARG_MODE, previous.mode().name());
-            args.put(PreviousStatusHistory.ARG_INVERT, Boolean.toString(previous.inverted()));
+            args.put(ARG_STATUS_ID, previous.statusId());
+            args.put(ARG_IMMEDIATELY_PREVIOUS, previous.mode() == PreviousMode.IMMEDIATELY_PREVIOUS ? INVERT_ON : "");
+            args.put(ARG_FUNCTION_ID, functionId);
+            args.put(ARG_CANNED, PREVIOUS_STATUS_CANNED);
+            args.put(ARG_CLASS, ROLE_CLASS);
         } else {
             UserList userList = candidate.userList();
             if (userList == null) {
@@ -682,7 +691,7 @@ final class ConditionDescriptors {
             return candidate.nativeCondition().className.equals(className) && capturedNative(condition) == null;
         }
         if (candidate.previousStatus() != null) {
-            return PreviousStatusHistory.CONDITION_CLASS.equals(className) && capturedPreviousStatus(condition) == null;
+            return PREVIOUS_STATUS_CANNED.equals(args.get(ARG_CANNED)) && capturedPreviousStatus(condition) == null;
         }
         if (candidate.userList() != null) {
             return candidate.userList().template.cannedClass.equals(args.get(ARG_CANNED)) && capturedUserList(condition) == null;
@@ -698,11 +707,17 @@ final class ConditionDescriptors {
         return nativeCondition != null && plain(condition, NATIVE_ARGS) ? nativeCondition : null;
     }
 
-    /** The Control {@code previous_status} condition in the exact form (no negation, no name, only its four arguments); null for anything else. */
+    /** ScriptRunner's {@code PreviousStatusCondition} in the exact form (no negation, no name, only its five arguments); null for anything else. */
     private static PreviousStatus capturedPreviousStatus(ConditionDescriptor condition) {
         if (!plain(condition, PREVIOUS_STATUS_ARGS)) return null;
-        PreviousStatusHistory.Spec spec = PreviousStatusHistory.parse(condition.getArgs());
-        return spec == null ? null : new PreviousStatus(spec.statusId(), spec.mode(), spec.invert());
+        Map<?, ?> args = condition.getArgs();
+        if (!PREVIOUS_STATUS_CANNED.equals(args.get(ARG_CANNED)) || !ROLE_CLASS.equals(args.get(ARG_CLASS))) return null;
+        if (((String) args.get(ARG_FUNCTION_ID)).isEmpty()) return null;
+        String statusId = (String) args.get(ARG_STATUS_ID);
+        if (!STATUS_ID.matcher(statusId).matches()) return null;
+        String immediately = (String) args.get(ARG_IMMEDIATELY_PREVIOUS);
+        if (!immediately.isEmpty() && !INVERT_ON.equals(immediately)) return null;
+        return new PreviousStatus(statusId, INVERT_ON.equals(immediately) ? PreviousMode.IMMEDIATELY_PREVIOUS : PreviousMode.ANY_PREVIOUS);
     }
 
     private static UserList capturedUserList(ConditionDescriptor condition) {

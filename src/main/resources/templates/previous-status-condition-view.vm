@@ -1,9 +1,0 @@
-#if ($mode == "ANY_PREVIOUS")
-    #if ($invert)The issue has never left the status#{else}The issue has left the status#end
-#elseif ($mode == "IMMEDIATELY_PREVIOUS")
-    #if ($invert)The issue did not come into its current status directly from#{else}The issue came into its current status directly from#end
-#else
-    The condition has an unknown mode and is never satisfied: status
-#end
-#if ($statusName)<b>$textutils.htmlEncode($statusName)</b> (ID $textutils.htmlEncode($statusId))#else<b>status ID $textutils.htmlEncode($statusId)</b>#end
- (checked by the Control plugin; if the history cannot be read, the transition is not available).

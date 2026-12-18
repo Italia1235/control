@@ -13,14 +13,15 @@ import ru.rasulov.workflow.api.dto.edit.ConditionExpressions;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.RoleRef;
 import ru.rasulov.workflow.api.dto.edit.EditErrorCode;
-import ru.rasulov.workflow.impl.condition.PreviousStatusHistory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.LongFunction;
 
 import static org.junit.Assert.assertEquals;
@@ -734,12 +735,15 @@ public class ConditionDescriptorsTest {
 
     private static final java.util.function.Function<String, String> STATUS_NAMES = id -> "1".equals(id) ? "Open" : null;
 
-    private static ConditionDescriptors.Candidate previous(String status, PreviousStatusHistory.Mode mode, boolean invert) {
-        return ConditionDescriptors.Candidate.previousStatus(status, mode, invert);
+    private static final ConditionDescriptors.PreviousMode ANY = ConditionDescriptors.PreviousMode.ANY_PREVIOUS;
+    private static final ConditionDescriptors.PreviousMode IMMEDIATELY = ConditionDescriptors.PreviousMode.IMMEDIATELY_PREVIOUS;
+
+    private static ConditionDescriptors.Candidate previous(String status, ConditionDescriptors.PreviousMode mode) {
+        return ConditionDescriptors.Candidate.previousStatus(status, mode);
     }
 
     @Test
-    public void thePreviousStatusConditionIsReadWithItsStatusCurrentNameModeAndInversion() {
+    public void thePreviousStatusConditionIsReadWithItsStatusCurrentNameAndMode() {
         ConditionNode root = ConditionDescriptors.read(action(previousStatusWorkflow(), 23), NAMES, STATUS_NAMES);
 
         assertEquals(Arrays.asList("GROUP", "PREVIOUS_STATUS", "PROJECT_ROLE"), kinds(root));
@@ -749,7 +753,8 @@ public class ConditionDescriptorsTest {
         assertEquals("1", node.getStatusId());
         assertEquals("Open", node.getStatusName());
         assertEquals("IMMEDIATELY_PREVIOUS", node.getMode());
-        assertEquals(Boolean.FALSE, node.getInverted());
+        assertNull("ScriptRunner's condition has no inversion", node.getInverted());
+        assertEquals("ps-1-on", node.getFunctionId());
         assertNull(node.getClassName());
         assertNull(node.getDetails());
 
@@ -778,9 +783,10 @@ public class ConditionDescriptorsTest {
         WorkflowDescriptor d = previousStatusWorkflow();
         ConditionNode extra = ConditionDescriptors.read(action(d, 25), NAMES, STATUS_NAMES);
         assertEquals(Arrays.asList("OTHER", "GROUP"), kinds(extra));
-        assertEquals(PreviousStatusHistory.CONDITION_CLASS, extra.getChildren().get(0).getClassName());
+        assertEquals(ConditionDescriptors.PREVIOUS_STATUS_CANNED, extra.getChildren().get(0).getCannedScript());
         ConditionNode forms = ConditionDescriptors.read(action(d, 28), NAMES, STATUS_NAMES);
-        assertEquals("a negated and a mistyped condition", Arrays.asList("OTHER", "OTHER"), kinds(forms));
+        assertEquals("a negated condition and Control 1.4.0's own condition", Arrays.asList("OTHER", "OTHER"), kinds(forms));
+        assertEquals("ru.rasulov.workflow.impl." + "condition.PreviousStatusCondition", forms.getChildren().get(1).getClassName());
         assertEquals(Arrays.asList("OTHER", "PREVIOUS_STATUS"), kinds(ConditionDescriptors.read(action(d, 27), NAMES, STATUS_NAMES)));
     }
 
@@ -789,34 +795,35 @@ public class ConditionDescriptorsTest {
         WorkflowDescriptor d = previousStatusWorkflow();
         for (int id : new int[] {25, 27, 28}) {
             assertTrue("transition " + id, ConditionDescriptors.leaves(action(d, id)).stream().anyMatch(
-                    c -> ConditionDescriptors.unrecognizedShape(c, previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, false))));
+                    c -> ConditionDescriptors.unrecognizedShape(c, previous("1", ANY))));
         }
         for (int id : new int[] {21, 23, 26}) {
             assertFalse("transition " + id, ConditionDescriptors.leaves(action(d, id)).stream().anyMatch(
-                    c -> ConditionDescriptors.unrecognizedShape(c, previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, false))));
+                    c -> ConditionDescriptors.unrecognizedShape(c, previous("1", ANY))));
         }
     }
 
     @Test
     public void thePreviousStatusConditionIsAppendedLastInTheCapturedFormAndEverythingElseStays() {
-        for (PreviousStatusHistory.Mode mode : PreviousStatusHistory.Mode.values()) {
-            for (boolean invert : new boolean[] {false, true}) {
+        for (ConditionDescriptors.PreviousMode mode : ConditionDescriptors.PreviousMode.values()) {
+            {
                 WorkflowDescriptor d = previousStatusWorkflow();
                 ActionDescriptor action = action(d, 21);
                 List<String> before = conditionXml(action);
                 Map<Integer, String> others = actionsExcept(d, 21);
 
-                assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action, previous("1", mode, invert)).outcome());
-                assertEquals(3, ConditionDescriptors.apply(action, previous("1", mode, invert), null));
+                assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action, previous("1", mode)).outcome());
+                assertEquals(3, ConditionDescriptors.apply(action, previous("1", mode), "fn-" + mode));
 
                 List<String> after = conditionXml(action);
                 assertEquals(before, after.subList(0, 2));
                 ConditionDescriptor added = conditions(action).get(2);
                 Map<String, String> expected = new LinkedHashMap<String, String>();
-                expected.put("class.name", PreviousStatusHistory.CONDITION_CLASS);
-                expected.put("statusId", "1");
-                expected.put("mode", mode.name());
-                expected.put("invert", Boolean.toString(invert));
+                expected.put("FIELD_STATUS_ID", "1");
+                expected.put("FIELD_IMMEDIATELY_PREVIOUS", mode == IMMEDIATELY ? "on" : "");
+                expected.put("FIELD_FUNCTION_ID", "fn-" + mode);
+                expected.put("canned-script", "com.onresolve.scriptrunner.canned.jira.workflow.conditions.PreviousStatusCondition");
+                expected.put("class.name", "com.onresolve.jira.groovy.GroovyCondition");
                 assertEquals(expected, new LinkedHashMap<Object, Object>(added.getArgs()));
                 assertEquals("class", added.getType());
                 assertEquals("", added.getName());
@@ -827,7 +834,7 @@ public class ConditionDescriptorsTest {
                 ConditionNode node = ConditionDescriptors.read(action, NAMES, STATUS_NAMES).getChildren().get(2);
                 assertEquals("PREVIOUS_STATUS", node.getKind());
                 assertEquals(mode.name(), node.getMode());
-                assertEquals(Boolean.valueOf(invert), node.getInverted());
+                assertNull(node.getInverted());
                 ConditionNode reloaded = ConditionDescriptors.read(action(reloaded(d), 21), NAMES, STATUS_NAMES).getChildren().get(2);
                 assertEquals("Jira's XML round trip does not change what is read", json(node), json(reloaded));
                 assertEquals(DescriptorFacts.definition(d), DescriptorFacts.definition(reloaded(d)));
@@ -840,8 +847,8 @@ public class ConditionDescriptorsTest {
         WorkflowDescriptor d = previousStatusWorkflow();
         ActionDescriptor action = action(d, 22);
 
-        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action, previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, false)).outcome());
-        assertEquals(1, ConditionDescriptors.apply(action, previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, false), null));
+        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action, previous("1", ANY)).outcome());
+        assertEquals(1, ConditionDescriptors.apply(action, previous("1", ANY), "fn-1"));
 
         ConditionNode root = ConditionDescriptors.read(action(reloaded(d), 22), NAMES, STATUS_NAMES);
         assertEquals("AND", root.getOperator());
@@ -849,28 +856,25 @@ public class ConditionDescriptorsTest {
     }
 
     @Test
-    public void theSameConditionIsUnchangedAndTheOppositeInversionOfTheSameStatusAndModeIsAConflict() {
+    public void theSameConditionIsUnchangedAndAnotherModeOrStatusIsAnotherCondition() {
         WorkflowDescriptor d = previousStatusWorkflow();
         ActionDescriptor held = action(d, 26);
         ActionDescriptor back = action(d, 23);
 
-        assertEquals(ConditionDescriptors.Outcome.UNCHANGED, ConditionDescriptors.check(held, previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, false)).outcome());
-        assertEquals(ConditionDescriptors.Outcome.UNCHANGED, ConditionDescriptors.check(back, previous("1", PreviousStatusHistory.Mode.IMMEDIATELY_PREVIOUS, false)).outcome());
-        ConditionDescriptors.Check conflict = ConditionDescriptors.check(held, previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, true));
-        assertEquals(ConditionDescriptors.Outcome.CONFLICT, conflict.outcome());
-        assertTrue(conflict.reason(), conflict.reason().contains("never run"));
-        assertEquals(ConditionDescriptors.Outcome.CONFLICT, ConditionDescriptors.check(back, previous("1", PreviousStatusHistory.Mode.IMMEDIATELY_PREVIOUS, true)).outcome());
+        assertEquals(ConditionDescriptors.Outcome.UNCHANGED, ConditionDescriptors.check(held, previous("1", ANY)).outcome());
+        assertEquals(ConditionDescriptors.Outcome.UNCHANGED, ConditionDescriptors.check(back, previous("1", IMMEDIATELY)).outcome());
         // Another mode, another status, or another transition is another condition.
-        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(held, previous("1", PreviousStatusHistory.Mode.IMMEDIATELY_PREVIOUS, true)).outcome());
-        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(held, previous("2", PreviousStatusHistory.Mode.ANY_PREVIOUS, true)).outcome());
-        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action(d, 21), previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, true)).outcome());
-        // A condition that is not in the exact form is not a match, whatever its arguments say.
-        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action(d, 25), previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, false)).outcome());
+        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(held, previous("1", IMMEDIATELY)).outcome());
+        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(held, previous("2", ANY)).outcome());
+        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action(d, 21), previous("1", ANY)).outcome());
+        // A condition that is not in the exact form is not a match, whatever its arguments say; neither is Control 1.4.0's own.
+        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action(d, 25), previous("1", ANY)).outcome());
+        assertEquals(ConditionDescriptors.Outcome.ADD, ConditionDescriptors.check(action(d, 28), previous("1", ANY)).outcome());
     }
 
     @Test
     public void anOrRootIsRefusedForThePreviousStatusConditionAsForAnyOther() {
-        ConditionDescriptors.Check check = ConditionDescriptors.check(action(previousStatusWorkflow(), 24), previous("1", PreviousStatusHistory.Mode.ANY_PREVIOUS, false));
+        ConditionDescriptors.Check check = ConditionDescriptors.check(action(previousStatusWorkflow(), 24), previous("1", ANY));
 
         assertEquals(ConditionDescriptors.Outcome.UNSUPPORTED, check.outcome());
         assertTrue(check.reason(), check.reason().contains("OR"));
@@ -959,7 +963,7 @@ public class ConditionDescriptorsTest {
             }
             case "previous_status":
                 return ConditionDescriptors.Candidate.previousStatus(parameters.statusId(),
-                        PreviousStatusHistory.Mode.valueOf(parameters.mode()), invert);
+                        ConditionDescriptors.PreviousMode.valueOf(parameters.mode()));
             default:
                 throw new AssertionError("template " + row.template());
         }
@@ -1014,9 +1018,9 @@ public class ConditionDescriptorsTest {
         return new TreeNode(parent, "LEAF", null, null, "project_role",
                 new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList(roles), invert ? Boolean.TRUE : null, null, null, null));
     }
-    private static TreeNode previousRow(int parent, boolean invert) {
+    private static TreeNode previousRow(int parent, String mode) {
         return new TreeNode(parent, "LEAF", null, null, "previous_status",
-                new ConfigureWorkflowRequest.Parameters(null, null, null, invert ? Boolean.TRUE : null, null, "1", "ANY_PREVIOUS"));
+                new ConfigureWorkflowRequest.Parameters(null, null, null, null, null, "1", mode));
     }
 
     private static List<TreeNode> rows(TreeNode... rows) {
@@ -1062,12 +1066,12 @@ public class ConditionDescriptorsTest {
                         ConditionNode.group(4, "x\\y"),
                         ConditionNode.projectRole(5, Arrays.asList(1L), Collections.<RoleRef>emptyList(), false))),
                 ConditionNode.onlyReporter(3), ConditionNode.hideTransition(4),
-                ConditionNode.previousStatus(5, "3", "Done", "ANY_PREVIOUS", true),
+                ConditionNode.previousStatus(5, "3", "Done", "ANY_PREVIOUS"),
                 other));
 
         assertEquals("(group \"a) OR (b\" AND (NOT project_role [10002, 10101] OR users [\"al\\\"ice\", \"bob\"] "
                 + "OR NOT user_in_fields [\"assignee\"] OR group \"x\\\\y\" OR project_role [1]) AND only_reporter AND hide_transition "
-                + "AND NOT previous_status 3 ANY_PREVIOUS AND OTHER@2.6)", ConditionExpressions.of(tree));
+                + "AND previous_status 3 ANY_PREVIOUS AND OTHER@2.6)", ConditionExpressions.of(tree));
         assertEquals("a single child is still a group", "(only_assignee)",
                 ConditionExpressions.of(ConditionNode.compound(1, "AND", Arrays.asList(ConditionNode.onlyAssignee(1)))));
         assertFalse("an OTHER condition shows neither class nor script", ConditionExpressions.of(tree).contains("Secret")
@@ -1677,20 +1681,24 @@ public class ConditionDescriptorsTest {
     }
 
     @Test
-    public void oppositePreviousStatusConditionsInOneAndGroupAreRefusedAndAllowedUnderOr() {
+    public void previousStatusLeavesOfATreeAreWrittenInTheScriptRunnerFormEachWithItsOwnFunctionId() {
         ActionDescriptor action = action(single(""), 5);
-        String conflict = refusedTree(action, andRow(0), previousRow(1, false), previousRow(1, true)).getMessage();
-        assertTrue(conflict, conflict.contains("previous_status") && conflict.contains("never run"));
-        refusedTree(action, andRow(0), assigneeRow(1), andRow(1), previousRow(3, true), previousRow(3, false));
-
-        edit(action, orRow(0), previousRow(1, false), previousRow(1, true));
+        edit(action, orRow(0), previousRow(1, "ANY_PREVIOUS"), previousRow(1, "IMMEDIATELY_PREVIOUS"));
         assertEquals("OR", node(action).getOperator());
+        assertEquals(Arrays.asList("PREVIOUS_STATUS", "PREVIOUS_STATUS"), kinds(node(action)));
+        List<ConditionDescriptor> leaves = ConditionDescriptors.leaves(action);
+        Set<Object> functionIds = new HashSet<Object>();
+        for (ConditionDescriptor leaf : leaves) {
+            assertEquals(ConditionDescriptors.PREVIOUS_STATUS_CANNED, leaf.getArgs().get("canned-script"));
+            Object id = leaf.getArgs().get("FIELD_FUNCTION_ID");
+            assertTrue(String.valueOf(id), id instanceof String && !((String) id).isEmpty() && functionIds.add(id));
+        }
+        assertEquals(Arrays.asList("", "on"), Arrays.asList(leaves.get(0).getArgs().get("FIELD_IMMEDIATELY_PREVIOUS"),
+                leaves.get(1).getArgs().get("FIELD_IMMEDIATELY_PREVIOUS")));
 
-        ActionDescriptor old = action(single(and(previousStatus("1", "ANY_PREVIOUS", "false"))), 5);
-        refusedTree(old, expandRow(0, "AND", node(old)), keepRow(1, node(old, 1)), previousRow(1, true));
-        ActionDescriptor viaOr = action(single(and(previousStatus("1", "ANY_PREVIOUS", "false"))), 5);
-        edit(viaOr, orRow(0), keepRow(1, node(viaOr)), previousRow(1, true));
-        assertEquals(Arrays.asList("COMPOUND", "PREVIOUS_STATUS"), kinds(node(viaOr)));
+        ActionDescriptor kept = action(single(and(previousStatus("1", ""))), 5);
+        edit(kept, orRow(0), keepRow(1, node(kept)), previousRow(1, "IMMEDIATELY_PREVIOUS"));
+        assertEquals(Arrays.asList("COMPOUND", "PREVIOUS_STATUS"), kinds(node(kept)));
     }
 
     @Test

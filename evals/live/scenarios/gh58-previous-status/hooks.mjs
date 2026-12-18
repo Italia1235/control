@@ -7,8 +7,7 @@ import { TRANSITIONS, move, statusOf } from './setup.mjs';
 // time and observe again. Runs once; everything goes to lifecycle.availability, verify.mjs judges it.
 const MOVES = [
   ['aba', TRANSITIONS.skip],
-  ['fresh', TRANSITIONS.start],
-  ['fresh', TRANSITIONS.back],
+  ['fresh', TRANSITIONS.skip],
   ['abc', TRANSITIONS.reopen],
   ['abc', TRANSITIONS.finish],
 ];

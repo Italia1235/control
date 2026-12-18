@@ -168,7 +168,7 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
                 } else if ("invert".equals(key)) {
                     if (!node.isBoolean()) throw new InvalidRequestException(at + ".invert must be a boolean.");
                 } else {
-                    throw new InvalidRequestException(at + " accepts only statusId, mode and optional boolean invert, not '" + key + "'.");
+                    throw new InvalidRequestException(at + " accepts only statusId and mode, not '" + key + "'.");
                 }
             });
         } else if ("group".equals(template) || "project_role".equals(template)) {

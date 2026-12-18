@@ -491,7 +491,7 @@ test('ScriptRunner user conditions accept user keys and field IDs as unique stri
   }
 });
 
-test('previous_status accepts both modes with a string status ID and an optional boolean invert and nothing else', () => {
+test('previous_status accepts both modes with a string status ID and nothing else; a boolean invert passes the shared schema and the server refuses it', () => {
   const previousStatus = parameters => conditionPreview({template: 'previous_status', parameters});
   for (const mode of ['IMMEDIATELY_PREVIOUS', 'ANY_PREVIOUS']) {
     accepts(previousStatus({statusId: '10001', mode}));

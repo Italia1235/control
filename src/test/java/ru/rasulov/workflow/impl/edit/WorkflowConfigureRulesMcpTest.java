@@ -485,20 +485,39 @@ public class WorkflowConfigureRulesMcpTest {
             world.putWorkflow(name, ConditionFixtures.previousStatusWorkflow(), false);
             ObjectNode request = existing(world, name, null);
             request.set("transitionRules", JSON.readTree("[{\"actionId\":21,\"addConditions\":{\"operator\":\"AND\",\"rules\":["
-                    + "{\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"invert\":true}}]}}]"));
+                    + "{\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\"}}]}}]"));
             JsonNode preview = preview(server, world, request);
             List<String> diff = new java.util.ArrayList<>();
             preview.path("diff").forEach(line -> diff.add(line.asText()));
-            assertTrue(diff.toString(), diff.contains("ADD_CONDITION: 21 previous_status statusId 1 'Open' mode ANY_PREVIOUS inverted"));
+            assertTrue(diff.toString(), diff.contains("ADD_CONDITION: 21 previous_status statusId 1 'Open' mode ANY_PREVIOUS"));
             String warnings = preview.path("warnings").toString();
-            assertTrue(warnings, warnings.contains("available only when NOT: the issue has left status 'Open' (1) at least once before")
-                    && warnings.contains("previous_status is evaluated by the Control plugin"));
+            assertTrue(warnings, warnings.contains("available only when the issue has ever been in status 'Open' (1), the current stay included")
+                    && !warnings.contains("Control plugin"));
             apply(server, preview);
             assertEquals(3, DescriptorFacts.locate(world.main.get(name)).get(21).action().getRestriction().getConditionsDescriptor().getConditions().size());
             assertEquals(List.of("workflow-save"), world.nativeCalls);
             var node = world.conditionNode(name, "ACTIVE", 21, 3);
-            assertEquals(List.of("PREVIOUS_STATUS", "1", "Open", "ANY_PREVIOUS", true),
-                    List.of(node.getKind(), node.getStatusId(), node.getStatusName(), node.getMode(), node.getInverted()));
+            assertEquals(java.util.Arrays.asList("PREVIOUS_STATUS", "1", "Open", "ANY_PREVIOUS", null),
+                    java.util.Arrays.asList(node.getKind(), node.getStatusId(), node.getStatusName(), node.getMode(), node.getInverted()));
+            assertEquals("com.onresolve.scriptrunner.canned.jira.workflow.conditions.PreviousStatusCondition",
+                    ConditionDescriptors.leaves(DescriptorFacts.locate(world.main.get(name)).get(21).action()).get(2).getArgs().get("canned-script"));
+        });
+    }
+
+    @Test public void aPreviousStatusConditionWithInvertIsRefusedBecauseScriptRunnerCannotInvertIt() throws Exception {
+        withServer((server, world) -> {
+            String name = ConditionFixtures.PREVIOUS;
+            world.screen(9, "Form", List.of());
+            world.putWorkflow(name, ConditionFixtures.previousStatusWorkflow(), false);
+            ObjectNode request = existing(world, name, null);
+            request.set("transitionRules", JSON.readTree("[{\"actionId\":21,\"addConditions\":{\"operator\":\"AND\",\"rules\":["
+                    + "{\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"invert\":true}}]}}]"));
+            JsonNode rpc = JSON.readTree(server.handle(envelope("configure_workflow", request.toString()).toString())).path("result");
+            assertTrue(rpc.toString(), rpc.path("isError").asBoolean());
+            JsonNode result = JSON.readTree(rpc.path("content").get(0).path("text").asText());
+            assertEquals(result.toString(), "VALIDATION_ERROR", result.path("errorCode").asText());
+            assertTrue(result.toString(), result.toString().contains("previous_status has no invert"));
+            assertTrue(world.nativeCalls.isEmpty());
         });
     }
 
@@ -688,7 +707,7 @@ public class WorkflowConfigureRulesMcpTest {
                     + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"Developers\"],\"invert\":true}},"
                     + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"users\",\"parameters\":{\"userKeys\":[\"alice\"]}},"
                     + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"user_in_fields\",\"parameters\":{\"fieldIds\":[\"assignee\"],\"invert\":true}},"
-                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"invert\":true}},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\"}},"
                     + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"hide_transition\",\"parameters\":{}}";
             ObjectNode request = existing(world, name, null);
             request.set("transitionRules", JSON.readTree("[{\"actionId\":11,\"conditionTree\":{\"nodes\":[" + all + "]}}]"));
@@ -700,7 +719,7 @@ public class WorkflowConfigureRulesMcpTest {
             List<Object> inverted = new java.util.ArrayList<>();
             for (var child : root.getChildren()) { kinds.add(child.getKind()); inverted.add(child.getInverted()); }
             assertEquals(List.of("GROUP", "COMPOUND", "PROJECT_ROLE", "USERS", "USER_IN_FIELDS", "PREVIOUS_STATUS", "HIDE_TRANSITION"), kinds);
-            assertEquals(java.util.Arrays.asList(null, null, true, false, true, true, null), inverted);
+            assertEquals(java.util.Arrays.asList(null, null, true, false, true, null, null), inverted);
             assertEquals(List.of("ONLY_REPORTER", "ONLY_ASSIGNEE"), root.getChildren().get(1).getChildren().stream().map(c -> c.getKind()).toList());
 
             String andRoot = "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"},";
@@ -708,6 +727,8 @@ public class WorkflowConfigureRulesMcpTest {
                     .contains("group"));
             refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"Developers\"],\"userKeys\":[\"alice\"]}}");
             refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"NEVER\"}}");
+            assertTrue(refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"invert\":true}}")
+                    .contains("previous_status has no invert"));
             refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"script\",\"parameters\":{}}");
             for (String template : List.of("only_assignee", "only_reporter", "hide_transition")) {
                 String text = refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"" + template + "\",\"parameters\":{\"invert\":true}}");

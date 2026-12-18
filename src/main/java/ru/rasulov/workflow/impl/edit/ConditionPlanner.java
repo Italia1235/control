@@ -15,7 +15,6 @@ import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest.*;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
 import ru.rasulov.workflow.impl.StatusCatalog;
-import ru.rasulov.workflow.impl.condition.PreviousStatusHistory;
 import java.util.*;
 import static ru.rasulov.workflow.impl.edit.WorkflowConfigurationPlan.map;
 import static ru.rasulov.workflow.impl.edit.PlannerSupport.*;
@@ -56,7 +55,7 @@ final class ConditionPlanner {
                     .append(" fingerprint ").append(node.getFingerprint()).append(" effect ").append(removed.effect());
             switch(node.getKind()) {
                 case WorkflowConditionsView.GROUP -> line.append(" group ").append(node.getGroup());
-                case WorkflowConditionsView.PREVIOUS_STATUS -> {line.append(" statusId ").append(node.getStatusId()).append(" mode ").append(node.getMode());if(Boolean.TRUE.equals(node.getInverted()))line.append(" inverted");}
+                case WorkflowConditionsView.PREVIOUS_STATUS -> line.append(" statusId ").append(node.getStatusId()).append(" mode ").append(node.getMode());
                 case WorkflowConditionsView.PROJECT_ROLE -> {line.append(" roleIds ").append(node.getRoleIds());if(Boolean.TRUE.equals(node.getInverted()))line.append(" inverted");}
                 case WorkflowConditionsView.USERS -> {line.append(" userKeys ").append(node.getUserKeys());if(Boolean.TRUE.equals(node.getInverted()))line.append(" inverted");}
                 case WorkflowConditionsView.USER_IN_FIELDS -> {line.append(" fieldIds ").append(node.getFieldIds());if(Boolean.TRUE.equals(node.getInverted()))line.append(" inverted");}
@@ -89,14 +88,13 @@ final class ConditionPlanner {
             refuseRequestedConditionShape(action,candidate);
             ConditionDescriptors.Check check=ConditionDescriptors.check(action,candidate);
             if(check.outcome()==ConditionDescriptors.Outcome.UNSUPPORTED) fail("UNSUPPORTED_DESCRIPTOR",check.reason());
-            if(check.outcome()==ConditionDescriptors.Outcome.CONFLICT) fail("VALIDATION_ERROR","Transition "+actionId+" '"+action.getName()+"': "+check.reason());
             if(check.outcome()==ConditionDescriptors.Outcome.ADD) {
                 flatAdded.add(actionId);
                 ConditionDescriptors.apply(action,candidate,candidate.usesScriptRunner() ? functionId(actionId,candidate.functionIdSeed()) : null);
                 if(candidate.previousStatus()!=null) {
                     ConditionDescriptors.PreviousStatus previous=candidate.previousStatus();
                     String statusName=statuses.findById(previous.statusId()).getName();
-                    diff.add("ADD_CONDITION: "+actionId+" previous_status statusId "+previous.statusId()+" '"+statusName+"' mode "+previous.mode()+(previous.inverted()?" inverted":""));
+                    diff.add("ADD_CONDITION: "+actionId+" previous_status statusId "+previous.statusId()+" '"+statusName+"' mode "+previous.mode());
                     warnings.add(previousStatusWarning(action,actionId,previous,statusName));
                     addedPrevious.add(previous);
                 } else
@@ -154,19 +152,17 @@ final class ConditionPlanner {
         return candidate;
     }
     private static String previousStatusWarning(ActionDescriptor action,int actionId,ConditionDescriptors.PreviousStatus previous,String statusName) {
-        return "Transition '"+action.getName()+"' ("+actionId+"): available only when "+(previous.inverted()?"NOT: ":"")+previousStatusFragment(previous,statusName)
-                +". An issue without status changes counts as never having been in it. If Jira cannot read the issue history, the transition is unavailable even when inverted.";
+        return "Transition '"+action.getName()+"' ("+actionId+"): available only when "+previousStatusFragment(previous,statusName)+".";
     }
     /** A previous_status leaf of a tree: it says what that one condition needs, never what the whole transition needs, which the groups around it decide. */
     private static String treePreviousStatusWarning(String transition,List<Integer> path,ConditionDescriptors.PreviousStatus previous,String statusName) {
-        return transition+": the previous_status condition at path "+path+" is satisfied only when "+(previous.inverted()?"NOT: ":"")+previousStatusFragment(previous,statusName)
-                +". The result for the transition is determined by the group operators of the tree (see CONDITION_EXPRESSION_AFTER)."
-                +" An issue without status changes counts as never having been in it. If Jira cannot read the issue history, this condition may not be satisfied even when inverted.";
+        return transition+": the previous_status condition at path "+path+" is satisfied only when "+previousStatusFragment(previous,statusName)
+                +". The result for the transition is determined by the group operators of the tree (see CONDITION_EXPRESSION_AFTER).";
     }
     private static String previousStatusFragment(ConditionDescriptors.PreviousStatus previous,String statusName) {
-        return previous.mode()==PreviousStatusHistory.Mode.IMMEDIATELY_PREVIOUS
+        return previous.mode()==ConditionDescriptors.PreviousMode.IMMEDIATELY_PREVIOUS
                     ?"the issue came into its current status directly from '"+statusName+"' ("+previous.statusId()+")"
-                    :"the issue has left status '"+statusName+"' ("+previous.statusId()+") at least once before (staying in it now does not count)";
+                    :"the issue has ever been in status '"+statusName+"' ("+previous.statusId()+"), the current stay included";
     }
     private ConditionDescriptors.Candidate condition(WorkflowConfigurationPlan p,Condition condition,List<String> warnings) {
         if(condition==null || condition.parameters()==null) {fail("VALIDATION_ERROR","Condition requires typed parameters.");}
@@ -201,15 +197,18 @@ final class ConditionPlanner {
     }
     private ConditionDescriptors.Candidate previousStatusCondition(WorkflowConfigurationPlan p,Parameters params) {
         if(params.fieldIds()!=null || params.group()!=null || params.roles()!=null || params.userKeys()!=null)
-            fail("VALIDATION_ERROR","previous_status accepts only parameters.statusId, parameters.mode and optional invert.");
+            fail("VALIDATION_ERROR","previous_status accepts only parameters.statusId and parameters.mode.");
+        if(params.invert()!=null)
+            fail("VALIDATION_ERROR","previous_status has no invert: it is ScriptRunner's built-in condition \"Checks the issue has been in a status previously\", which cannot be inverted. Remove parameters.invert.");
         String statusId=params.statusId();
-        if(statusId==null || !PreviousStatusHistory.STATUS_ID.matcher(statusId).matches())
+        if(statusId==null || !ConditionDescriptors.STATUS_ID.matcher(statusId).matches())
             fail("VALIDATION_ERROR","parameters.statusId must be the ID of a Jira status: 1 to 18 digits (take it from get_workflow or list_statuses; names are not accepted).");
-        PreviousStatusHistory.Mode mode=PreviousStatusHistory.Mode.of(params.mode());
+        ConditionDescriptors.PreviousMode mode=ConditionDescriptors.PreviousMode.of(params.mode());
         if(mode==null) fail("VALIDATION_ERROR","parameters.mode must be IMMEDIATELY_PREVIOUS or ANY_PREVIOUS.");
         if(statuses.findById(statusId)==null) fail("UNKNOWN_STATUS","No Jira status has ID '"+statusId+"'.");
         p.depend("previous-status:"+statusId,()->statusFacts(statuses.findById(statusId)));
-        return ConditionDescriptors.Candidate.previousStatus(statusId,mode,Boolean.TRUE.equals(params.invert()));
+        lookups.scriptRunner(p,"previous_status",true);
+        return ConditionDescriptors.Candidate.previousStatus(statusId,mode);
     }
     private ConditionDescriptors.Candidate userCondition(WorkflowConfigurationPlan p,Parameters params,
             ConditionDescriptors.UserTemplate template) {
