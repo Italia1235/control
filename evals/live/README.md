@@ -534,12 +534,12 @@ node evals/live/run.mjs start-operation-single-call --assistant-model anthropic/
 
 ## Условие «предыдущий статус» (previous_status, GH-58)
 
-`gh58-previous-status` — автономный сценарий на активном workflow. `setup.mjs` создаёт только свежие объекты `GH58`: группу `gh58-<run>-reviewers` (в неё добавляется REST-пользователь стенда), workflow `GH58-wf-<RUN>` на существующих Open / In Progress / Done с условием группы на Reopen, проект «GH58 <RUN>» с назначенным workflow и три задачи с историями Open → In Progress → Done, Open → In Progress → Open и без переходов. Диалог: один preview `configure_workflow` (draft) с `previous_status` IMMEDIATELY_PREVIOUS на Reopen и ANY_PREVIOUS + `invert` на Start work → «да» → apply → отдельный preview и apply `publish_workflow_draft` → повтор без записи → снятие условия с Reopen по `path`/`fingerprint` (в draft, без публикации).
+`gh58-previous-status` — автономный сценарий на активном workflow. `setup.mjs` создаёт только свежие объекты `GH58`: группу `gh58-<run>-reviewers` (в неё добавляется REST-пользователь стенда), workflow `GH58-wf-<RUN>` на существующих Open / In Progress / Done с условием группы на Reopen, проект «GH58 <RUN>» с назначенным workflow и три задачи с историями Open → In Progress → Done, Open → In Progress → Open и без переходов. Диалог: один preview `configure_workflow` (draft) с `previous_status` IMMEDIATELY_PREVIOUS на Reopen и ANY_PREVIOUS на Start work → «да» → apply → отдельный preview и apply `publish_workflow_draft` → повтор без записи → снятие условия с Reopen по `path`/`fingerprint` (в draft, без публикации).
 
-`hooks.mjs` один раз, как только ACTIVE показывает оба условия, читает по REST `GET /issue/{key}/transitions` трёх задач сценария, переводит только их (Skip to done, Start work, Back to open, Reopen, Finish) и читает ещё раз; наблюдения — `lifecycle.json`, `verify.mjs` только читает.
+`hooks.mjs` один раз, как только ACTIVE показывает оба условия, читает по REST `GET /issue/{key}/transitions` трёх задач сценария, переводит только их (Skip to done двух задач, Reopen, Finish) и читает ещё раз; наблюдения — `lifecycle.json`, `verify.mjs` только читает.
 
 - `contract`: трасса (чтение → preview → подтверждение → один `start_operation` на план → публикация; повтор без apply; удаление только узла PREVIOUS_STATUS), деревья условий ACTIVE и DRAFT из Jira (группа на Reopen сохранена), фактическая доступность переходов до и после очередной смены статуса.
-- `advisory`: таблица перед подтверждением, названные режимы и отрицание в ответе с планом.
+- `advisory`: таблица перед подтверждением, названные режимы и ScriptRunner в ответе с планом.
 
 ```powershell
 node evals/live/run.mjs gh58-previous-status --check

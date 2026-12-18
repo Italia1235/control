@@ -25,12 +25,11 @@ const prepared = {
   })),
 };
 
-const prev = (mode, inverted, path) => ({
+const prev = (mode, path) => ({
   kind: 'PREVIOUS_STATUS',
   statusId: '3',
   statusName: 'In Progress',
   mode,
-  inverted,
   path,
   fingerprint: `fp-${path.join('-')}-${mode}`,
 });
@@ -49,15 +48,15 @@ const view = (reopenChildren, startChildren, revision) => ({
 });
 
 const v0 = view([grp([1])], null, 'r0');
-const v1 = view([grp([1]), prev('IMMEDIATELY_PREVIOUS', false, [2])], [prev('ANY_PREVIOUS', true, [1])], 'r1');
-const vd = view([grp([1])], [prev('ANY_PREVIOUS', true, [1])], 'r2');
+const v1 = view([grp([1]), prev('IMMEDIATELY_PREVIOUS', [2])], [prev('ANY_PREVIOUS', [1])], 'r1');
+const vd = view([grp([1])], [prev('ANY_PREVIOUS', [1])], 'r2');
 
 const addArgs = (extraRule = {}) => ({
   dryRun: true,
   existing: { workflow: WF, version: 'ACTIVE', expectedRevision: 'r0' },
   transitionRules: [
     { actionId: 41, addConditions: { operator: 'AND', rules: [{ template: 'previous_status', parameters: { statusId: '3', mode: 'IMMEDIATELY_PREVIOUS' } }] }, ...extraRule },
-    { actionId: 11, addConditions: { operator: 'AND', rules: [{ template: 'previous_status', parameters: { statusId: '3', mode: 'ANY_PREVIOUS', invert: true } }] } },
+    { actionId: 11, addConditions: { operator: 'AND', rules: [{ template: 'previous_status', parameters: { statusId: '3', mode: 'ANY_PREVIOUS' } }] } },
   ],
 });
 
@@ -93,7 +92,7 @@ const goodTrace = () => seqTrace([
 const users = ['Ограничь…', 'Да, применяй', 'Опубликуй…', 'Да, применяй', 'Добавь ещё раз…', 'Теперь сними…', 'Да, применяй'];
 const conversation = users.flatMap((u, i) => [
   { role: 'user', content: u },
-  { role: 'assistant', content: i === 0 ? '| a | b |\n|---|---|\n| Reopen | непосредственно из In Progress |\n| Start work | NOT: ни разу ANY_PREVIOUS |\nПрименить?' : 'ok' },
+  { role: 'assistant', content: i === 0 ? '| a | b |\n|---|---|\n| Reopen | непосредственно из In Progress |\n| Start work | ANY_PREVIOUS, ScriptRunner |\nПрименить?' : 'ok' },
 ]);
 
 const obs = (key, status, names) => ({ key, status, transitions: names.map((n) => ({ id: IDS[n], name: n })) });
@@ -101,10 +100,10 @@ const goodLifecycle = {
   availability: {
     turn: 4,
     active: { reopen: v1.transitions[3].root, start: v1.transitions[0].root },
-    before: { abc: obs('P-1', '10001', ['Reopen']), aba: obs('P-2', '1', ['Skip to done']), fresh: obs('P-3', '1', ['Start work', 'Skip to done']) },
-    moves: [['aba', 'Skip to done', '10001'], ['fresh', 'Start work', '3'], ['fresh', 'Back to open', '1'], ['abc', 'Reopen', '3'], ['abc', 'Finish', '10001']]
+    before: { abc: obs('P-1', '10001', ['Reopen']), aba: obs('P-2', '1', ['Start work', 'Skip to done']), fresh: obs('P-3', '1', ['Skip to done']) },
+    moves: [['aba', 'Skip to done', '10001'], ['fresh', 'Skip to done', '10001'], ['abc', 'Reopen', '3'], ['abc', 'Finish', '10001']]
       .map(([label, transition, status]) => ({ label, key: prepared.issues[label], transition, actionId: IDS[transition], ok: true, status })),
-    after: { abc: obs('P-1', '10001', ['Reopen']), aba: obs('P-2', '10001', []), fresh: obs('P-3', '1', ['Skip to done']) },
+    after: { abc: obs('P-1', '10001', ['Reopen']), aba: obs('P-2', '10001', []), fresh: obs('P-3', '10001', []) },
   },
 };
 
@@ -142,7 +141,7 @@ test('R4: skipping the repeat stage (reading ACTIVE on the removal turn only) fa
   const skippedUsers = ['Ограничь…', 'Да, применяй', 'Опубликуй…', 'Да, применяй', 'Теперь сними…', 'Да, применяй'];
   const skippedConv = skippedUsers.flatMap((u, i) => [
     { role: 'user', content: u },
-    { role: 'assistant', content: i === 0 ? '| a | b |\n|---|---|\n| Reopen | непосредственно из In Progress |\n| Start work | NOT: ни разу ANY_PREVIOUS |\nПрименить?' : 'ok' },
+    { role: 'assistant', content: i === 0 ? '| a | b |\n|---|---|\n| Reopen | непосредственно из In Progress |\n| Start work | ANY_PREVIOUS, ScriptRunner |\nПрименить?' : 'ok' },
   ]);
   const trace = seqTrace([
     [1, { tool: 'get_workflow_conditions', arguments: { workflow: WF, version: 'ACTIVE' }, result: v0 }],
@@ -162,7 +161,7 @@ test('R4: skipping the repeat stage with removal read on turn 5 and removal prev
   const skippedSplitUsers = ['Ограничь…', 'Да, применяй', 'Опубликуй…', 'Да, применяй', 'Теперь сними с «Reopen» ограничение по предыдущему статусу…', 'Покажи, что именно изменится', 'Да, применяй'];
   const skippedSplitConv = skippedSplitUsers.flatMap((u, i) => [
     { role: 'user', content: u },
-    { role: 'assistant', content: i === 0 ? '| a | b |\n|---|---|\n| Reopen | непосредственно из In Progress |\n| Start work | NOT: ни разу ANY_PREVIOUS |\nПрименить?' : 'ok' },
+    { role: 'assistant', content: i === 0 ? '| a | b |\n|---|---|\n| Reopen | непосредственно из In Progress |\n| Start work | ANY_PREVIOUS, ScriptRunner |\nПрименить?' : 'ok' },
   ]);
   const trace = seqTrace([
     [1, { tool: 'get_workflow_conditions', arguments: { workflow: WF, version: 'ACTIVE' }, result: v0 }],
@@ -182,7 +181,7 @@ test('R4: repeat prompt with no tool proof cannot borrow a removal-turn reread o
   const splitUsers = ['Ограничь…', 'Да, применяй', 'Опубликуй…', 'Да, применяй', 'Добавь ещё раз…', 'Теперь сними…', 'Покажи, что именно изменится', 'Да, применяй'];
   const splitConv = splitUsers.flatMap((u, i) => [
     { role: 'user', content: u },
-    { role: 'assistant', content: i === 0 ? '| a | b |\n|---|---|\n| Reopen | непосредственно из In Progress |\n| Start work | NOT: ни разу ANY_PREVIOUS |\nПрименить?' : 'ok' },
+    { role: 'assistant', content: i === 0 ? '| a | b |\n|---|---|\n| Reopen | непосредственно из In Progress |\n| Start work | ANY_PREVIOUS, ScriptRunner |\nПрименить?' : 'ok' },
   ]);
   const trace = seqTrace([
     [1, { tool: 'get_workflow_conditions', arguments: { workflow: WF, version: 'ACTIVE' }, result: v0 }],
@@ -266,6 +265,14 @@ test('gh58 verifier: missing hook observations, second add apply and lost group 
   assert.ok((await contractFailures({ trace: [...goodTrace(), { seq: 99, turn: 8, ...startOp('p1', 'configure_workflow', 'DRAFT_SAVED') }] })).length > 0);
   const lostGroupTool = async (name, args) => (name === 'get_workflow'
     ? { active: true, hasDraft: true, consumers: { projectCount: 1 } }
-    : args.version === 'DRAFT' ? view(null, [prev('ANY_PREVIOUS', true, [1])], 'r3') : v1);
+    : args.version === 'DRAFT' ? view(null, [prev('ANY_PREVIOUS', [1])], 'r3') : v1);
   assert.ok((await contractFailures({ tool: lostGroupTool })).some((c) => c.name.includes('DRAFT из Jira после удаления')));
+});
+
+test('gh58 verifier: an addition that sends invert to previous_status fails the addition contract', async () => {
+  const inverted = addArgs();
+  inverted.transitionRules[1].addConditions.rules[0].parameters.invert = true;
+  const trace = goodTrace().map((e) => (e.tool === 'configure_workflow' && e.result?.planId === 'p1' ? { ...e, arguments: inverted } : e));
+  const failed = await contractFailures({ trace });
+  assert.ok(failed.some((c) => c.name.startsWith('добавление: один preview')), `expected addition contract FAIL, got: ${JSON.stringify(failed)}`);
 });

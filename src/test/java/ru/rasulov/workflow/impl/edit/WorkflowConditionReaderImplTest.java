@@ -165,11 +165,11 @@ public class WorkflowConditionReaderImplTest {
         assertEquals("1", before.getStatusId());
         assertEquals("Open", before.getStatusName());
         assertEquals("IMMEDIATELY_PREVIOUS", before.getMode());
-        assertEquals(Boolean.FALSE, before.getInverted());
+        assertNull("ScriptRunner's previous-status condition has no inversion", before.getInverted());
         assertEquals(Arrays.asList(2), before.getPath());
         JsonNode json = MAPPER.readTree(GETTER_BLIND.writeValueAsString(before));
         assertEquals(keys("position", "path", "fingerprint", "kind", "operator", "children", "group", "roleIds", "roles",
-                "inverted", "type", "className", "cannedScript", "statusId", "statusName", "mode"), names(json));
+                "inverted", "type", "className", "cannedScript", "functionId", "statusId", "statusName", "mode"), names(json));
         assertEquals("1", json.get("statusId").textValue());
         assertEquals("Open", json.get("statusName").textValue());
         assertEquals("IMMEDIATELY_PREVIOUS", json.get("mode").textValue());
@@ -197,9 +197,9 @@ public class WorkflowConditionReaderImplTest {
         assertFalse(goneJson.toString(), goneJson.has("statusName"));
         assertEquals("999", goneJson.get("statusId").textValue());
         assertEquals("ANY_PREVIOUS", goneJson.get("mode").textValue());
-        assertEquals("an unknown mode", Arrays.asList("OTHER", "PREVIOUS_STATUS"), kinds(transition(view, 27).getRoot()));
+        assertEquals("an unknown FIELD_IMMEDIATELY_PREVIOUS", Arrays.asList("OTHER", "PREVIOUS_STATUS"), kinds(transition(view, 27).getRoot()));
         assertEquals("an extra argument", Arrays.asList("OTHER", "GROUP"), kinds(transition(view, 25).getRoot()));
-        assertEquals("a negated condition and an invert that is not true or false", Arrays.asList("OTHER", "OTHER"), kinds(transition(view, 28).getRoot()));
+        assertEquals("a negated condition and Control 1.4.0's own condition", Arrays.asList("OTHER", "OTHER"), kinds(transition(view, 28).getRoot()));
     }
 
     @Test

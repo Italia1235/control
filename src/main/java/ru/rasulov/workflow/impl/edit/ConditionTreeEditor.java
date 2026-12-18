@@ -12,7 +12,6 @@ import ru.rasulov.workflow.api.dto.edit.ConditionExpressions;
 import ru.rasulov.workflow.api.dto.edit.EditErrorCode;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
-import ru.rasulov.workflow.impl.condition.PreviousStatusHistory;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -152,7 +151,6 @@ final class ConditionTreeEditor {
         rowPaths(rows.get(0), new ArrayList<Integer>());
         checkLimits(rows.get(0), original, label);
         newFunctionIds(rows, original, functionIds, label);
-        checkPreviousStatuses(rows, original, label);
 
         String beforeXml = restrictionXml(action);
         Row root = rows.get(0);
@@ -552,34 +550,6 @@ final class ConditionTreeEditor {
             row.functionId = id;
         }
         if (row.kind == Kind.GROUP) for (Row child : row.children) collectNew(child, functionIds, taken, label);
-    }
-
-    /** Two opposite previous_status conditions in one AND group could never both hold, so the transition could never run. */
-    private static void checkPreviousStatuses(List<Row> rows, Original original, String label) {
-        for (Row group : live(rows.get(0))) {
-            if (group.kind != Kind.GROUP || group.inPlace != null || !AND.equals(group.operator)) continue;
-            List<ConditionDescriptors.PreviousStatus> seen = new ArrayList<ConditionDescriptors.PreviousStatus>();
-            for (Row child : group.children) {
-                ConditionDescriptors.PreviousStatus current = previousOf(child, original);
-                if (current == null) continue;
-                for (ConditionDescriptors.PreviousStatus other : seen) {
-                    if (other.sameStatusAndMode(current) && other.inverted() != current.inverted()) {
-                        throw refuse(EditErrorCode.VALIDATION_ERROR, label + ": row " + child.number + " is " + current + " and an AND group of this tree already has " + other
-                                + ": the issue would have to satisfy both, so the transition could never run. Nothing is changed.");
-                    }
-                }
-                seen.add(current);
-            }
-        }
-    }
-
-    private static ConditionDescriptors.PreviousStatus previousOf(Row row, Original original) {
-        if (row.inPlace != null || row.kind == Kind.KEEP) {
-            ConditionNode node = original.nodes.get(row.inPlace != null ? row.inPlace : row.sourcePath);
-            if (!WorkflowConditionsView.PREVIOUS_STATUS.equals(node.getKind())) return null;
-            return new ConditionDescriptors.PreviousStatus(node.getStatusId(), PreviousStatusHistory.Mode.valueOf(node.getMode()), Boolean.TRUE.equals(node.getInverted()));
-        }
-        return row.kind == Kind.LEAF ? row.candidate.previousStatus() : null;
     }
 
     // ---- building -----------------------------------------------------------------------------------------------

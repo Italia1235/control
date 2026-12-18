@@ -8,7 +8,7 @@
     <parent>
         <groupId>ru.rasulov</groupId>
         <artifactId>control-parent</artifactId>
-        <version>1.4.0</version>
+        <version>1.4.1</version>
     </parent>
     <artifactId>control</artifactId>
 

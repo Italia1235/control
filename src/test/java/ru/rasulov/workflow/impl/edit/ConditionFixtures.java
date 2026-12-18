@@ -225,12 +225,21 @@ final class ConditionFixtures {
         }
     }
 
-    /** The Control {@code previous_status} condition in the exact form; {@code invert} is {@code true} or {@code false}. */
-    static String previousStatus(String statusId, String mode, String invert) {
-        return "<condition type=\"class\"><arg name=\"statusId\">" + statusId + "</arg><arg name=\"mode\">" + mode
-                + "</arg><arg name=\"invert\">" + invert + "</arg><arg name=\"class.name\">"
-                + "ru.rasulov.workflow.impl.condition.PreviousStatusCondition</arg></condition>";
+    /**
+     * ScriptRunner's {@code PreviousStatusCondition} in the exact form configure_workflow writes; {@code immediately} is
+     * {@code on} (IMMEDIATELY_PREVIOUS) or empty (ANY_PREVIOUS).
+     */
+    static String previousStatus(String statusId, String immediately) {
+        return "<condition type=\"class\"><arg name=\"FIELD_STATUS_ID\">" + statusId + "</arg>"
+                + "<arg name=\"FIELD_IMMEDIATELY_PREVIOUS\">" + immediately + "</arg>"
+                + "<arg name=\"FIELD_FUNCTION_ID\">ps-" + statusId + "-" + immediately + "</arg>"
+                + "<arg name=\"canned-script\">" + ConditionDescriptors.PREVIOUS_STATUS_CANNED + "</arg>"
+                + "<arg name=\"class.name\">" + ConditionDescriptors.ROLE_CLASS + "</arg></condition>";
     }
+
+    /** Control 1.4.0's own previous_status condition, which Control no longer ships: read as OTHER. */
+    static final String LEGACY_PREVIOUS_STATUS = "<condition type=\"class\"><arg name=\"statusId\">1</arg><arg name=\"mode\">ANY_PREVIOUS</arg>"
+            + "<arg name=\"invert\">false</arg><arg name=\"class.name\">ru.rasulov.workflow.impl." + "condition.PreviousStatusCondition</arg></condition>";
 
     /** The name under which the planner and native tests store {@link #previousStatusWorkflow()}. */
     static final String PREVIOUS = "PreviousStatus";
@@ -240,8 +249,9 @@ final class ConditionFixtures {
      * 10 Start without conditions; 21 Flat AND [group Team-A, role 10000]; 22 Plain without conditions; 23 Back AND [group
      * Team-A, previous_status 1 IMMEDIATELY_PREVIOUS, role 10000]; 24 OrRoot OR [group Team-A, permission]; 25 Odd AND
      * [previous_status with an extra argument, group Team-A]; 26 Held AND [previous_status 1 ANY_PREVIOUS];
-     * 27 Unknown AND [previous_status with an unknown mode, previous_status of status 999 that Jira does not have];
-     * 28 Unnamed AND [previous_status with a name and one that is negated]; 32 global Reopen without conditions.
+     * 27 Unknown AND [previous_status with an unknown FIELD_IMMEDIATELY_PREVIOUS, previous_status of status 999 that Jira
+     * does not have]; 28 Unnamed AND [a negated previous_status, Control 1.4.0's own condition]; 32 global Reopen
+     * without conditions.
      */
     static WorkflowDescriptor previousStatusWorkflow() {
         String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + DTD + "\n<workflow>"
@@ -257,15 +267,14 @@ final class ConditionFixtures {
                 + "<step id=\"2\" name=\"In Progress\"><meta name=\"jira.status.id\">3</meta><actions>"
                 + action(21, "Flat", 3, and(group("Team-A"), role(ID_1, "10000", "")))
                 + action(22, "Plain", 3, "")
-                + action(23, "Back", 3, and(group("Team-A"), previousStatus("1", "IMMEDIATELY_PREVIOUS", "false"), role(ID_2, "10000", "")))
+                + action(23, "Back", 3, and(group("Team-A"), previousStatus("1", "on"), role(ID_2, "10000", "")))
                 + action(24, "OrRoot", 3, or(group("Team-A"), PERMISSION))
-                + action(25, "Odd", 3, and("<condition type=\"class\"><arg name=\"statusId\">1</arg><arg name=\"mode\">ANY_PREVIOUS</arg>"
-                        + "<arg name=\"invert\">false</arg><arg name=\"note\">extra</arg><arg name=\"class.name\">"
-                        + "ru.rasulov.workflow.impl.condition.PreviousStatusCondition</arg></condition>", group("Team-A")))
-                + action(26, "Held", 3, and(previousStatus("1", "ANY_PREVIOUS", "false")))
-                + action(27, "Unknown", 3, and(previousStatus("1", "LAST", "false"), previousStatus("999", "ANY_PREVIOUS", "false")))
-                + action(28, "Unnamed", 3, and(previousStatus("1", "ANY_PREVIOUS", "true").replace("<condition type=\"class\">", "<condition type=\"class\" negate=\"true\">"),
-                        previousStatus("1", "IMMEDIATELY_PREVIOUS", "maybe")))
+                + action(25, "Odd", 3, and(previousStatus("1", "").replace("<arg name=\"class.name\">",
+                        "<arg name=\"note\">extra</arg><arg name=\"class.name\">"), group("Team-A")))
+                + action(26, "Held", 3, and(previousStatus("1", "")))
+                + action(27, "Unknown", 3, and(previousStatus("1", "maybe"), previousStatus("999", "")))
+                + action(28, "Unnamed", 3, and(previousStatus("1", "").replace("<condition type=\"class\">", "<condition type=\"class\" negate=\"true\">"),
+                        LEGACY_PREVIOUS_STATUS))
                 + "</actions></step>"
                 + "<step id=\"3\" name=\"Done\"><meta name=\"jira.status.id\">5</meta></step>"
                 + "</steps></workflow>";

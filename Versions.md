@@ -2,6 +2,12 @@
 
 Before upgrading, wait until running operations finish. After upgrading, reconnect your MCP client so it reloads the tool catalog.
 
+## 1.4.1 — 2026-12-18
+
+### Workflows
+
+- `previous_status` in `configure_workflow` now adds ScriptRunner's built-in condition "Checks the issue has been in a status previously" instead of a condition of Control's own, so it needs ScriptRunner like `project_role`. `invert` is no longer accepted, and ANY_PREVIOUS now also counts the status the issue is in. A transition that got the condition from 1.4.0 stops working after the upgrade: remove that condition with `removeConditions` and add it again.
+
 ## 1.4.0 — 2026-12-18
 
 ### Fixes

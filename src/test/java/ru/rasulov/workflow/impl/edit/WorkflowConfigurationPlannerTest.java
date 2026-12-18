@@ -897,6 +897,7 @@ public class WorkflowConfigurationPlannerTest {
     // ---- GH-58: the previous_status condition ----------------------------------------------------------------------
     private static final String PS=WorkflowConfigurationFixture.PS;
     private static Condition previous(String statusId,String mode,Boolean invert){return new Condition("previous_status",new Parameters(null,null,null,invert,null,statusId,mode));}
+    private static Condition previous(String statusId,String mode){return previous(statusId,mode,null);}
     private static TransitionRule adding(int id,Condition... added){
         return new TransitionRule(null,id,null,null,null,null, null,null,new Conditions("AND",List.of(added)),null);
     }
@@ -904,30 +905,25 @@ public class WorkflowConfigurationPlannerTest {
         ConfigureWorkflowResponse r=f.preview(f.existing(PS,version(mode),List.of(rules)));
         assertEquals(r.getMessage(),"WOULD_CHANGE",r.getStatus());assertNotNull(r.getPlanId());assertTrue(f.nativeCalls.isEmpty());return r;
     }
-    private static final String ENDING="An issue without status changes counts as never having been in it. If Jira cannot read the issue history, the transition is unavailable even when inverted.";
-
-    @Test public void aPreviousStatusConditionIsPreviewedInEveryModeWithItsStatusModeNegationAndItsDependenceOnTheControlPlugin() {
+    @Test public void aPreviousStatusConditionIsPreviewedInEveryModeWithItsStatusAndModeAndNoClaimThatControlEvaluatesIt() {
         for(String mode:List.of("inactive","activeToDraft","draft"))try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld(mode)) {
-            for(String m:List.of("IMMEDIATELY_PREVIOUS","ANY_PREVIOUS"))for(boolean invert:List.of(false,true)) {
-                String label=mode+" "+m+" "+invert;
-                ConfigureWorkflowResponse r=previewPrevious(f,mode,adding(21,previous("1",m,invert)));
+            for(String m:List.of("IMMEDIATELY_PREVIOUS","ANY_PREVIOUS")) {
+                String label=mode+" "+m;
+                ConfigureWorkflowResponse r=previewPrevious(f,mode,adding(21,previous("1",m)));
                 assertEquals(label,mode.equals("inactive")?"ACTIVE":"DRAFT",r.getTargetVersion());
-                assertEquals(label,List.of("ADD_CONDITION: 21 previous_status statusId 1 'Open' mode "+m+(invert?" inverted":"")),lines(r,"ADD_CONDITION"));
+                assertEquals(label,List.of("ADD_CONDITION: 21 previous_status statusId 1 'Open' mode "+m),lines(r,"ADD_CONDITION"));
                 List<String> transition=warningsWith(r,"Transition 'Flat' (21)");
                 assertEquals(label+r.getWarnings(),1,transition.size());
                 String fragment=m.equals("IMMEDIATELY_PREVIOUS")?"the issue came into its current status directly from 'Open' (1)"
-                        :"the issue has left status 'Open' (1) at least once before (staying in it now does not count)";
-                assertEquals(label,"Transition 'Flat' (21): available only when "+(invert?"NOT: ":"")+fragment+". "+ENDING,transition.get(0));
-                List<String> plugin=warningsWith(r,"previous_status is evaluated by the Control plugin");
-                assertEquals(label,1,plugin.size());
-                assertTrue(plugin.get(0),plugin.get(0).contains("while Control is disabled or uninstalled, Jira cannot evaluate it and this condition may not be satisfied; the result for the transition is determined by the group operators of the tree."));
-                assertEquals(plugin.get(0),!mode.equals("inactive"),plugin.get(0).contains("publish_workflow_draft"));
+                        :"the issue has ever been in status 'Open' (1), the current stay included";
+                assertEquals(label,"Transition 'Flat' (21): available only when "+fragment+".",transition.get(0));
+                assertTrue(label+r.getWarnings(),warningsWith(r,"Control plugin").isEmpty());
                 assertTrue(label+r.getWarnings(),warningsWith(r,"is not a step of this workflow version").isEmpty());
                 assertNotNull(label,r.getConsumers());
                 ConditionNode root=conditionsOf(r,21);
                 assertEquals(label,List.of("GROUP","PROJECT_ROLE","PREVIOUS_STATUS"),root.getChildren().stream().map(ConditionNode::getKind).toList());
                 ConditionNode node=root.getChildren().get(2);
-                assertEquals(label,List.of("1","Open",m,invert),List.of(node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted()));
+                assertEquals(label,Arrays.asList("1","Open",m,null),Arrays.asList(node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted()));
                 assertEquals(label,List.of(3),node.getPath());
             }
         }
@@ -943,14 +939,10 @@ public class WorkflowConfigurationPlannerTest {
             List<String> leaf=warningsWith(r,"the previous_status condition at path [2]");
             assertEquals(operator+r.getWarnings(),1,leaf.size());
             assertTrue(leaf.get(0),leaf.get(0).contains("(22)"));
-            assertTrue(leaf.get(0),leaf.get(0).contains("is satisfied only when the issue has left status 'Open' (1) at least once before")
-                    && leaf.get(0).contains("The result for the transition is determined by the group operators of the tree")
-                    && leaf.get(0).contains("this condition may not be satisfied even when inverted"));
+            assertTrue(leaf.get(0),leaf.get(0).contains("is satisfied only when the issue has ever been in status 'Open' (1), the current stay included")
+                    && leaf.get(0).contains("The result for the transition is determined by the group operators of the tree"));
             assertTrue(operator+r.getWarnings(),warningsWith(r,"): available only when").isEmpty());
-            assertTrue(operator+r.getWarnings(),warningsWith(r,"the transition is unavailable even when inverted").isEmpty());
-            List<String> plugin=warningsWith(r,"previous_status is evaluated by the Control plugin");
-            assertEquals(1,plugin.size());
-            assertTrue(plugin.get(0),plugin.get(0).contains("this condition may not be satisfied; the result for the transition is determined by the group operators of the tree"));
+            assertTrue(operator+r.getWarnings(),warningsWith(r,"Control plugin").isEmpty());
         }
     }
     private static void assertNoClaimThatAGroupOrTheTransitionFails(String text) {
@@ -976,46 +968,53 @@ public class WorkflowConfigurationPlannerTest {
             String everything=String.join("\n",r.getWarnings())+"\n"+r.getTransitions().get(0).get("conditionSemantics");
             List<String> leaf=warningsWith(r,"the previous_status condition at "+path);
             assertEquals(shape+r.getWarnings(),1,leaf.size());
-            assertTrue(leaf.get(0),leaf.get(0).contains("this condition may not be satisfied even when inverted")
-                    && leaf.get(0).contains("The result for the transition is determined by the group operators of the tree"));
+            assertTrue(leaf.get(0),leaf.get(0).contains("The result for the transition is determined by the group operators of the tree"));
             assertNoClaimThatAGroupOrTheTransitionFails(everything);
         }
     }
     @Test public void aPreviousStatusConditionIsAddedToATransitionWithoutConditionsAndAStatusOutsideTheVersionIsOnlyWarnedAbout() {
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
-            ConfigureWorkflowResponse r=previewPrevious(f,"inactive",adding(22,previous("2","ANY_PREVIOUS",null)));
+            ConfigureWorkflowResponse r=previewPrevious(f,"inactive",adding(22,previous("2","ANY_PREVIOUS")));
             assertEquals(List.of("ADD_CONDITION: 22 previous_status statusId 2 'In Progress' mode ANY_PREVIOUS"),lines(r,"ADD_CONDITION"));
             List<String> outside=warningsWith(r,"is not a step of this workflow version");
             assertEquals(r.getWarnings().toString(),List.of("Status 'In Progress' (2) is not a step of this workflow version; the history is checked by status ID anyway (for example, issues migrated from another workflow)."),outside);
             ConditionNode root=conditionsOf(r,22);
             assertEquals("AND",root.getOperator());assertEquals(List.of("PREVIOUS_STATUS"),root.getChildren().stream().map(ConditionNode::getKind).toList());
-            assertEquals(Boolean.FALSE,root.getChildren().get(0).getInverted());
-            verify(f.gate,never()).conditionStatus();verify(f.gate,never()).status();
+            assertNull(root.getChildren().get(0).getInverted());
+            verify(f.gate,org.mockito.Mockito.atLeastOnce()).conditionStatus();
+        }
+    }
+    @Test public void aPreviousStatusConditionNeedsScriptRunnerLikeAProjectRoleCondition() {
+        for(Object[] c:new Object[][]{{new ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus(false,false,null,false,"ScriptRunner is not installed."),"SCRIPTRUNNER_UNAVAILABLE"},
+                {new ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus(true,true,"9.0.0",false,"Unsupported."),"SCRIPTRUNNER_VERSION_UNSUPPORTED"}})
+        try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
+            when(f.gate.conditionStatus()).thenReturn((ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus)c[0]);
+            String before=DescriptorFacts.definition(f.main.get(PS));
+            failedWithoutWrites(f,f.existing(PS,"ACTIVE",List.of(adding(21,previous("1","ANY_PREVIOUS")))),(String)c[1]);
+            assertEquals(before,DescriptorFacts.definition(f.main.get(PS)));
         }
     }
     @Test public void aPreviousStatusConditionIsRefusedBeforeAnyWriteWhenItsRequestOrTargetCannotTakeIt() {
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
             String before=DescriptorFacts.definition(f.main.get(PS));
             Object[][] cases={
-                {adding(21,previous("abc","ANY_PREVIOUS",null)),"VALIDATION_ERROR"},
-                {adding(21,previous("","ANY_PREVIOUS",null)),"VALIDATION_ERROR"},
-                {adding(21,previous("1234567890123456789","ANY_PREVIOUS",null)),"VALIDATION_ERROR"},
-                {adding(21,previous(null,"ANY_PREVIOUS",null)),"VALIDATION_ERROR"},
-                {adding(21,previous("1",null,null)),"VALIDATION_ERROR"},
-                {adding(21,previous("1","LAST",null)),"VALIDATION_ERROR"},
-                {adding(21,previous("1","any_previous",null)),"VALIDATION_ERROR"},
+                {adding(21,previous("abc","ANY_PREVIOUS")),"VALIDATION_ERROR"},
+                {adding(21,previous("","ANY_PREVIOUS")),"VALIDATION_ERROR"},
+                {adding(21,previous("1234567890123456789","ANY_PREVIOUS")),"VALIDATION_ERROR"},
+                {adding(21,previous(null,"ANY_PREVIOUS")),"VALIDATION_ERROR"},
+                {adding(21,previous("1",null)),"VALIDATION_ERROR"},
+                {adding(21,previous("1","LAST")),"VALIDATION_ERROR"},
+                {adding(21,previous("1","any_previous")),"VALIDATION_ERROR"},
+                {adding(21,previous("1","ANY_PREVIOUS",true)),"VALIDATION_ERROR"},
+                {adding(21,previous("1","IMMEDIATELY_PREVIOUS",false)),"VALIDATION_ERROR"},
                 {adding(21,new Condition("previous_status",new Parameters(null,"admins",null,null,null,"1","ANY_PREVIOUS"))),"VALIDATION_ERROR"},
                 {adding(21,new Condition("previous_status",new Parameters(null,null,List.of("Developers"),null,null,"1","ANY_PREVIOUS"))),"VALIDATION_ERROR"},
                 {adding(21,new Condition("previous_status",new Parameters(null,null,null,null,List.of("alice"),"1","ANY_PREVIOUS"))),"VALIDATION_ERROR"},
                 {adding(21,new Condition("previous_status",new Parameters(List.of("assignee"),null,null,null,null,"1","ANY_PREVIOUS"))),"VALIDATION_ERROR"},
-                {adding(21,previous("999","ANY_PREVIOUS",null)),"UNKNOWN_STATUS"},
-                {adding(1,previous("1","ANY_PREVIOUS",null)),"UNSUPPORTED_DESCRIPTOR"},
-                {adding(24,previous("1","ANY_PREVIOUS",null)),"UNSUPPORTED_DESCRIPTOR"},
-                {adding(25,previous("1","ANY_PREVIOUS",null)),"UNSUPPORTED_DESCRIPTOR"},
-                {adding(26,previous("1","ANY_PREVIOUS",true)),"VALIDATION_ERROR"},
-                {adding(23,previous("1","IMMEDIATELY_PREVIOUS",true)),"VALIDATION_ERROR"},
-                {adding(21,previous("1","ANY_PREVIOUS",false),previous("1","ANY_PREVIOUS",true)),"VALIDATION_ERROR"},
-                {adding(21,previous("1","ANY_PREVIOUS",true),previous("1","ANY_PREVIOUS",false)),"VALIDATION_ERROR"},
+                {adding(21,previous("999","ANY_PREVIOUS")),"UNKNOWN_STATUS"},
+                {adding(1,previous("1","ANY_PREVIOUS")),"UNSUPPORTED_DESCRIPTOR"},
+                {adding(24,previous("1","ANY_PREVIOUS")),"UNSUPPORTED_DESCRIPTOR"},
+                {adding(25,previous("1","ANY_PREVIOUS")),"UNSUPPORTED_DESCRIPTOR"},
                 {adding(21,new Condition("group",new Parameters(null,"admins",null,null,null,"1",null))),"VALIDATION_ERROR"},
                 {adding(21,new Condition("group",new Parameters(null,"admins",null,null,null,null,"ANY_PREVIOUS"))),"VALIDATION_ERROR"},
                 {adding(21,new Condition("project_role",new Parameters(null,null,List.of("Developers"),null,null,"1",null))),"VALIDATION_ERROR"},
@@ -1034,13 +1033,13 @@ public class WorkflowConfigurationPlannerTest {
             }
         }
     }
-    @Test public void theOppositeInversionIsRefusedAgainstTheOtherConditionsOfTheTransitionOnlyWhenStatusAndModeAreTheSame() {
+    @Test public void theSameStatusAndModeIsUnchangedAndAnotherModeOrStatusIsAdded() {
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
-            ConfigureWorkflowResponse other=previewPrevious(f,"inactive",adding(26,previous("1","IMMEDIATELY_PREVIOUS",true)));
+            ConfigureWorkflowResponse other=previewPrevious(f,"inactive",adding(26,previous("1","IMMEDIATELY_PREVIOUS")));
             assertEquals(List.of("PREVIOUS_STATUS","PREVIOUS_STATUS"),conditionsOf(other,26).getChildren().stream().map(ConditionNode::getKind).toList());
-            ConfigureWorkflowResponse status=previewPrevious(f,"inactive",adding(26,previous("2","ANY_PREVIOUS",true)));
+            ConfigureWorkflowResponse status=previewPrevious(f,"inactive",adding(26,previous("2","ANY_PREVIOUS")));
             assertNotNull(status.getPlanId());
-            ConfigureWorkflowResponse same=f.preview(f.existing(PS,"ACTIVE",List.of(adding(26,previous("1","ANY_PREVIOUS",false)))));
+            ConfigureWorkflowResponse same=f.preview(f.existing(PS,"ACTIVE",List.of(adding(26,previous("1","ANY_PREVIOUS")))));
             assertEquals(same.getMessage(),"UNCHANGED",same.getStatus());assertNull(same.getPlanId());
             assertTrue(same.getDiff().toString(),lines(same,"ADD_CONDITION").isEmpty());
         }

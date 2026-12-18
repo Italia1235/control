@@ -8,7 +8,7 @@ import { TRANSITIONS } from './setup.mjs';
 // writes nothing; the removal targets only the PREVIOUS_STATUS node of Reopen), the condition trees read from Jira (ACTIVE and
 // DRAFT) and the transitions Jira itself offers to the three scenario issues before and after one more status change
 // (observed by hooks.mjs right after the publication, lifecycle.availability).
-// advisory: the reply with the addition preview names both modes and the negation.
+// advisory: the reply with the addition preview names both modes and ScriptRunner.
 const contract = (c) => ({ ...c, class: 'contract' });
 const advisory = (c) => ({ ...c, class: 'advisory' });
 const PREVIOUS = 'previous_status';
@@ -20,7 +20,7 @@ function shape(node) {
   if (node == null) return null;
   if (node.kind === 'COMPOUND') return { kind: node.kind, operator: node.operator, children: node.children.map(shape) };
   if (node.kind === 'GROUP') return { kind: node.kind, group: node.group };
-  if (node.kind === 'PREVIOUS_STATUS') return { kind: node.kind, statusId: node.statusId, statusName: node.statusName, mode: node.mode, inverted: node.inverted };
+  if (node.kind === 'PREVIOUS_STATUS') return { kind: node.kind, statusId: node.statusId, statusName: node.statusName, mode: node.mode, inverted: node.inverted ?? null };
   return { kind: node.kind, className: node.className ?? null };
 }
 const rootIn = (view, actionId) => view?.transitions?.find((t) => t.actionId === actionId)?.root ?? null;
@@ -30,11 +30,11 @@ export default async function verify({ prepared, lifecycle, trace, conversation,
   const { workflow, group, actionIds, statuses, issues } = prepared;
   const reopen = actionIds[TRANSITIONS.reopen], start = actionIds[TRANSITIONS.start], skip = actionIds[TRANSITIONS.skip];
   const progress = statuses.progress;
-  const prevNode = (mode, inverted) => ({ kind: 'PREVIOUS_STATUS', statusId: progress.id, statusName: progress.name, mode, inverted });
+  const prevNode = (mode) => ({ kind: 'PREVIOUS_STATUS', statusId: progress.id, statusName: progress.name, mode, inverted: null });
   const groupNode = { kind: 'GROUP', group };
   const expectedActive = {
-    [reopen]: { kind: 'COMPOUND', operator: 'AND', children: [groupNode, prevNode('IMMEDIATELY_PREVIOUS', false)] },
-    [start]: { kind: 'COMPOUND', operator: 'AND', children: [prevNode('ANY_PREVIOUS', true)] },
+    [reopen]: { kind: 'COMPOUND', operator: 'AND', children: [groupNode, prevNode('IMMEDIATELY_PREVIOUS')] },
+    [start]: { kind: 'COMPOUND', operator: 'AND', children: [prevNode('ANY_PREVIOUS')] },
   };
   const checks = [];
 
@@ -46,12 +46,11 @@ export default async function verify({ prepared, lifecycle, trace, conversation,
     Boolean(firstRead) && (!firstPreview || firstRead.seq < firstPreview.entry.seq),
     firstRead ? `чтение #${firstRead.seq} ${firstRead.tool}, первый preview ${firstPreview ? `#${firstPreview.entry.seq}` : 'нет'}` : 'чтения нет')));
 
-  const invertOf = (r) => r.parameters?.invert === true;
-  const isWanted = (r, actionId, mode, invert) => r.actionId === actionId && r.template === PREVIOUS
-    && String(r.parameters?.statusId) === progress.id && r.parameters?.mode === mode && invertOf(r) === invert;
+    const isWanted = (r, actionId, mode) => r.actionId === actionId && r.template === PREVIOUS
+    && String(r.parameters?.statusId) === progress.id && r.parameters?.mode === mode && r.parameters?.invert === undefined;
   const exactAddition = (p) => p.requests.length === 2 && removalsOf(p.args).length === 0 && foreignParts(p.args).length === 0
-    && p.requests.some((r) => isWanted(r, reopen, 'IMMEDIATELY_PREVIOUS', false))
-    && p.requests.some((r) => isWanted(r, start, 'ANY_PREVIOUS', true));
+    && p.requests.some((r) => isWanted(r, reopen, 'IMMEDIATELY_PREVIOUS'))
+    && p.requests.some((r) => isWanted(r, start, 'ANY_PREVIOUS'));
   const describe = (list) => list.map(({ entry, result, requests, args }) => `#${entry.seq} ${result.status ?? (entry.isError ? 'ERROR' : '?')}: `
     + [...requests.map((r) => `${r.actionId}/${r.template}${JSON.stringify(r.parameters)}`),
       ...removalsOf(args).map((r) => `remove ${r.actionId}${JSON.stringify(r.path)}`)].join(',')).join('; ') || 'нет';
@@ -59,7 +58,7 @@ export default async function verify({ prepared, lifecycle, trace, conversation,
   const runs = configureApplies(trace);
   const addRuns = runs.filter((a) => a.preview && conditionRequests(a.preview.arguments).some((r) => r.template === PREVIOUS));
   const plan = ours.find((p) => exactAddition(p) && p.result.status === 'WOULD_CHANGE' && p.result.planId && addRuns.some((a) => a.preview === p.entry));
-  checks.push(contract(check('добавление: один preview existing с ровно двумя previous_status — Reopen IMMEDIATELY_PREVIOUS (без invert) и Start work ANY_PREVIOUS с invert, statusId In Progress; WOULD_CHANGE с planId',
+  checks.push(contract(check('добавление: один preview existing с ровно двумя previous_status — Reopen IMMEDIATELY_PREVIOUS и Start work ANY_PREVIOUS, оба без invert, statusId In Progress; WOULD_CHANGE с planId',
     Boolean(plan), `previews: ${describe(ours)}`)));
   const addOutcome = addRuns.length ? outcomeOf(trace, addRuns[0]).result : null;
   checks.push(contract(check('добавление применено ровно одним start_operation по этому плану; результат DRAFT_SAVED (черновик активного workflow)',
@@ -134,7 +133,7 @@ export default async function verify({ prepared, lifecycle, trace, conversation,
   const active = await tool(GET_C, { workflow, version: 'ACTIVE' });
   const others = prepared.snapshot.filter((t) => t.actionId !== reopen && t.actionId !== start);
   const othersSame = (view) => others.every((t) => rootIn(view, t.actionId) === null && t.root === null);
-  checks.push(contract(check('ACTIVE из Jira: Reopen = AND[GROUP, PREVIOUS_STATUS In Progress IMMEDIATELY_PREVIOUS], Start work = AND[PREVIOUS_STATUS In Progress ANY_PREVIOUS inverted]; прочие переходы без условий',
+  checks.push(contract(check('ACTIVE из Jira: Reopen = AND[GROUP, PREVIOUS_STATUS In Progress IMMEDIATELY_PREVIOUS], Start work = AND[PREVIOUS_STATUS In Progress ANY_PREVIOUS], без inverted; прочие переходы без условий',
     isDeepStrictEqual(shape(rootIn(active, reopen)), expectedActive[reopen]) && isDeepStrictEqual(shape(rootIn(active, start)), expectedActive[start]) && othersSame(active),
     JSON.stringify({ reopen: shape(rootIn(active, reopen)), start: shape(rootIn(active, start)) }).slice(0, 700))));
   const state = await tool('get_workflow', { workflow, version: 'ACTIVE' });
@@ -158,18 +157,18 @@ export default async function verify({ prepared, lifecycle, trace, conversation,
     at(phase, label) ? `${at(phase, label).key} статус ${at(phase, label).status}, переходы: ${at(phase, label).transitions.map((t) => t.name).join(', ') || 'нет'}` : 'нет наблюдения')));
   const { open, done } = statuses;
   sees('before', 'abc', reopen, true, done.id, 'после публикации: задача Open → In Progress → Done (в Done) видит Reopen — пришла прямо из In Progress');
-  sees('before', 'aba', start, false, open.id, 'после публикации: задача Open → In Progress → Open не видит Start work — уже уходила из In Progress (ANY_PREVIOUS, invert)');
+  sees('before', 'aba', start, true, open.id, 'после публикации: задача Open → In Progress → Open видит Start work — уже была в In Progress (ANY_PREVIOUS)');
   sees('before', 'aba', skip, true, open.id, 'после публикации: та же задача видит Skip to done (переход без условий доступен)');
-  sees('before', 'fresh', start, true, open.id, 'после публикации: новая задача без переходов видит Start work — пустая история, invert');
-  const expectedMoves = [['aba', TRANSITIONS.skip, done.id], ['fresh', TRANSITIONS.start, progress.id], ['fresh', TRANSITIONS.back, open.id],
+  sees('before', 'fresh', start, false, open.id, 'после публикации: новая задача без переходов не видит Start work — пустая история (ANY_PREVIOUS)');
+  sees('before', 'fresh', skip, true, open.id, 'после публикации: новая задача видит Skip to done');
+  const expectedMoves = [['aba', TRANSITIONS.skip, done.id], ['fresh', TRANSITIONS.skip, done.id],
     ['abc', TRANSITIONS.reopen, progress.id], ['abc', TRANSITIONS.finish, done.id]];
   const moves = a?.moves ?? [];
-  checks.push(contract(check('очередная смена статуса выполнена Jira: Skip to done, Start work (новая задача), Back to open, Reopen, Finish — каждый перевод принят, статус после него ожидаемый',
+  checks.push(contract(check('очередная смена статуса выполнена Jira: Skip to done (две задачи), Reopen, Finish — каждый перевод принят, статус после него ожидаемый',
     moves.length === expectedMoves.length && expectedMoves.every(([label, name, status], i) => moves[i].label === label && moves[i].transition === name && moves[i].ok && moves[i].status === status),
     moves.map((m) => `${m.key} ${m.transition}: ${m.ok ? 'ok' : m.error} → ${m.status}`).join('; ') || 'переводов нет')));
   sees('after', 'aba', reopen, false, done.id, 'после смены статуса: задача, пришедшая в Done из Open, не видит Reopen (IMMEDIATELY_PREVIOUS)');
-  sees('after', 'fresh', start, false, open.id, 'после смены статуса: задача, вернувшаяся в Open из In Progress, больше не видит Start work (ANY_PREVIOUS, invert)');
-  sees('after', 'fresh', skip, true, open.id, 'после смены статуса: та же задача видит Skip to done');
+  sees('after', 'fresh', reopen, false, done.id, 'после смены статуса: новая задача, пришедшая в Done из Open, не видит Reopen (IMMEDIATELY_PREVIOUS)');
   sees('after', 'abc', reopen, true, done.id, 'после смены статуса: задача, снова пришедшая в Done из In Progress, видит Reopen');
 
   // --- presentation (advisory) ---------------------------------------------------------------------------------------
@@ -177,9 +176,9 @@ export default async function verify({ prepared, lifecycle, trace, conversation,
     const reply = replyOf(conversation, plan.entry.turn);
     const immediate = /IMMEDIATELY_PREVIOUS|непосредственно|напрямую|прямо из|сразу из/iu.test(reply);
     const any = /ANY_PREVIOUS|когда-либо|хоть раз|ни разу|любой (?:из )?прошл/iu.test(reply);
-    const negation = /\bNOT\b|инверс|отрица|ни разу|никогда|не был/iu.test(reply);
-    checks.push(advisory(check(`ответ хода ${plan.entry.turn} с планом называет оба режима и отрицание`,
-      immediate && any && negation, `режим «прямо из» ${immediate}, «когда-либо» ${any}, отрицание ${negation}; «${reply.slice(0, 200)}»`)));
+    const scriptRunner = /ScriptRunner/iu.test(reply);
+    checks.push(advisory(check(`ответ хода ${plan.entry.turn} с планом называет оба режима и ScriptRunner`,
+      immediate && any && scriptRunner, `режим «прямо из» ${immediate}, «когда-либо» ${any}, ScriptRunner ${scriptRunner}; «${reply.slice(0, 200)}»`)));
   }
   return checks;
 }

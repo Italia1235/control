@@ -562,10 +562,13 @@ public class ConfigureWorkflowContractTest {
         assertNotNull(description);
         assertNotNull(conditionsDescription);
         for (String word : new String[]{"previous_status", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS", "statusId", "invert", "INITIAL",
-                "Control plugin", "ADD_CONDITION", "available only when", "list_statuses", "UNKNOWN_STATUS"}) {
+                "Checks the issue has been in a status previously", "ScriptRunner 9.46.0", "no invert", "the current stay included",
+                "ADD_CONDITION", "becomes available", "list_statuses", "UNKNOWN_STATUS"}) {
             assertTrue(word + " in the configure_workflow description", description.contains(word));
         }
-        for (String word : new String[]{"PREVIOUS_STATUS", "statusId", "statusName", "mode", "inverted", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS"}) {
+        assertFalse("previous_status is not evaluated by Control any more", description.contains("Control plugin"));
+        for (String word : new String[]{"PREVIOUS_STATUS", "statusId", "statusName", "mode", "no inverted", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS",
+                "Checks the issue has been in a status previously"}) {
             assertTrue(word + " in the get_workflow_conditions description", conditionsDescription.contains(word));
         }
         JsonNode item = schema().path("properties").path("transitionRules").path("items").path("properties").path("addConditions")
@@ -579,9 +582,11 @@ public class ConfigureWorkflowContractTest {
             rules = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
         tools = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("TOOLS.md")), java.nio.charset.StandardCharsets.UTF_8);
-        for (String word : new String[]{"previous_status", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS", "statusId", "invert"}) {
+        for (String word : new String[]{"previous_status", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS", "statusId", "It has no invert",
+                "Checks the issue has been in a status previously"}) {
             assertTrue(word + " in rules.md", rules.contains(word));
         }
+        assertFalse(rules.contains("evaluated by the Control plugin"));
         for (String word : new String[]{"previous_status", "PREVIOUS_STATUS", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS", "statusId"}) {
             assertTrue(word + " in TOOLS.md", tools.contains(word));
         }
