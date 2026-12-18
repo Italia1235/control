@@ -622,20 +622,32 @@ Along with this you can pass `newScreens` and `transitionRules` with `transition
 `source:{path, expectedFingerprint}` comes from `get_workflow_conditions` of the same version, read right before the request.
 
 ```json
-"conditionTree": {"nodes": [
-  {"parent": 0, "kind": "GROUP", "operator": "AND"},
-  {"parent": 1, "kind": "GROUP", "operator": "OR"},
-  {"parent": 2, "kind": "LEAF", "template": "only_assignee", "parameters": {}},
-  {"parent": 2, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Project Lead"]}},
-  {"parent": 1, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Intern"], "invert": true}}
-]}
+{
+  "dryRun": true,
+  "create": {
+    "name": "Support flow",
+    "statuses": [{"name": "Open"}, {"name": "In Progress"}],
+    "initialStatus": "Open",
+    "transitions": [{"key": "start", "name": "Start", "from": "Open", "to": "In Progress"}]
+  },
+  "transitionRules": [{
+    "transitionKey": "start",
+    "conditionTree": {"nodes": [
+      {"parent": 0, "kind": "GROUP", "operator": "AND"},
+      {"parent": 1, "kind": "GROUP", "operator": "OR"},
+      {"parent": 2, "kind": "LEAF", "template": "only_assignee", "parameters": {}},
+      {"parent": 2, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Руководитель проекта"]}},
+      {"parent": 1, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Стажёр"], "invert": true}}
+    ]}
+  }]
+}
 ```
 
 Result: `((only_assignee OR project_role [..]) AND NOT project_role [..])`.
 - Every existing node of the transition appears exactly once, in its original order and under its original parent — as `KEEP` or an expanded group; omission, repetition, reordering and moving — `VALIDATION_ERROR`; unrecognized conditions are carried over as is. To wrap node X in a group, put a new `GROUP` in its place with `KEEP` of X inside — one plan, no `removeConditions`.
 - Without `source` references a tree is accepted only on a transition without conditions or as an exact no-op. Removal is only through `removeConditions` in a separate plan; `conditionTree` cannot be combined with `addConditions` or `removeConditions` on the same transition.
 - Limits: 1–100 rows, up to 100 nodes per transition, depth up to 20, up to 10 new leaves. A single-child `OR`, an empty group, a cycle, a forward reference, a wrong `parent`, children of a leaf or `KEEP` — `VALIDATION_ERROR` with the row number; an unknown operator of an original group, COMMON, duplicate `actionId` — `UNSUPPORTED_DESCRIPTOR`.
-- Preview: rows `ADD_CONDITION_GROUP`, `UPDATE_CONDITION_GROUP`, `KEEP_CONDITION_GROUP`, `ADD_CONDITION`, `KEEP_CONDITION`, `UNCHANGED_CONDITION`, then `CONDITION_EXPRESSION_BEFORE`/`AFTER`. Warnings name a possible widening of access (AND→OR, a new alternative in an OR); narrowing or equivalence is not promised.
+- Preview: rows `ADD_CONDITION_GROUP`, `UPDATE_CONDITION_GROUP`, `KEEP_CONDITION_GROUP`, `ADD_CONDITION`, `KEEP_CONDITION`, `UNCHANGED_CONDITION`, then `CONDITION_EXPRESSION_BEFORE`/`CONDITION_EXPRESSION_AFTER`. Warnings name a possible widening of access (AND→OR, a new alternative in an OR); narrowing or equivalence is not promised.
 
 **Post-functions.** `addPostFunctions` adds up to 10 native Jira functions per plain local/global transition. Use `update_issue_field` with `parameters:{fieldId,value}` (`priority` with an existing Jira priority ID from `list_priorities`, or `summary`, `description`, `environment` with fixed text), or `assign_to_reporter` / `assign_to_current_user` without parameters. The functions run in request order before the first history, reindex or event function (or at the end if none exists). The same function is not duplicated. Writing a different value to the same field or combining the two assignment functions is refused. No arbitrary scripts, interpolation or reordering; removal and replacement only through `removePostFunctions`. The initial Create, common, duplicate and conditional-result transitions do not support these additions. Publishing an active workflow's draft remains a separate operation.
 

@@ -623,20 +623,32 @@ XML и аргументы сторонних функций не возвращ�
 `source:{path, expectedFingerprint}` берётся из `get_workflow_conditions` той же версии непосредственно перед запросом.
 
 ```json
-"conditionTree": {"nodes": [
-  {"parent": 0, "kind": "GROUP", "operator": "AND"},
-  {"parent": 1, "kind": "GROUP", "operator": "OR"},
-  {"parent": 2, "kind": "LEAF", "template": "only_assignee", "parameters": {}},
-  {"parent": 2, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Project Lead"]}},
-  {"parent": 1, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Intern"], "invert": true}}
-]}
+{
+  "dryRun": true,
+  "create": {
+    "name": "Support flow",
+    "statuses": [{"name": "Open"}, {"name": "In Progress"}],
+    "initialStatus": "Open",
+    "transitions": [{"key": "start", "name": "Start", "from": "Open", "to": "In Progress"}]
+  },
+  "transitionRules": [{
+    "transitionKey": "start",
+    "conditionTree": {"nodes": [
+      {"parent": 0, "kind": "GROUP", "operator": "AND"},
+      {"parent": 1, "kind": "GROUP", "operator": "OR"},
+      {"parent": 2, "kind": "LEAF", "template": "only_assignee", "parameters": {}},
+      {"parent": 2, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Руководитель проекта"]}},
+      {"parent": 1, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Стажёр"], "invert": true}}
+    ]}
+  }]
+}
 ```
 
 Результат: `((only_assignee OR project_role [..]) AND NOT project_role [..])`.
 - Каждый существующий узел перехода встречается ровно один раз, в прежнем порядке и под прежним родителем — как `KEEP` или раскрытая группа; пропуск, повтор, перестановка и перенос — `VALIDATION_ERROR`, нераспознанные условия переносятся как есть. Обернуть узел X в группу — новая `GROUP` на его месте с `KEEP` X внутри, одним планом, без `removeConditions`.
 - Без ссылок `source` дерево принимается только на переходе без условий или как точный no-op. Удаление — только `removeConditions` отдельным планом; `conditionTree` не совмещается с `addConditions` и `removeConditions` на одном переходе.
 - Лимиты: 1–100 строк, до 100 узлов на переход, глубина до 20, до 10 новых листьев. Одиночный `OR`, пустая группа, цикл, ссылка вперёд, неверный `parent`, дети у листа или `KEEP` — `VALIDATION_ERROR` с номером строки; неизвестный оператор исходной группы, COMMON, дубли `actionId` — `UNSUPPORTED_DESCRIPTOR`.
-- Превью: строки `ADD_CONDITION_GROUP`, `UPDATE_CONDITION_GROUP`, `KEEP_CONDITION_GROUP`, `ADD_CONDITION`, `KEEP_CONDITION`, `UNCHANGED_CONDITION`, затем `CONDITION_EXPRESSION_BEFORE`/`AFTER`. Предупреждения называют возможное расширение доступа (AND→OR, новая альтернатива в OR); сужение или равносильность не обещаются.
+- Превью: строки `ADD_CONDITION_GROUP`, `UPDATE_CONDITION_GROUP`, `KEEP_CONDITION_GROUP`, `ADD_CONDITION`, `KEEP_CONDITION`, `UNCHANGED_CONDITION`, затем `CONDITION_EXPRESSION_BEFORE`/`CONDITION_EXPRESSION_AFTER`. Предупреждения называют возможное расширение доступа (AND→OR, новая альтернатива в OR); сужение или равносильность не обещаются.
 
 **Постфункции.** `addPostFunctions` добавляет до 10 штатных функций Jira на обычный локальный или глобальный переход. `update_issue_field` принимает `parameters:{fieldId,value}`: существующий id приоритета для `priority` (из `list_priorities`) или фиксированный текст для `summary`, `description`, `environment`. `assign_to_reporter` / `assign_to_current_user` не требуют параметров. Функции идут в порядке запроса перед первой функцией истории, переиндексации или события (либо в конце, если их нет). Совпавшая функция не дублируется. Другое значение для того же поля или две разные функции назначения вместе — отказ. Нет произвольных скриптов, подстановок и перестановки; удаление и замена — только через `removePostFunctions`. Начальный Create, общие, дублированные переходы и переходы с условными результатами эти добавления не поддерживают. Публикация черновика — отдельная операция.
 
