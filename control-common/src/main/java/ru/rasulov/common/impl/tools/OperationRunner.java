@@ -23,6 +23,9 @@ import javax.inject.Named;
 import javax.inject.Provider;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +34,8 @@ import java.util.concurrent.TimeUnit;
 @Named
 public class OperationRunner implements DisposableBean {
     private static final Logger LOG = LoggerFactory.getLogger(OperationRunner.class);
+    /** How long a new start waits for its operation to finish before answering with the current state. */
+    static final long START_WAIT_MILLIS = 10_000L;
     private final ChangeJournal journal;
     private final AdministratorGuard guard;
     private final Provider<ToolRegistry> registry;
@@ -41,12 +46,36 @@ public class OperationRunner implements DisposableBean {
     private final ApplyJournal applies;
     private final ThreadPoolExecutor executor;
     private final Semaphore slots = new Semaphore(34);
+    private final long startWaitMillis;
     private boolean stopping;
+
+    /** A start: the immediate response, plus the completion signal of a newly queued operation. */
+    private static final class Started {
+        final Map<String, Object> response;
+        final String operationId;
+        final String actorKey;
+        final CompletableFuture<Void> finished;
+
+        Started(Map<String, Object> response, String operationId, String actorKey, CompletableFuture<Void> finished) {
+            this.response = response;
+            this.operationId = operationId;
+            this.actorKey = actorKey;
+            this.finished = finished;
+        }
+    }
 
     @Inject
     public OperationRunner(ChangeJournal journal, AdministratorGuard guard, Provider<ToolRegistry> registry,
                            ToolCatalog catalog, @ComponentImport JiraAuthenticationContext authentication,
                            @ComponentImport JiraThreadLocalUtil threadLocals, ActionPlanStore plans, ApplyJournal applies) {
+        this(journal, guard, registry, catalog, authentication, threadLocals, plans, applies, START_WAIT_MILLIS);
+    }
+
+    OperationRunner(ChangeJournal journal, AdministratorGuard guard, Provider<ToolRegistry> registry,
+                    ToolCatalog catalog, JiraAuthenticationContext authentication,
+                    JiraThreadLocalUtil threadLocals, ActionPlanStore plans, ApplyJournal applies,
+                    long startWaitMillis) {
+        this.startWaitMillis = startWaitMillis;
         this.journal = journal;
         this.guard = guard;
         this.registry = registry;
@@ -62,8 +91,21 @@ public class OperationRunner implements DisposableBean {
         });
     }
 
-    public synchronized Map<String, Object> start(String toolName, JsonNode arguments, String sessionId,
-                                                 String changeSetId) {
+    public Map<String, Object> start(String toolName, JsonNode arguments, String sessionId, String changeSetId) {
+        Started started = begin(toolName, arguments, sessionId, changeSetId);
+        if (started.finished == null) return started.response;
+        // Outside the monitor and the plan lock: other starts and replays of this plan are not held by the wait.
+        try {
+            started.finished.get(startWaitMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException | ExecutionException ignored) {
+            // Answer with the current state; the client continues with get_operation.
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return journal.getOperation(started.operationId, started.actorKey);
+    }
+
+    private synchronized Started begin(String toolName, JsonNode arguments, String sessionId, String changeSetId) {
         ApplicationUser actor = guard.requireAdministrator();
         if (!catalog.isDomainMutation(toolName)) {
             throw new InvalidRequestException("start_operation takes an existing Jira mutation tool, not a read or journal tool.");
@@ -89,19 +131,19 @@ public class OperationRunner implements DisposableBean {
                 () -> startConfirmed(toolName, arguments, sessionId, changeSetId, actor, tool, planId));
     }
 
-    private Map<String, Object> startConfirmed(String toolName, JsonNode arguments, String sessionId,
+    private Started startConfirmed(String toolName, JsonNode arguments, String sessionId,
                                               String changeSetId, ApplicationUser actor, ToolCall tool, String planId) {
         Map<String, Object> existing = journal.findOperationByPlan(planId, actor.getKey());
         if (existing != null) {
-            if (!toolName.equals(existing.get("operation"))) return stale("CONSUMED");
+            if (!toolName.equals(existing.get("operation"))) return new Started(stale("CONSUMED"), null, null, null);
             Map<String, Object> response = journal.getOperation((String) existing.get("operationId"), actor.getKey());
             response.put("alreadyStarted", true);
-            return response;
+            return new Started(response, null, null, null);
         }
         String planRequest = plans.peekRequest(toolName, actor.getKey(), planId);
         if (planRequest == null) {
-            return stale(plans.status(toolName, actor.getKey(), planId) == ActionPlanStore.Status.EXPIRED
-                    ? "EXPIRED" : "NOT_FOUND");
+            return new Started(stale(plans.status(toolName, actor.getKey(), planId) == ActionPlanStore.Status.EXPIRED
+                    ? "EXPIRED" : "NOT_FOUND"), null, null, null);
         }
         boolean managedGroup = sessionId == null && changeSetId == null;
         if (stopping || !slots.tryAcquire()) {
@@ -120,6 +162,7 @@ public class OperationRunner implements DisposableBean {
             throw failure;
         }
         final String operationGroup = changeSetId;
+        final CompletableFuture<Void> finished = new CompletableFuture<>();
         try {
             executor.execute(() -> {
                 boolean prepared = false;
@@ -146,7 +189,11 @@ public class OperationRunner implements DisposableBean {
                         authentication.clearLoggedInUser();
                         if (prepared) threadLocals.postCall(LOG);
                     } finally {
-                        slots.release();
+                        try {
+                            slots.release();
+                        } finally {
+                            finished.complete(null);
+                        }
                     }
                 }
             });
@@ -163,7 +210,7 @@ public class OperationRunner implements DisposableBean {
             }
             throw failure;
         }
-        return journal.getOperation(id, actor.getKey());
+        return new Started(journal.getOperation(id, actor.getKey()), id, actor.getKey(), finished);
     }
 
     private static Map<String, Object> stale(String reason) {

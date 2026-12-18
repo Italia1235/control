@@ -13,10 +13,12 @@ contract/contract.script-field.md
 contract/contract.select.md
 contract/contract.validator.md
 example/example.listener.set-select-on-update.md
+pitfall/pitfall.bulk-update-validation.md
 pitfall/pitfall.cloud-api-in-dc.md
 pitfall/pitfall.field.option-from-other-config.md
 pitfall/pitfall.listener.recursion-own-update.md
 pitfall/pitfall.listener.redelivery.md
+recipe/recipe.field.assign-from-user-field.md
 recipe/recipe.field.read-select-value.md
 recipe/recipe.field.set-select-option-in-context.md
 recipe/recipe.hapi.issue-by-key.md

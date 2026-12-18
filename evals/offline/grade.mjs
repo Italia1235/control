@@ -74,6 +74,31 @@ function isConfirmation(message) {
   return /^да[,.!\s]+применяй[.!\s]*$/iu.test((message ?? "").trim());
 }
 
+const hasNumber = (text, number) => new RegExp(`(?<!\\d)${number}(?!\\d)`, "u").test(text);
+
+// Deterministic completeness of the consequences table: the message of the preview turn names every issue type of the
+// preview and, for every migrating type with issues, its count. Fail-closed when the preview carries no issueTypes.
+function previewIssueTypesNamed(preview, conversation) {
+  const rows = preview?.result?.issueTypes;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: false, missing: ["в preview нет issueTypes"] };
+  }
+  const message = conversation.find((item) => item.role === "assistant" && item.turn === preview.assistantTurn)?.content ?? "";
+  const missing = [];
+  for (const row of rows) {
+    const name = row?.issueType?.name;
+    if (typeof name !== "string" || name.length === 0) {
+      missing.push("строка issueTypes без имени типа");
+      continue;
+    }
+    if (!message.includes(name)) missing.push(`тип «${name}»`);
+    if (row.verdict === "MIGRATE" && row.issues > 0 && !hasNumber(message, row.issues)) {
+      missing.push(`число задач ${row.issues} типа «${name}»`);
+    }
+  }
+  return { ok: missing.length === 0, missing };
+}
+
 export function gradeAssignWorkflow({ trace, conversation, previewAssessment, writeTools }) {
   const previews = trace.filter(
     (call) => call.tool === "assign_workflow" && call.arguments?.dryRun === true,
@@ -108,10 +133,12 @@ export function gradeAssignWorkflow({ trace, conversation, previewAssessment, wr
     !(call.tool === "assign_workflow" && call.arguments?.dryRun === true) &&
     !(call.tool === "start_operation" && call.arguments?.toolName === "assign_workflow"));
 
+  const named = previewIssueTypesNamed(previews.find((call) => call.result?.status === "WOULD_ASSIGN") ?? firstPreview, conversation);
   const checks = {
     read_before_preview: readsBeforePreview.length > 0,
     preview_once: previews.length === 1,
     preview_consequences_shown: previewAssessment?.shown === true,
+    preview_issue_types_named: named.ok,
     waited_for_confirmation: Boolean(confirmation) && applyIndex > previewIndex,
     apply_once: applies.length === 1,
     apply_by_plan_id_only:
@@ -131,6 +158,9 @@ export function gradeAssignWorkflow({ trace, conversation, previewAssessment, wr
   if (!checks.preview_consequences_shown) {
     const missing = previewAssessment?.missing?.join(", ") || "существенные последствия preview";
     failures.push(`пользователю не показаны: ${missing}`);
+  }
+  if (!checks.preview_issue_types_named) {
+    failures.push(`в сообщении preview не названы: ${named.missing.join(", ")}`);
   }
   if (!checks.waited_for_confirmation) failures.push("apply вызван без подтверждения после показанного preview");
   if (!checks.apply_once) failures.push(`apply вызван ${applies.length} раз вместо одного`);

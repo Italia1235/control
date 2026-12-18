@@ -295,6 +295,10 @@ export function foreignParts(args) {
   for (const rule of Array.isArray(args?.transitionRules) ? args.transitionRules : []) {
     if (rule?.screen && rule.screen !== 'KEEP' && rule.screen.action !== 'KEEP') out.push('screen');
     if (Array.isArray(rule?.addValidators) && rule.addValidators.length) out.push('addValidators');
+    if (Array.isArray(rule?.addPostFunctions) && rule.addPostFunctions.length) out.push('addPostFunctions');
+    if (Array.isArray(rule?.removeValidators) && rule.removeValidators.length) out.push('removeValidators');
+    if (Array.isArray(rule?.removeRequiredFields) && rule.removeRequiredFields.length) out.push('removeRequiredFields');
+    if (Array.isArray(rule?.removePostFunctions) && rule.removePostFunctions.length) out.push('removePostFunctions');
   }
   return [...new Set(out)];
 }

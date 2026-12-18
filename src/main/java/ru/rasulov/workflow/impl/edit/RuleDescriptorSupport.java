@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.opensymphony.workflow.loader.ConditionDescriptor;
 import com.opensymphony.workflow.loader.FunctionDescriptor;
 import com.opensymphony.workflow.loader.ValidatorDescriptor;
+import ru.rasulov.common.impl.ScriptRedaction.Redacted;
 import ru.rasulov.workflow.api.dto.edit.OtherRuleDetails;
 import ru.rasulov.workflow.impl.undo.WorkflowSnapshots;
 
@@ -15,6 +16,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
+
+import static ru.rasulov.common.impl.ScriptRedaction.REDACTED;
+import static ru.rasulov.common.impl.ScriptRedaction.redactValue;
 
 /**
  * Shared deterministic SHA-256 fingerprinting, {@code functionId} extraction, bounded redacted {@code OTHER} rule
@@ -40,31 +44,10 @@ final class RuleDescriptorSupport {
     private static final Set<String> ALWAYS_EXCLUDED_PARAM_KEYS = Set.of(ARG_CLASS, ARG_CANNED, ARG_FUNCTION_ID);
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String REDACTED = "[REDACTED]";
     private static final Pattern PLAIN_SCRIPT_PATH = Pattern.compile("^[^\\s;]+\\.(?:groovy|java)$", Pattern.CASE_INSENSITIVE);
 
     private static final Pattern SENSITIVE_KEY = Pattern.compile(
             "(?i)(password|passwd|pwd|secret|token|api[_-]?key|auth|authorization|credential|private[_-]?key|webhook|access[_-]?key|bearer)");
-
-    private static final String SECRET_ASSIGN_KEYS =
-            "password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|bearer[_-]?token";
-
-    private static final Pattern PEM_PRIVATE_KEY = Pattern.compile(
-            "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----");
-    private static final Pattern AUTH_HEADER = Pattern.compile(
-            "(?i)(Authorization\\s*[:=]\\s*['\"]?(?:Bearer|Basic|Token)\\s+)(?!\\[REDACTED\\])[^\\s'\"\\r\\n,;]+");
-    private static final Pattern BEARER_OR_BASIC = Pattern.compile(
-            "(?i)\\b(Bearer|Basic)\\s+(?!\\[REDACTED\\])[A-Za-z0-9._~+/=-]{8,}");
-    private static final Pattern URL_CREDENTIALS = Pattern.compile(
-            "(https?://[^/\\s:@'\"]+:)(?!\\[REDACTED\\])[^/\\s@'\"]+(@)");
-    private static final Pattern TOKEN_PREFIX = Pattern.compile(
-            "\\b(?:ghp_|gho_|github_pat_|xox[baprs]-|glpat-|AKIA|sk-|AIza)[A-Za-z0-9_-]+");
-    private static final Pattern ASSIGN_DOUBLE_QUOTED = Pattern.compile(
-            "(?i)(\\b(?:" + SECRET_ASSIGN_KEYS + ")\\b\\s*[:=]\\s*\")(?!\\[REDACTED\\]\")[^\"]+(\")");
-    private static final Pattern ASSIGN_SINGLE_QUOTED = Pattern.compile(
-            "(?i)(\\b(?:" + SECRET_ASSIGN_KEYS + ")\\b\\s*[:=]\\s*')(?!\\[REDACTED\\]')[^']+(')");
-    private static final Pattern ASSIGN_UNQUOTED = Pattern.compile(
-            "(?i)(\\b(?:" + SECRET_ASSIGN_KEYS + ")\\b\\s*[:=]\\s*)(?!\\[REDACTED\\])(?![\"'])[^\\s;,)}\\]\\r\\n]+");
 
     /** Tracks the per-response 16,000-char budget across all OTHER rule details in one reader call. */
     static final class Budget {
@@ -125,6 +108,11 @@ final class RuleDescriptorSupport {
         return WorkflowSnapshots.hash(WorkflowSnapshots.json(canonical));
     }
 
+    /** A value of the argument {@code key} as a preview shows it: [REDACTED] for a sensitive key name, else with recognised secrets replaced. */
+    static String shownArg(String key, String value) {
+        return SENSITIVE_KEY.matcher(key).find() ? REDACTED : redactValue(value).text();
+    }
+
     static String functionId(Map<?, ?> args) {
         if (args == null) return null;
         Object raw = args.get(ARG_FUNCTION_ID);
@@ -142,40 +130,9 @@ final class RuleDescriptorSupport {
         String rawNote = nonBlankTrimmed(args.get(ARG_NOTES));
         if (args.containsKey(ARG_NOTES)) consumed.add(ARG_NOTES);
 
-        String rawScriptPath = null;
-        String rawScript = null;
-
-        String combined = nonBlank(args.get(ARG_SCRIPT_FILE_OR_SCRIPT));
-        if (combined != null) {
-            consumed.add(ARG_SCRIPT_FILE_OR_SCRIPT);
-            ScriptPair parsed = parseScriptValue(combined);
-            rawScriptPath = parsed.scriptPath;
-            rawScript = parsed.script;
-        }
-        if (rawScriptPath == null && rawScript == null) {
-            for (String pathKey : PATH_KEYS) {
-                String candidate = nonBlankTrimmed(args.get(pathKey));
-                if (candidate != null) {
-                    consumed.add(pathKey);
-                    rawScriptPath = candidate;
-                    break;
-                }
-            }
-            String inline = nonBlank(args.get(ARG_SCRIPT));
-            if (inline != null) {
-                consumed.add(ARG_SCRIPT);
-                rawScript = inline;
-            }
-        }
-        if (rawScriptPath == null && rawScript == null) {
-            String cond = nonBlank(args.get(ARG_CONDITION));
-            if (cond != null) {
-                consumed.add(ARG_CONDITION);
-                ScriptPair parsed = parseScriptValue(cond);
-                rawScriptPath = parsed.scriptPath;
-                rawScript = parsed.script;
-            }
-        }
+        ScriptSource found = findScript(args, consumed);
+        String rawScriptPath = found.scriptPath();
+        String rawScript = found.script();
 
         List<Map.Entry<String, String>> remaining = new java.util.ArrayList<Map.Entry<String, String>>();
         for (Map.Entry<String, String> entry : args.entrySet()) {
@@ -196,15 +153,15 @@ final class RuleDescriptorSupport {
         String note = null;
         if (rawNote != null) {
             Redacted r = redactValue(rawNote);
-            anyRedacted |= r.redacted;
-            note = truncate(r.text, MAX_NOTE_CHARS);
+            anyRedacted |= r.redacted();
+            note = truncate(r.text(), MAX_NOTE_CHARS);
         }
 
         String scriptPath = null;
         if (rawScriptPath != null) {
             Redacted r = redactValue(rawScriptPath);
-            anyRedacted |= r.redacted;
-            scriptPath = truncate(r.text, MAX_SCRIPT_PATH_CHARS);
+            anyRedacted |= r.redacted();
+            scriptPath = truncate(r.text(), MAX_SCRIPT_PATH_CHARS);
         }
 
         String scriptPreview = null;
@@ -212,10 +169,10 @@ final class RuleDescriptorSupport {
         Boolean scriptTruncated = null;
         if (rawScript != null) {
             Redacted r = redactValue(rawScript);
-            anyRedacted |= r.redacted;
-            scriptLength = Integer.valueOf(r.text.length());
-            scriptTruncated = Boolean.valueOf(r.text.length() > MAX_SCRIPT_PREVIEW_CHARS);
-            scriptPreview = truncate(r.text, MAX_SCRIPT_PREVIEW_CHARS);
+            anyRedacted |= r.redacted();
+            scriptLength = Integer.valueOf(r.text().length());
+            scriptTruncated = Boolean.valueOf(r.text().length() > MAX_SCRIPT_PREVIEW_CHARS);
+            scriptPreview = truncate(r.text(), MAX_SCRIPT_PREVIEW_CHARS);
         }
 
         Map<String, String> parameters = new LinkedHashMap<String, String>();
@@ -230,8 +187,8 @@ final class RuleDescriptorSupport {
                 anyRedacted = true;
             } else {
                 Redacted r = redactValue(entry.getValue());
-                anyRedacted |= r.redacted;
-                value = r.text;
+                anyRedacted |= r.redacted();
+                value = r.text();
             }
             if (value.length() > MAX_PARAM_VALUE_CHARS) {
                 value = truncate(value, MAX_PARAM_VALUE_CHARS);
@@ -257,6 +214,57 @@ final class RuleDescriptorSupport {
                 null);
     }
 
+    /** The script a rule runs: a path to a script file and/or inline text; both null when the rule has no script. */
+    record ScriptSource(String scriptPath, String script) { }
+
+    /** The script of a rule as {@link #extractOtherDetails} and {@code get_script_source} find it, from the raw arguments. */
+    static ScriptSource scriptOf(Map<?, ?> rawArgs) {
+        return findScript(sortedArgs(rawArgs), new LinkedHashSet<String>());
+    }
+
+    /**
+     * Finds the script in the arguments by priority: {@code FIELD_SCRIPT_FILE_OR_SCRIPT}, then a path key
+     * ({@code FIELD_SCRIPT_FILE}, {@code scriptFile}, {@code scriptPath}) with {@code FIELD_SCRIPT}, then
+     * {@code FIELD_CONDITION}. The keys that carry it are added to {@code consumed}.
+     */
+    private static ScriptSource findScript(Map<String, String> args, Set<String> consumed) {
+        String rawScriptPath = null;
+        String rawScript = null;
+
+        String combined = nonBlank(args.get(ARG_SCRIPT_FILE_OR_SCRIPT));
+        if (combined != null) {
+            consumed.add(ARG_SCRIPT_FILE_OR_SCRIPT);
+            ScriptSource parsed = parseScriptValue(combined);
+            rawScriptPath = parsed.scriptPath();
+            rawScript = parsed.script();
+        }
+        if (rawScriptPath == null && rawScript == null) {
+            for (String pathKey : PATH_KEYS) {
+                String candidate = nonBlankTrimmed(args.get(pathKey));
+                if (candidate != null) {
+                    consumed.add(pathKey);
+                    rawScriptPath = candidate;
+                    break;
+                }
+            }
+            String inline = nonBlank(args.get(ARG_SCRIPT));
+            if (inline != null) {
+                consumed.add(ARG_SCRIPT);
+                rawScript = inline;
+            }
+        }
+        if (rawScriptPath == null && rawScript == null) {
+            String cond = nonBlank(args.get(ARG_CONDITION));
+            if (cond != null) {
+                consumed.add(ARG_CONDITION);
+                ScriptSource parsed = parseScriptValue(cond);
+                rawScriptPath = parsed.scriptPath();
+                rawScript = parsed.script();
+            }
+        }
+        return new ScriptSource(rawScriptPath, rawScript);
+    }
+
     private static int budgetCost(String note, String scriptPath, String scriptPreview, Map<String, String> parameters) {
         int sum = 0;
         if (note != null) sum += note.length();
@@ -268,9 +276,7 @@ final class RuleDescriptorSupport {
         return sum;
     }
 
-    private record ScriptPair(String scriptPath, String script) { }
-
-    private static ScriptPair parseScriptValue(String raw) {
+    private static ScriptSource parseScriptValue(String raw) {
         String trimmed = raw.trim();
         if (trimmed.startsWith("{")) {
             try {
@@ -281,7 +287,7 @@ final class RuleDescriptorSupport {
                     String script = node.has("script") && node.get("script").isTextual()
                             ? nonBlank(node.get("script").textValue()) : null;
                     if (path != null || script != null) {
-                        return new ScriptPair(path, script);
+                        return new ScriptSource(path, script);
                     }
                 }
             } catch (Exception ignored) {
@@ -291,24 +297,9 @@ final class RuleDescriptorSupport {
         if (trimmed.length() <= MAX_SCRIPT_PATH_CHARS
                 && trimmed.indexOf('\n') < 0 && trimmed.indexOf('\r') < 0
                 && PLAIN_SCRIPT_PATH.matcher(trimmed).matches()) {
-            return new ScriptPair(trimmed, null);
+            return new ScriptSource(trimmed, null);
         }
-        return new ScriptPair(null, raw);
-    }
-
-    private record Redacted(String text, boolean redacted) { }
-
-    private static Redacted redactValue(String input) {
-        String current = input;
-        current = PEM_PRIVATE_KEY.matcher(current).replaceAll(REDACTED);
-        current = AUTH_HEADER.matcher(current).replaceAll("$1" + REDACTED);
-        current = BEARER_OR_BASIC.matcher(current).replaceAll("$1 " + REDACTED);
-        current = URL_CREDENTIALS.matcher(current).replaceAll("$1" + REDACTED + "$2");
-        current = TOKEN_PREFIX.matcher(current).replaceAll(REDACTED);
-        current = ASSIGN_DOUBLE_QUOTED.matcher(current).replaceAll("$1" + REDACTED + "$2");
-        current = ASSIGN_SINGLE_QUOTED.matcher(current).replaceAll("$1" + REDACTED + "$2");
-        current = ASSIGN_UNQUOTED.matcher(current).replaceAll("$1" + REDACTED);
-        return new Redacted(current, !current.equals(input));
+        return new ScriptSource(null, raw);
     }
 
     private static String truncate(String text, int maxChars) {

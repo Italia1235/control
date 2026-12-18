@@ -95,6 +95,11 @@ final class GroovyDraftScanner {
             }
             return ident.equals(memberName) && staticWildcardClasses.contains(canonicalFqcn);
         }
+
+        /** True if ident may resolve to a statically imported member (explicit or via a static wildcard import). */
+        boolean mayBeStaticMember(String ident) {
+            return staticMemberByName.containsKey(ident) || !staticWildcardClasses.isEmpty();
+        }
     }
 
     record ScanResult(boolean ok, List<Token> tokens, ImportTable imports, boolean hasComments) {

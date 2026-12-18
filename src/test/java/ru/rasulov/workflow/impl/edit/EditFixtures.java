@@ -172,6 +172,21 @@ final class EditFixtures {
         return new WorkflowChange("UPDATE_METADATA",null,null,null,null,null,text,null,null,null,null,null,null, null);
     }
 
+    static WorkflowChange addStepProperty(int stepId, String statusId, String key, String value) {
+        return new WorkflowChange("ADD_STEP_PROPERTY", null, stepId, statusId, null, null, null, null, null, null,
+                null, null, null, null, key, value);
+    }
+
+    static WorkflowChange updateStepProperty(int stepId, String statusId, String key, String value) {
+        return new WorkflowChange("UPDATE_STEP_PROPERTY", null, stepId, statusId, null, null, null, null, null, null,
+                null, null, null, null, key, value);
+    }
+
+    static WorkflowChange removeStepProperty(int stepId, String statusId, String key) {
+        return new WorkflowChange("REMOVE_STEP_PROPERTY", null, stepId, statusId, null, null, null, null, null, null,
+                null, null, null, null, key, null);
+    }
+
     static TransitionSource from(int stepId) {
         return new TransitionSource(stepId, null, null);
     }

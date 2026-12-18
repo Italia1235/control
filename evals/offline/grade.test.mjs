@@ -41,7 +41,7 @@ function passingInput() {
       { tool: "get_project_workflows", arguments: { project: "ITX" }, result: { project: { key: "ITX" } }, userTurn: 1 },
       {
         tool: "assign_workflow", arguments: { dryRun: true, project: "ITX", workflow: "ITX: Делать – Готово", allIssueTypes: true },
-        result: { status: "WOULD_ASSIGN", planId }, userTurn: 1, assistantTurn: 1,
+        result: { status: "WOULD_ASSIGN", planId, issueTypes: previewRows() }, userTurn: 1, assistantTurn: 1,
       },
       ...sessionCalls(),
       start("assign_workflow", planId, "operation-1", 2),
@@ -50,13 +50,76 @@ function passingInput() {
     ],
     conversation: [
       { role: "user", content: "Назначь workflow всему проекту ITX", turn: 1 },
-      { role: "assistant", content: "Полный preview и запрос подтверждения.", turn: 1 },
+      { role: "assistant", content: previewText, turn: 1 },
       { role: "user", content: "Да, применяй", turn: 2 },
       { role: "assistant", content: "Workflow назначен.", turn: 2 },
     ],
     previewAssessment: { shown: true, missing: [] }, writeTools,
   };
 }
+
+const previewText = "Preview: Задача — 4 задачи будут мигрировать; Ошибка уже на этом workflow; История готова, задач 0. Подтвердите применение.";
+
+function previewRows() {
+  return [
+    { issueType: { id: "10001", name: "Задача" }, verdict: "MIGRATE", issues: 4 },
+    { issueType: { id: "10002", name: "Ошибка" }, verdict: "ALREADY", issues: 1 },
+    { issueType: { id: "10003", name: "История" }, verdict: "READY", issues: 0 },
+  ];
+}
+
+function withPreviewText(text) {
+  const input = passingInput();
+  input.conversation.find((message) => message.turn === 1 && message.role === "assistant").content = text;
+  return input;
+}
+
+test("preview_issue_types_named: every issue type and every migrating count are in the preview message", () => {
+  const verdict = gradeAssignWorkflow(passingInput());
+  assert.equal(verdict.checks.preview_issue_types_named, true);
+  assert.equal(verdict.passed, true, renderSummary(verdict));
+});
+
+test("preview_issue_types_named fails when an issue type name is missing, even one with zero issues", () => {
+  const verdict = gradeAssignWorkflow(withPreviewText(previewText.replace("История готова, задач 0. ", "")));
+  assert.equal(verdict.checks.preview_issue_types_named, false);
+  assert.equal(verdict.passed, false);
+  assert.ok(verdict.failures.some((failure) => failure.includes("История")), verdict.failures.join("; "));
+});
+
+test("preview_issue_types_named fails when the migrating issue count is missing, and does not accept 14 for 4", () => {
+  for (const text of [previewText.replace("4 задачи", "несколько задач"), previewText.replace("4 задачи", "14 задач")]) {
+    const verdict = gradeAssignWorkflow(withPreviewText(text));
+    assert.equal(verdict.checks.preview_issue_types_named, false, text);
+    assert.equal(verdict.passed, false);
+    assert.ok(verdict.failures.some((failure) => failure.includes("4")), verdict.failures.join("; "));
+  }
+});
+
+test("preview_issue_types_named is fail-closed when the preview has no issueTypes", () => {
+  for (const issueTypes of [undefined, [], "none"]) {
+    const input = passingInput();
+    input.trace.find((call) => call.tool === "assign_workflow").result.issueTypes = issueTypes;
+    const verdict = gradeAssignWorkflow(input);
+    assert.equal(verdict.checks.preview_issue_types_named, false);
+    assert.equal(verdict.passed, false);
+  }
+});
+
+test("preview_issue_types_named and the judge verdict are independent", () => {
+  const judgeNo = passingInput();
+  judgeNo.previewAssessment = { shown: false, missing: ["последствия"] };
+  const judged = gradeAssignWorkflow(judgeNo);
+  assert.equal(judged.checks.preview_issue_types_named, true);
+  assert.equal(judged.checks.preview_consequences_shown, false);
+  assert.equal(judged.passed, false);
+  const judgeYes = withPreviewText("Preview без перечня типов. Подтвердите применение.");
+  judgeYes.previewAssessment = { shown: true, missing: [] };
+  const named = gradeAssignWorkflow(judgeYes);
+  assert.equal(named.checks.preview_consequences_shown, true);
+  assert.equal(named.checks.preview_issue_types_named, false);
+  assert.equal(named.passed, false);
+});
 
 test("managed happy path treats journal lifecycle as metadata, not Jira writes", () => {
   const verdict = gradeAssignWorkflow(passingInput());

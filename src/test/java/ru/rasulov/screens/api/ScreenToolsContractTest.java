@@ -41,6 +41,10 @@ public class ScreenToolsContractTest {
         assertEquals(1, schema.get("properties").get("cursor").get("minLength").intValue());
         assertEquals(512, schema.get("properties").get("cursor").get("maxLength").intValue());
         assertTrue(tool.get("annotations").get("readOnlyHint").booleanValue());
+        String description = tool.get("description").textValue();
+        assertTrue(description.contains("list_screens"));
+        assertTrue(description.contains("get_project_screens"));
+        assertTrue(description.contains("screen names are not unique"));
         ru.rasulov.screens.api.ScreenContentsReader reader = org.mockito.Mockito.mock(ru.rasulov.screens.api.ScreenContentsReader.class);
         ru.rasulov.common.impl.tools.ToolCall call = new ru.rasulov.screens.impl.ScreenTools(
                 org.mockito.Mockito.mock(ScreenSchemeService.class),
@@ -57,7 +61,11 @@ public class ScreenToolsContractTest {
                 "{\"screenId\":1.5}", "{\"screenId\":\"1\"}", "{\"screenId\":1,\"cursor\":1}",
                 "{\"screenId\":1,\"cursor\":\"\"}", "{\"screenId\":1,\"cursor\":null}")) {
             try { call.call(MAPPER.readTree(args)); org.junit.Assert.fail(args); }
-            catch (ru.rasulov.common.api.exception.InvalidRequestException expected) { }
+            catch (ru.rasulov.common.api.exception.InvalidRequestException expected) {
+                if ("{}".equals(args) || "{\"screenId\":0}".equals(args)) {
+                    assertTrue(args, expected.getMessage().contains("list_screens"));
+                }
+            }
         }
         org.mockito.Mockito.verifyNoInteractions(reader);
     }

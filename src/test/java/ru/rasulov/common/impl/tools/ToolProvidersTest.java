@@ -85,7 +85,7 @@ public class ToolProvidersTest {
                         mock(ru.rasulov.workflow.api.StatusUpdater.class),
                         mock(ru.rasulov.workflow.api.WorkflowCopier.class),
                         mock(ru.rasulov.workflow.api.WorkflowValidatorReader.class),
-                        mock(ru.rasulov.workflow.api.WorkflowConditionReader.class), mock(ru.rasulov.workflow.api.WorkflowPostFunctionReader.class)),
+                        mock(ru.rasulov.workflow.api.WorkflowConditionReader.class), mock(ru.rasulov.workflow.api.WorkflowPostFunctionReader.class), mock(ru.rasulov.workflow.api.WorkflowStatusMigrator.class)),
                 new IssueTypeTools(issueTypes, issueTypeCreator),
                 new ScreenTools(screenSchemes, standaloneScreenCreator, operationAssigner,
                         mock(ru.rasulov.screens.api.ScreenContentsReader.class), fieldRemover, fieldMover, mappingEditor, operationEditor,

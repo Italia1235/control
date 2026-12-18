@@ -24,6 +24,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.mock;
@@ -33,6 +35,7 @@ public class DraftVerifierTest {
     private static final String TOOL = "check_scriptrunner_draft";
     private static final String JIRA = "10.3.24";
     private static final String SR = "9.47.0";
+    private static final String POST_FUNCTION_SR = "9.46.0";
     private static final List<String> CONCRETE_KINDS = List.of(
             "listener", "post_function", "validator", "condition",
             "behaviour", "scheduled_job", "script_field", "jql_function",
@@ -43,7 +46,7 @@ public class DraftVerifierTest {
             new KnowledgeTools.Instance(JIRA, new KnowledgeTools.ScriptRunner(true, true, SR)));
 
     private McpServer newServer() {
-        KnowledgeTools tools = new KnowledgeTools(instance::get, corpus);
+        KnowledgeTools tools = KnowledgeToolsTest.offlineTools(instance::get, corpus);
         return new McpServer(mock(AdministratorGuard.class), new ToolCatalog(mock(PluginAccessor.class)),
                 new ToolRegistry(List.of(tools)));
     }
@@ -172,6 +175,7 @@ public class DraftVerifierTest {
         assertTrue(annotations.path("readOnlyHint").asBoolean(false));
         assertFalse(annotations.path("destructiveHint").asBoolean(true));
         assertTrue(annotations.path("idempotentHint").asBoolean(false));
+        assertFalse(new ToolCatalog(mock(PluginAccessor.class)).isDomainMutation(TOOL));
         assertFalse(annotations.path("openWorldHint").asBoolean(true));
 
         JsonNode schema = tool.path("inputSchema");
@@ -194,6 +198,9 @@ public class DraftVerifierTest {
     public void ac1_validationRejectionsAndOrderAndBoundaries() throws Exception {
         McpServer server = newServer();
 
+        fail(server, req("console", "return 1").put("draftId", " "), "draftId");
+        fail(server, req("console", "return 1").put("taskSummary", "x".repeat(513)), "taskSummary");
+        ok(server, req("console", "return 1").put("draftId", "block-1").put("taskSummary", "Цель"));
         // select and unknown kind -> KIND_NOT_SUPPORTED (checked before kbVersion)
         ObjectNode selectReq = req("select", "def x = 1");
         selectReq.put("kbVersion", "stale-version");
@@ -426,13 +433,15 @@ public class DraftVerifierTest {
                 + "import com.atlassian.jira.component.ComponentAccessor\n"
                 + "ComponentAccessor.userManager.getUserByName('admin')";
         assertExactResult(ok(server, req("console", adjacentReal)),
-                "CHECKED", List.of(), List.of(ExpectedFinding.of("HARDCODED_ADMIN")), List.of(), NC_CONSOLE);
+                "CHECKED", List.of(ExpectedFinding.withFix("PREFER_HAPI", "reference.matrix.hapi-boundary")),
+                List.of(ExpectedFinding.of("HARDCODED_ADMIN")), List.of(), NC_CONSOLE);
 
         // GString nested code inside ${...} IS scanned as code
         String gstringNested = "import com.atlassian.jira.component.ComponentAccessor\n"
                 + "def msg = \"u=${ComponentAccessor.userManager.getUserByName('admin')}\"";
         assertExactResult(ok(server, req("console", gstringNested)),
-                "CHECKED", List.of(), List.of(ExpectedFinding.of("HARDCODED_ADMIN")), List.of(), NC_CONSOLE);
+                "CHECKED", List.of(ExpectedFinding.withFix("PREFER_HAPI", "reference.matrix.hapi-boundary")),
+                List.of(ExpectedFinding.of("HARDCODED_ADMIN")), List.of(), NC_CONSOLE);
 
         // Unclosed string/comment/delimiters -> UNPARSEABLE clears ALL findings including config-only, preserves notCheckable
         ObjectNode unpWithConfig = req("listener", "def s = 'unclosed");
@@ -572,7 +581,8 @@ public class DraftVerifierTest {
                 + "  issue.addWatcher(login)\n"
                 + "}";
         assertExactResult(ok(server, req("listener", replay03)), "CHECKED",
-                List.of(), List.of(ExpectedFinding.of("INDEPENDENT_EFFECT_GUARD")), List.of(), NC_LISTENER);
+                List.of(ExpectedFinding.withFix("PREFER_HAPI", "reference.matrix.hapi-boundary")),
+                List.of(ExpectedFinding.of("INDEPENDENT_EFFECT_GUARD")), List.of(), NC_LISTENER);
     }
 
     @Test
@@ -584,7 +594,8 @@ public class DraftVerifierTest {
                 + "def u = ComponentAccessor.jiraAuthenticationContext.loggedInUser\n"
                 + "return 1";
         assertExactResult(ok(server, req("script_field", viewerSrc)), "CHECKED",
-                List.of(ExpectedFinding.of("VIEWER_SENSITIVE_CACHED_FIELD")), List.of(), List.of(), NC_SCRIPT_FIELD);
+                List.of(ExpectedFinding.of("VIEWER_SENSITIVE_CACHED_FIELD"),
+                        ExpectedFinding.withFix("PREFER_HAPI", "reference.matrix.hapi-boundary")), List.of(), List.of(), NC_SCRIPT_FIELD);
 
         // Paired regression: if (hidden) return null BEFORE enableCache = { -> false } -> ERROR
         String returnBeforeDisable = "if (hidden) return null\n"
@@ -623,13 +634,13 @@ public class DraftVerifierTest {
         assertExactResult(ok(server, req("condition", "issue.update { setSummary('x') }")), "CHECKED",
                 List.of(ExpectedFinding.of("WRITE_IN_READONLY_KIND")), List.of(), List.of(), NC_VAL_COND);
         assertExactResult(ok(server, req("validator", "def issue = myObj; issue.update { }")), "CHECKED",
-                List.of(), List.of(), List.of(), NC_VAL_COND);
+                List.of(ExpectedFinding.withFix("UNKNOWN_BINDING", "contract.validator")), List.of(), List.of(), NC_VAL_COND);
 
         // SELF_UPDATE_OR_TRANSITION & SET_AFTER_SAVE
         assertExactResult(ok(server, req("post_function", "issue.update { setSummary('x') }")), "CHECKED",
                 List.of(ExpectedFinding.of("SELF_UPDATE_OR_TRANSITION")), List.of(), List.of(), NC_PF);
         assertExactResult(ok(server, req("post_function", "parent.update { setSummary('x') }")), "CHECKED",
-                List.of(), List.of(), List.of(), NC_PF);
+                List.of(ExpectedFinding.withFix("UNKNOWN_BINDING", "contract.post-function")), List.of(), List.of(), NC_PF);
 
         ObjectNode pfAfter = req("post_function", "issue.set { setDueDate(now) }");
         pfAfter.putObject("config").put("position", "after_save");
@@ -767,9 +778,9 @@ public class DraftVerifierTest {
 
         // R06: local `def issue` without initializer followed by newline vs semicolon both shadow binding
         assertExactResult(ok(server, req("validator", "def issue\nissue = local\nissue.update { }")), "CHECKED",
-                List.of(), List.of(), List.of(), NC_VAL_COND);
+                List.of(ExpectedFinding.withFix("UNKNOWN_BINDING", "contract.validator")), List.of(), List.of(), NC_VAL_COND);
         assertExactResult(ok(server, req("validator", "def issue; issue = local; issue.update { }")), "CHECKED",
-                List.of(), List.of(), List.of(), NC_VAL_COND);
+                List.of(ExpectedFinding.withFix("UNKNOWN_BINDING", "contract.validator")), List.of(), List.of(), NC_VAL_COND);
 
         // R07: HAPI classes require explicit canonical import, alias, or FQCN (not bare name or foreign class)
         assertExactResult(ok(server, req("console", "Users.runAs('admin') { }")), "CHECKED",
@@ -923,5 +934,222 @@ public class DraftVerifierTest {
         assertExactResult(ok(server, req("console", dialogSr1Console)), "CHECKED",
                 List.of(ExpectedFinding.of("COMMENTS_IN_SOURCE"), ExpectedFinding.of("STDOUT_PRINT")),
                 List.of(), List.of(), NC_CONSOLE);
+    }
+
+    @Test
+    public void dialog151226_issueServiceAssignmentRequiresHapi() throws Exception {
+        McpServer server = newServer();
+        String issueService = String.join("\n",
+                "import com.atlassian.jira.component.ComponentAccessor",
+                "import com.atlassian.jira.event.issue.IssueEvent",
+                "import com.atlassian.jira.event.type.EventType",
+                "if (!(event instanceof IssueEvent) || event.eventTypeId != EventType.ISSUE_CREATED_ID) return",
+                "if (event.issue.projectObject.key != 'SA') return",
+                "def actor = event.user",
+                "if (!actor) return",
+                "def issueService = ComponentAccessor.issueService",
+                "def readResult = issueService.getIssue(actor, event.issue.id)",
+                "if (!readResult.valid) return",
+                "def issue = readResult.issue",
+                "if (issue.assignee != null) return",
+                "def lead = issue.projectObject.projectLead",
+                "if (!lead?.active) return",
+                "def validation = issueService.validateAssign(actor, issue.id, lead.key)",
+                "if (!validation.valid) return",
+                "issueService.assign(actor, validation)");
+        JsonNode rejected = ok(server, req("listener", issueService));
+        assertEquals(rejected.toString(), 1, rejected.path("errors").size());
+        JsonNode error = rejected.at("/errors/0");
+        assertEquals("PREFER_HAPI", error.path("ruleId").asText());
+        assertEquals("reference.matrix.hapi-boundary", error.path("fixCardId").asText());
+        assertTrue(error.toString(), error.path("message").asText().contains("Issues.getByKey")
+                && error.path("message").asText().contains("setAssignee"));
+
+        String hapi = String.join("\n",
+                "import com.adaptavist.hapi.jira.issues.Issues",
+                "import com.adaptavist.hapi.jira.users.Users",
+                "import com.atlassian.jira.event.issue.IssueEvent",
+                "import com.atlassian.jira.event.type.EventType",
+                "if (!(event instanceof IssueEvent) || event.eventTypeId != EventType.ISSUE_CREATED_ID) return",
+                "if (event.issue.projectObject.key != 'SA' || !event.user) return",
+                "Users.runAs(event.user.name) {",
+                "    def issue = Issues.getByKey(event.issue.key)",
+                "    def lead = issue.projectObject.projectLead",
+                "    if (issue.assignee || !lead?.active) return",
+                "    issue.update { setAssignee(lead) }",
+                "}");
+        JsonNode accepted = ok(server, req("listener", hapi));
+        assertEquals(accepted.toString(), 0, accepted.path("errors").size());
+        assertFalse(accepted.toString(), accepted.path("warnings").toString().contains("PREFER_HAPI"));
+
+        String typedService = String.join("\n",
+                "import com.atlassian.jira.bc.issue.IssueService",
+                "import com.atlassian.jira.component.ComponentAccessor",
+                "IssueService service = ComponentAccessor.getComponent(IssueService)",
+                "def result = service.getIssue(event.user, event.issue.id)");
+        JsonNode typed = ok(server, req("listener", typedService));
+        assertTrue(typed.toString(), typed.toString().contains("PREFER_HAPI"));
+    }
+
+    @Test
+    public void dialog101226_unknownBindingAndPreferHapi() throws Exception {
+        McpServer server = newServer();
+        ExpectedFinding unknownPf = ExpectedFinding.withFix("UNKNOWN_BINDING", "contract.post-function");
+        ExpectedFinding preferHapi = ExpectedFinding.withFix("PREFER_HAPI", "reference.matrix.hapi-boundary");
+
+        String hapiWithField = String.join("\n",
+                "import com.atlassian.jira.user.ApplicationUser",
+                "final Long fieldId = field as Long",
+                "def value = issue.getCustomFieldValue(fieldId) as ApplicationUser",
+                "if (!value) return",
+                "issue.set { setAssignee(value) }");
+        assertExactResult(ok(server, req("post_function", hapiWithField)), "CHECKED",
+                List.of(unknownPf), List.of(), List.of(), NC_PF);
+
+        String componentAccessorWithField = String.join("\n",
+                "import com.atlassian.jira.component.ComponentAccessor",
+                "import com.atlassian.jira.user.ApplicationUser",
+                "def customField = ComponentAccessor.customFieldManager.getCustomFieldObject(field as String)",
+                "if (!customField) return",
+                "def value = issue.getCustomFieldValue(customField) as ApplicationUser",
+                "if (!value) return",
+                "issue.setAssignee(value)");
+        assertExactResult(ok(server, req("post_function", componentAccessorWithField)), "CHECKED",
+                List.of(unknownPf), List.of(preferHapi), List.of(), NC_PF);
+
+        String strippedPrefix = String.join("\n",
+                "import com.atlassian.jira.user.ApplicationUser",
+                "final String rawField = field as String",
+                "final Long fieldId = (rawField.startsWith('customfield_') ? rawField.substring('customfield_'.length()) : rawField) as Long",
+                "def value = issue.getCustomFieldValue(fieldId) as ApplicationUser",
+                "if (!value) return",
+                "issue.set {",
+                "    setAssignee(value)",
+                "}");
+        JsonNode stripped = ok(server, req("post_function", strippedPrefix));
+        assertExactResult(stripped, "CHECKED", List.of(unknownPf), List.of(), List.of(), NC_PF);
+        assertTrue(stripped.toString(), stripped.path("errors").get(0).path("message").asText().contains(": field."));
+
+        String literalId = String.join("\n",
+                "import com.atlassian.jira.user.ApplicationUser",
+                "final Long testerFieldId = 10220L",
+                "def tester = issue.getCustomFieldValue(testerFieldId) as ApplicationUser",
+                "if (!tester) return",
+                "issue.set {",
+                "    setAssignee(tester)",
+                "}");
+        assertExactResult(ok(server, req("post_function", literalId)), "CHECKED",
+                List.of(), List.of(), List.of(ExpectedFinding.of("LITERAL_JIRA_ID")), NC_PF);
+
+        String scopes = String.join("\n",
+                "import static java.lang.Math.max",
+                "final Map<String, List<String>> byKey = [a: ['x']]",
+                "def (left, right) = [1, 2]",
+                "for (String key in byKey.keySet()) { log.info(key + left + max(left, right)) }",
+                "try { issue.summary } catch (Exception e) { log.warn(e.message) }",
+                "def total(int a) { a + 1 }",
+                "passesCondition = byKey.isEmpty() && java.time.LocalDate.now() != null && total(right) > 0",
+                "issue.labels.each { label -> log.info(label.label + undeclaredInsideClosure) }");
+        assertExactResult(ok(server, req("condition", scopes)), "CHECKED", List.of(),
+                List.of(ExpectedFinding.of("LOOP_NOT_EACH")), List.of(), NC_VAL_COND);
+        assertExactResult(ok(server, req("validator", "if (originalIssue && issue.summary != target) { return }")), "CHECKED",
+                List.of(ExpectedFinding.withFix("UNKNOWN_BINDING", "contract.validator")), List.of(), List.of(), NC_VAL_COND);
+        assertExactResult(ok(server, req("console", "def x = field as Long")), "CHECKED",
+                List.of(), List.of(), List.of(), NC_CONSOLE);
+
+        String optionsScenario = String.join("\n",
+                "import com.atlassian.jira.component.ComponentAccessor",
+                "def cf = ComponentAccessor.customFieldManager.getCustomFieldObject(10100L)",
+                "def options = ComponentAccessor.optionsManager.getOptions(cf.getRelevantConfig(issue))");
+        assertExactResult(ok(server, req("post_function", optionsScenario)), "CHECKED",
+                List.of(), List.of(), List.of(), NC_PF);
+        assertExactResult(ok(server, req("listener", "import com.atlassian.jira.component.ComponentAccessor\n"
+                        + "def u = ComponentAccessor.jiraAuthenticationContext.loggedInUser\n"
+                        + "ComponentAccessor.issueManager.updateIssue(u, event.issue, null, false)")), "CHECKED",
+                List.of(preferHapi), List.of(preferHapi), List.of(), NC_LISTENER);
+    }
+
+    @Test
+    public void dialog151226_hapiAliasesAndValidationFallback() throws Exception {
+        McpServer server = newServer();
+        ExpectedFinding hapi = ExpectedFinding.withFix("PREFER_HAPI", "reference.matrix.hapi-boundary");
+        String ca = "import com.atlassian.jira.component.ComponentAccessor as CA\n";
+        for (String source : List.of(
+                "def auth = CA.getJiraAuthenticationContext(); return auth.loggedInUser",
+                "import com.atlassian.jira.bc.issue.search.SearchService\n"
+                        + "def ss = CA.getComponent(SearchService); ss.search(user, query, pager)",
+                "def im = CA.issueManager; return im.getIssueByCurrentKey(key).summary",
+                "def im = CA.getIssueManager(); def found = im.getIssueObject(id); return found.key",
+                "def om = CA.optionsManager; issue.setCustomFieldValue(cf, om.findByOptionId(optionId))",
+                "def om = CA.optionsManager; def opt = om.getOptions(config).find { it.optionId == optionId }\n"
+                        + "issue.setCustomFieldValue(cf, opt)")) {
+            assertExactResult(ok(server, req("console", ca + source)), "CHECKED",
+                    List.of(hapi), List.of(), List.of(), NC_CONSOLE);
+        }
+        for (String source : List.of(
+                "def im = CA.issueManager; items.each { im.updateIssue(Users.loggedInUser, it, null, false) }",
+                "def cfm = CA.customFieldManager; def cf = cfm.getCustomFieldObject(id); cf.updateValue(null, issue, change, holder)",
+                "def im = CA.issueManager; def mutable = im.getIssueObject(id); mutable.setSummary(value)\n"
+                        + "im.updateIssue(Users.loggedInUser, mutable, null, false)")) {
+            assertExactResult(ok(server, req("console", ca + source)), "CHECKED",
+                    List.of(), List.of(hapi), List.of(), NC_CONSOLE);
+        }
+        assertExactResult(ok(server, req("console", ca + "def im = CA.issueManager\n"
+                + "items.each { im -> im.updateIssue(a,b,c,d) }\nim = other\nim.getIssueObject(id)\n"
+                + "def om = CA.optionsManager; return om.getOptions(config).find { it.optionId == id }")),
+                "CHECKED", List.of(), List.of(), List.of(), NC_CONSOLE);
+    }
+
+    @Test
+    public void loopsMustUseEach() throws Exception {
+        McpServer server = newServer();
+        List<ExpectedFinding> loop = List.of(ExpectedFinding.of("LOOP_NOT_EACH"));
+        for (String source : List.of(
+                "for (def x in [1, 2]) { log.info(\"${x}\") }",
+                "for (int i = 0; i < 3; i++) { log.info(\"${i}\") }",
+                "def it = [1].iterator()\nwhile (it.hasNext()) { log.info(\"${it.next()}\") }",
+                "int i = 0\ndo { i++ } while (i < 3)\nfor (def x : [1]) { log.info(\"${x}\") }")) {
+            assertExactResult(ok(server, req("console", source)), "CHECKED", List.of(), loop, List.of(), NC_CONSOLE);
+        }
+        String clean = String.join("\n",
+                "def m = [for: 1, while: 2]",
+                "def s = 'for (x in y) while (true)'",
+                "def lines = []",
+                "[1, 2].take(1).each { if (it > 1) return; lines << \"${it}\" }",
+                "return lines.join(s) + m");
+        assertExactResult(ok(server, req("console", clean)), "CHECKED", List.of(), List.of(), List.of(), NC_CONSOLE);
+    }
+
+    @Test
+    public void knowledgeBaseWorkflowExamplesHaveNoUnknownBindings() {
+        Pattern groovyBlock = Pattern.compile("```groovy\\n(.*?)```", Pattern.DOTALL);
+        int checked = 0;
+        for (KnowledgeCorpus.Card card : corpus.cards()) {
+            for (String kind : List.of("post_function", "validator", "condition")) {
+                if (!"contract".equals(card.text().type()) || !card.kinds().contains(kind)) continue;
+                Matcher m = groovyBlock.matcher(card.text().body());
+                while (m.find()) {
+                    DraftVerifier.Result result = DraftVerifier.verify(kind, m.group(1), null, id -> true);
+                    assertTrue(card.text().id() + " / " + kind + ": " + result.errors(),
+                            result.errors().stream().noneMatch(f -> f.ruleId().equals("UNKNOWN_BINDING")));
+                    checked++;
+                }
+            }
+        }
+        assertTrue("no workflow KB examples found", checked > 0);
+    }
+
+    @Test
+    public void assignFromUserFieldRecipePassesDraftCheck() throws Exception {
+        String id = "recipe.field.assign-from-user-field";
+        var target = new KnowledgeCorpus.Target(JIRA, POST_FUNCTION_SR);
+        var card = corpus.resolve("post_function", target, List.of(id)).get(0).text();
+        var blocks = ScriptRunnerCorpusCompileSupport.extractGroovyBlocks(id, card.type(), card.body());
+        assertEquals("Expected one Groovy example in " + id, 1, blocks.size());
+
+        JsonNode result = ok(newServer(), withTarget(req("post_function", blocks.get(0).code()),
+                target.jira(), target.scriptRunner()));
+        assertEquals("CHECKED", result.path("status").asText());
+        assertFindingArray("errors", result.get("errors"), List.of());
     }
 }

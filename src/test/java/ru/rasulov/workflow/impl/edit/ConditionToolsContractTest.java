@@ -69,11 +69,11 @@ public class ConditionToolsContractTest {
         JsonNode item = conditions.path("properties").path("rules").path("items");
         assertFalse(item.get("additionalProperties").booleanValue());
         assertEquals(set("template", "parameters"), strings(item.get("required")));
-        assertEquals("[\"group\",\"project_role\",\"only_reporter\",\"only_assignee\",\"hide_transition\",\"users\",\"user_in_fields\"]",
+        assertEquals("[\"group\",\"project_role\",\"only_reporter\",\"only_assignee\",\"hide_transition\",\"users\",\"user_in_fields\",\"previous_status\"]",
                 item.path("properties").path("template").path("enum").toString());
         JsonNode parameters = item.path("properties").path("parameters");
         assertFalse(parameters.get("additionalProperties").booleanValue());
-        assertEquals(set("group", "roles", "invert", "userKeys", "fieldIds"), names(parameters.get("properties")));
+        assertEquals(set("group", "roles", "invert", "userKeys", "fieldIds", "statusId", "mode"), names(parameters.get("properties")));
         String conditionText = parameters.path("description").textValue();
         assertTrue(conditionText, conditionText.contains("group") && conditionText.contains("project_role"));
         assertEquals(1, parameters.path("properties").path("group").path("minLength").intValue());
@@ -95,7 +95,7 @@ public class ConditionToolsContractTest {
                 mock(WorkflowStatusReader.class), mock(WorkflowAssigner.class), mock(WorkflowCloner.class),
                 mock(WorkflowDraftPublisher.class), mock(WorkflowReader.class),
                 mock(WorkflowRenamer.class), mock(StatusUpdater.class), mock(WorkflowCopier.class),
-                mock(WorkflowValidatorReader.class), reader, mock(WorkflowPostFunctionReader.class))));
+                mock(WorkflowValidatorReader.class), reader, mock(WorkflowPostFunctionReader.class), mock(ru.rasulov.workflow.api.WorkflowStatusMigrator.class))));
         registry.find("get_workflow_conditions").call(MAPPER.readTree("{\"workflow\":\"W\",\"version\":\"DRAFT\"}"));
         verify(reader).read("W", "DRAFT");
         registry.find("configure_workflow").call(MAPPER.readTree(REQUEST));
@@ -178,7 +178,9 @@ public class ConditionToolsContractTest {
         JsonNode json = MAPPER.readTree(GETTER_BLIND.writeValueAsString(view));
         assertEquals(set("workflow", "version", "revision", "scriptRunner", "otherDetailsTruncated", "transitions"), names(json));
         assertEquals(set("installed", "enabled", "version", "supported", "reason"), names(json.get("scriptRunner")));
-        assertEquals(set("actionId", "name", "root"), names(json.get("transitions").get(0)));
+        assertEquals(set("actionId", "name", "root", "expression"), names(json.get("transitions").get(0)));
+        assertEquals("(group \"g\" AND NOT project_role [10101] AND OTHER)", json.get("transitions").get(0).get("expression").textValue());
+        assertTrue(json.get("transitions").get(1).get("expression").isNull());
         Set<String> keys = set("position", "path", "fingerprint", "kind", "operator", "children", "group", "roleIds", "roles", "inverted", "type", "className", "cannedScript");
         JsonNode tree = json.get("transitions").get(0).get("root");
         assertEquals(keys, names(tree));
@@ -187,6 +189,59 @@ public class ConditionToolsContractTest {
         assertTrue(tree.get("children").get(0).get("roles").isNull());
         assertTrue(json.get("transitions").get(1).get("root").isNull());
     }
+    private static final String TREE_REQUEST = "{\"dryRun\":true,\"existing\":{\"workflow\":\"W\",\"version\":\"ACTIVE\",\"expectedRevision\":\"r\"},\"transitionRules\":[{\"actionId\":21,"
+            + "\"conditionTree\":{\"nodes\":[{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"},{\"parent\":1,\"kind\":\"GROUP\",\"operator\":\"OR\"},"
+            + "{\"parent\":2,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}},"
+            + "{\"parent\":2,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"A\"]}},"
+            + "{\"parent\":1,\"kind\":\"KEEP\",\"source\":{\"path\":[2],\"expectedFingerprint\":\"" + "b".repeat(64) + "\"}}]}}]}";
+
+    @Test public void providerRoutesAConditionTreeAndAStoredPreviewKeepsItUnchanged() throws Exception {
+        WorkflowConfigurer configurer = mock(WorkflowConfigurer.class);
+        when(configurer.configure(any())).thenReturn(ConfigureWorkflowResponse.stale());
+        ToolRegistry registry = new ToolRegistry(Collections.singletonList(new WorkflowTools(configurer,
+                mock(WorkflowStatusReader.class), mock(WorkflowAssigner.class), mock(WorkflowCloner.class),
+                mock(WorkflowDraftPublisher.class), mock(WorkflowReader.class),
+                mock(WorkflowRenamer.class), mock(StatusUpdater.class), mock(WorkflowCopier.class),
+                mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class), mock(ru.rasulov.workflow.api.WorkflowStatusMigrator.class))));
+
+        registry.find("configure_workflow").call(MAPPER.readTree(TREE_REQUEST));
+
+        org.mockito.ArgumentCaptor<ConfigureWorkflowRequest> sent = org.mockito.ArgumentCaptor.forClass(ConfigureWorkflowRequest.class);
+        verify(configurer).configure(sent.capture());
+        ConfigureWorkflowRequest.ConditionTree tree = sent.getValue().transitionRules().get(0).conditionTree();
+        assertEquals(5, tree.nodes().size());
+        assertEquals(Integer.valueOf(0), tree.nodes().get(0).parent());
+        assertEquals("OR", tree.nodes().get(1).operator());
+        assertEquals(Arrays.asList("A"), tree.nodes().get(3).parameters().roles());
+        assertEquals(Arrays.asList(2), tree.nodes().get(4).source().path());
+        assertEquals("b".repeat(64), tree.nodes().get(4).source().expectedFingerprint());
+        assertNull(sent.getValue().transitionRules().get(0).addConditions());
+
+        ConfigureWorkflowRequest request = RequestBodies.parse(TREE_REQUEST, ConfigureWorkflowRequest.class);
+        ActionPlanCodec codec = new ActionPlanCodec();
+        ConfigureWorkflowRequest again = codec.mode(codec.request(request), true, ConfigureWorkflowRequest.class);
+        assertEquals(codec.request(request), codec.request(again));
+        assertEquals(tree, again.transitionRules().get(0).conditionTree());
+        assertEquals(MAPPER.readTree(TREE_REQUEST), MAPPER.readTree(GETTER_BLIND.writeValueAsString(request)));
+    }
+
+    @Test public void aConditionTreeWithUnknownKeysWrongTypesOrNullsIsRefusedBeforeAnyPlan() {
+        List<String> bad = new ArrayList<>();
+        bad.add(TREE_REQUEST.replace("\"conditionTree\":{", "\"conditionTree\":{\"script\":\"x\","));
+        bad.add(TREE_REQUEST.replace("\"kind\":\"LEAF\",\"template\":\"only_assignee\"", "\"kind\":\"LEAF\",\"className\":\"x\",\"template\":\"only_assignee\""));
+        bad.add(TREE_REQUEST.replace("\"source\":{", "\"source\":{\"functionId\":\"x\","));
+        bad.add(TREE_REQUEST.replace("\"parent\":2,\"kind\":\"LEAF\",\"template\":\"project_role\"", "\"parent\":\"2\",\"kind\":\"LEAF\",\"template\":\"project_role\""));
+        bad.add(TREE_REQUEST.replace("\"roles\":[\"A\"]", "\"roles\":[\"A\"],\"args\":{}"));
+        bad.add(TREE_REQUEST.replace("\"path\":[2]", "\"path\":[\"2\"]"));
+        bad.add(TREE_REQUEST.replace("\"nodes\":[", "\"nodes\":[null,"));
+        bad.add(TREE_REQUEST.replace("\"conditionTree\":{\"nodes\":[", "\"conditionTree\":null,\"x\":{\"nodes\":["));
+        bad.add(TREE_REQUEST.replace("\"operator\":\"OR\"", "\"operator\":null"));
+        for (String text : bad) {
+            try { RequestBodies.parse(text, ConfigureWorkflowRequest.class); fail("accepted " + text); }
+            catch (InvalidRequestException expected) { assertNotNull(expected.getMessage()); }
+        }
+    }
+
     @Test public void groupParametersRemainTypedAndOptionalRolePropertiesRemainAbsent() {
         String group = REQUEST.replace("\"project_role\"", "\"group\"").replace("\"roles\":[\"Administrators\",\"10101\"],\"invert\":true", "\"group\":\"g\"");
         ConfigureWorkflowRequest.Parameters parameters = RequestBodies.parse(group, ConfigureWorkflowRequest.class).transitionRules().get(0).addConditions().rules().get(0).parameters();

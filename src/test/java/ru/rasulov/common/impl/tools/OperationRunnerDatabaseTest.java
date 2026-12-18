@@ -64,7 +64,7 @@ public class OperationRunnerDatabaseTest {
             doAnswer(call -> { workerFinished.countDown(); return null; }).when(threadLocals).postCall(any(org.slf4j.Logger.class));
             OperationRunner runner = new OperationRunner(db.journal, db.guard, () -> registry,
                     new ToolCatalog(mock(PluginAccessor.class)), mock(JiraAuthenticationContext.class), threadLocals, db.plans,
-                    mock(ru.rasulov.common.impl.applies.ApplyJournal.class));
+                    mock(ru.rasulov.common.impl.applies.ApplyJournal.class), 100);
             try {
                 String session = db.journal.createSession("admin");
                 String set = db.journal.createChangeSet(session, "admin");

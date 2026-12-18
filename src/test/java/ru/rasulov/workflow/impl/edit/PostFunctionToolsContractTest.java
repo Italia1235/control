@@ -33,6 +33,8 @@ public class PostFunctionToolsContractTest {
     private static final String REQUEST = "{\"dryRun\":true,\"existing\":{\"workflow\":\"W\",\"version\":\"ACTIVE\",\"expectedRevision\":\"r\"},\"transitionRules\":[{\"actionId\":21,\"addPostFunctions\":["
             + "{\"template\":\"update_issue_field\",\"parameters\":{\"fieldId\":\"priority\",\"value\":\"3\"}},"
             + "{\"template\":\"assign_to_reporter\"},{\"template\":\"assign_to_current_user\",\"parameters\":{}}]}]}";
+    private static final String COPY_REQUEST = "{\"dryRun\":true,\"existing\":{\"workflow\":\"W\",\"version\":\"ACTIVE\",\"expectedRevision\":\"r\"},\"transitionRules\":[{\"actionId\":32,\"addPostFunctions\":["
+            + "{\"template\":\"copy_existing\",\"parameters\":{\"fromActionId\":31,\"position\":2,\"expectedFingerprint\":\"" + "a".repeat(64) + "\",\"argOverrides\":[{\"key\":\"field\",\"value\":\"customfield_10220\"}]}}]}]}";
     /** SHA-256 of the get_workflow description at the baseline: must remain untouched. */
     private static final Map<String, String> BASELINE = Map.of(
             "get_workflow", "69c50149a519abb4e7e24cbd3c035e69bcfcea04f5cec950cd68c67f88b24b0b");
@@ -59,6 +61,11 @@ public class PostFunctionToolsContractTest {
         ToolCatalog catalog = new ToolCatalog(mock(PluginAccessor.class));
         assertTrue(catalog.isPublished("get_workflow_postfunctions"));
         assertFalse(catalog.isDomainMutation("get_workflow_postfunctions"));
+        assertTrue("the reader describes the copy source", text.contains("copy_existing"));
+        try (InputStream in = PostFunctionToolsContractTest.class.getResourceAsStream("/llm/rules.md")) {
+            assertNotNull(in);
+            assertTrue("rules.md offers copy_existing", new String(in.readAllBytes(), StandardCharsets.UTF_8).contains("copy_existing"));
+        }
         for (Map.Entry<String, String> entry : BASELINE.entrySet()) {
             assertEquals(entry.getKey() + " description is unchanged", entry.getValue(),
                     sha256(tool(entry.getKey()).path("description").textValue()));
@@ -74,17 +81,33 @@ public class PostFunctionToolsContractTest {
         JsonNode item = functions.path("items");
         assertFalse(item.get("additionalProperties").booleanValue());
         assertEquals(Set.of("template"), strings(item.get("required")));
-        assertEquals("[\"update_issue_field\",\"assign_to_reporter\",\"assign_to_current_user\"]",
+        assertEquals("[\"update_issue_field\",\"assign_to_reporter\",\"assign_to_current_user\",\"copy_existing\"]",
                 item.path("properties").path("template").path("enum").toString());
         JsonNode parameters = item.path("properties").path("parameters");
         assertFalse(parameters.get("additionalProperties").booleanValue());
-        assertEquals(Set.of("fieldId", "value"), names(parameters.get("properties")));
+        assertEquals(Set.of("fieldId", "value", "fromActionId", "position", "expectedFingerprint", "argOverrides"), names(parameters.get("properties")));
+        JsonNode copy = parameters.path("properties");
+        assertEquals("integer", copy.path("fromActionId").path("type").textValue());
+        assertEquals(1, copy.path("fromActionId").path("minimum").intValue());
+        assertEquals(1, copy.path("position").path("minimum").intValue());
+        assertEquals(64, copy.path("expectedFingerprint").path("minLength").intValue());
+        assertEquals(64, copy.path("expectedFingerprint").path("maxLength").intValue());
+        assertFalse(copy.path("expectedFingerprint").has("pattern"));
+        JsonNode overrides = copy.path("argOverrides");
+        assertEquals("array", overrides.path("type").textValue());
+        assertEquals(12, overrides.path("maxItems").intValue());
+        JsonNode entry = overrides.path("items");
+        assertFalse(entry.get("additionalProperties").booleanValue());
+        assertEquals(Set.of("key", "value"), names(entry.get("properties")));
+        assertEquals(Set.of("key", "value"), strings(entry.get("required")));
+        assertEquals(1, entry.path("properties").path("key").path("minLength").intValue());
+        assertEquals(1000, entry.path("properties").path("value").path("maxLength").intValue());
         assertEquals("[\"priority\",\"summary\",\"description\",\"environment\"]",
                 parameters.path("properties").path("fieldId").path("enum").toString());
         assertEquals("string", parameters.path("properties").path("value").path("type").textValue());
         String text = tool("configure_workflow").path("description").textValue();
         for (String word : new String[]{"addPostFunctions", "get_workflow_postfunctions", "GenerateChangeHistoryFunction",
-                "overwritten", "resolution", "UNSUPPORTED_DESCRIPTOR"}) {
+                "overwritten", "resolution", "UNSUPPORTED_DESCRIPTOR", "copy_existing", "argOverrides", "expectedFingerprint"}) {
             assertTrue(word + " is described", text.contains(word));
         }
         assertEquals("[true]", tool("configure_workflow").path("input_schema").path("properties").path("dryRun").path("enum").toString());
@@ -98,7 +121,7 @@ public class PostFunctionToolsContractTest {
                 mock(WorkflowStatusReader.class), mock(WorkflowAssigner.class), mock(WorkflowCloner.class),
                 mock(WorkflowDraftPublisher.class), mock(WorkflowReader.class), mock(WorkflowRenamer.class),
                 mock(StatusUpdater.class), mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class),
-                mock(WorkflowConditionReader.class), reader)));
+                mock(WorkflowConditionReader.class), reader, mock(ru.rasulov.workflow.api.WorkflowStatusMigrator.class))));
         registry.find("get_workflow_postfunctions").call(MAPPER.readTree("{\"workflow\":\"W\",\"version\":\"DRAFT\"}"));
         verify(reader).read("W", "DRAFT");
         for (String bad : Arrays.asList("{\"workflow\":\"W\",\"version\":\"ACTIVE\",\"extra\":1}", "{\"workflow\":\"W\"}", "{\"version\":\"ACTIVE\"}")) {
@@ -128,6 +151,11 @@ public class PostFunctionToolsContractTest {
         assertEquals(Set.of("template", "parameters"), names(functions.get(0)));
         assertEquals(Set.of("fieldId", "value"), names(functions.get(0).get("parameters")));
         assertEquals(Set.of("template"), names(functions.get(1)));
+        ConfigureWorkflowRequest copying = RequestBodies.parse(COPY_REQUEST, ConfigureWorkflowRequest.class);
+        JsonNode copied = MAPPER.readTree(GETTER_BLIND.writeValueAsString(copying)).get("transitionRules").get(0).get("addPostFunctions").get(0).get("parameters");
+        assertEquals(Set.of("fromActionId", "position", "expectedFingerprint", "argOverrides"), names(copied));
+        assertEquals(Set.of("key", "value"), names(copied.get("argOverrides").get(0)));
+        assertEquals(codec.request(copying), codec.request(codec.mode(codec.request(copying), true, ConfigureWorkflowRequest.class)));
         assertEquals(Set.of("actionId", "addPostFunctions"), names(written.get("transitionRules").get(0)));
     }
 
@@ -146,6 +174,19 @@ public class PostFunctionToolsContractTest {
         bad.add(REQUEST.replace("\"parameters\":{}", "\"parameters\":null"));
         bad.add(REQUEST.replace("\"parameters\":{}", "\"parameters\":[]"));
         bad.add(REQUEST.replace("\"template\":\"assign_to_reporter\"", "\"template\":7"));
+        for (String key : new String[]{"\"fromActionId\":31", "\"position\":2"}) {
+            bad.add(COPY_REQUEST.replace(key, key.replace(":31", ":\"31\"").replace(":2", ":\"2\"")));
+            bad.add(COPY_REQUEST.replace(key, key.replace(":31", ":3.5").replace(":2", ":2.5")));
+        }
+        bad.add(COPY_REQUEST.replace("\"value\":\"customfield_10220\"", "\"value\":10220"));
+        bad.add(COPY_REQUEST.replace("\"value\":\"customfield_10220\"", "\"value\":null"));
+        bad.add(COPY_REQUEST.replace("\"key\":\"field\"", "\"key\":7"));
+        bad.add(COPY_REQUEST.replace("\"key\":\"field\",", ""));
+        bad.add(COPY_REQUEST.replace("\"key\":\"field\"", "\"key\":\"field\",\"extra\":\"x\""));
+        bad.add(COPY_REQUEST.replace("[{\"key\":\"field\",\"value\":\"customfield_10220\"}]", "{\"field\":\"customfield_10220\"}"));
+        bad.add(COPY_REQUEST.replace("[{\"key\":\"field\",\"value\":\"customfield_10220\"}]", "[\"field\"]"));
+        bad.add(COPY_REQUEST.replace("\"expectedFingerprint\":\"" + "a".repeat(64) + "\"", "\"expectedFingerprint\":7"));
+        bad.add(COPY_REQUEST.replace("\"argOverrides\":[", "\"extra\":1,\"argOverrides\":["));
         for (String request : bad) {
             try { RequestBodies.parse(request, ConfigureWorkflowRequest.class); fail(request); }
             catch (InvalidRequestException expected) { assertNotNull(expected.getMessage()); }

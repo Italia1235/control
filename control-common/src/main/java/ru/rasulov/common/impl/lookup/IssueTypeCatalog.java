@@ -34,9 +34,20 @@ public class IssueTypeCatalog {
                 : Math.min(limit, LookupLimits.MAX_REFERENCE_LIST_SIZE);
         List<IssueTypeResponse> matching = new ArrayList<IssueTypeResponse>();
         for (IssueType type : issueTypeManager.getIssueTypes()) {
-            if (matches(type, needle)) {
-                matching.add(new IssueTypeResponse(type.getId(), type.getName(), truncate(type.getDescription()),
-                        type.isSubTask()));
+            String id = type.getId();
+            String name = type.getName();
+            String description = type.getDescription();
+            String translatedName = type.getNameTranslation();
+            String translatedDescription = type.getDescTranslation();
+            if (needle.isEmpty() || contains(id, needle) || contains(name, needle) || contains(description, needle)
+                    || contains(translatedName, needle) || contains(translatedDescription, needle)) {
+                String originalDescription = truncate(description);
+                String localizedDescription = truncate(translatedDescription);
+                matching.add(new IssueTypeResponse(id, name, originalDescription, type.isSubTask(),
+                        translatedName == null || translatedName.isEmpty() || translatedName.equals(name)
+                                ? null : translatedName,
+                        localizedDescription.isEmpty() || localizedDescription.equals(originalDescription)
+                                ? null : localizedDescription));
             }
         }
         Collections.sort(matching, new Comparator<IssueTypeResponse>() {
@@ -50,10 +61,8 @@ public class IssueTypeCatalog {
                 matching.subList(0, Math.min(size, matching.size())));
     }
 
-    private static boolean matches(IssueType type, String needle) {
-        if (needle.isEmpty()) return true;
-        String name = type.getName() == null ? "" : type.getName().toLowerCase(Locale.ROOT);
-        return type.getId().toLowerCase(Locale.ROOT).contains(needle) || name.contains(needle);
+    private static boolean contains(String text, String needle) {
+        return text != null && text.toLowerCase(Locale.ROOT).contains(needle);
     }
 
     private static String truncate(String text) {

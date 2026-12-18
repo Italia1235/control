@@ -2,7 +2,7 @@
 
 English | [Русский](TOOLS.ru.md)
 
-The contract of each of the 57 MCP tools: inputs, results, error codes and limits. The "preview → confirmation → apply" cycle is described in the [README](README.md#how-changes-work), model behavior rules in [`rules.md`](src/main/resources/llm/rules.md), internals in [howitworks](howitworks/). They are not repeated here.
+The contract of each of the 63 MCP tools: inputs, results, error codes and limits. The "preview → confirmation → apply" cycle is described in the [README](README.md#how-changes-work), model behavior rules in [`rules.md`](src/main/resources/llm/rules.md), internals in [howitworks](howitworks/). They are not repeated here.
 
 ## General rules
 
@@ -19,7 +19,7 @@ These apply to all writing tools; the sections below name only the differences.
 ### Operations and recovery protocol
 
 - Keep the `operationId` from `start_operation`; after reconnecting, read it with `get_operation`. If the start response is lost, repeat the identical `start_operation` with the same `planId`: the existing operation is returned with `alreadyStarted:true`, and no new write begins. Exactly-once is not guaranteed: after a node failure the outcome may stay `UNKNOWN`.
-- If the start already returned a final state with a result, no extra read is needed. Otherwise `get_operation` waits up to `waitSeconds` (0–20, default 20). `QUEUED`, `RUNNING`, `CANCEL_REQUESTED` are not an outcome. Do not look up the operation or the created object by name, and do not repeat create to recover.
+- `start_operation` itself waits up to 10 seconds for the operation to finish. If the start returned a final state with a result, no extra read is needed. Otherwise `get_operation` waits up to `waitSeconds` (0–20, default 20). `QUEUED`, `RUNNING`, `CANCEL_REQUESTED` are not an outcome. Do not look up the operation or the created object by name, and do not repeat create to recover.
 - `PREVIEW_STALE` with `staleReason:EXPIRED` — the plan expired; with `NOT_FOUND` — the plan is unavailable: a new preview and a new confirmation are needed, even if the request is the same. `CONSUMED` — the plan is already bound to another tool; do not repeat the write (the same tool usually returns the existing operation).
 - A rejection for a missing or stale plan happens before the operation is created: the domain tool is not called, and there is no row in the apply log.
 
@@ -72,6 +72,24 @@ Finds active users by a non-empty `query`. Returns `username`, `displayName`, `u
 ### `list_projects`
 
 Finds projects by key or part of the name: `key`, `name`, at most `limit` (default 20) out of `total`. Issue types are included only if exactly one project is found (`issueTypesIncluded`, `issueTypesTotal`).
+
+### `get_project_roles`
+
+Reads the project roles and their actors in one project (`project` — key or numeric id).
+
+- Without `role`: all Jira project roles by name with `directUserCount` and `groupCount`.
+- With `role` (id or exact name): a page of `actors` (`USER` first, then `GROUP`, by name), `total`, `startAt` (default 0), `limit` (1–100, default 50), `nextStartAt` (`null` on the last page). `startAt`/`limit` are allowed only together with `role`.
+- Deleted users and groups — `exists:false` with empty attributes. Emails and group member lists are not returned.
+- With `user` (exact username) or `userKey` (mutually exclusive), `membership` is added: `direct`, `viaGroups`, `unresolvedGroups`, `effective` (`YES`, `NO`, or `UNKNOWN` if group membership could not be checked; with `UNKNOWN` no lack of access is claimed).
+
+### `set_project_role_actors`
+
+Grants (`ADD`) and revokes (`REMOVE`) specific actors of existing project roles in one project without replacing the whole role membership. Requires Jira administrator rights and the right to manage the project's roles — both for the preview and the apply.
+
+- Preview: `{dryRun:true, project, changes}`, 1–50 rows; each row has `action`, `role` and exactly one of `subject`, `user`, `userKey`, `group`.
+- `subject` is matched as a username, userKey and group at once; several matches — `AMBIGUOUS_SUBJECT` with `candidates` (retry with an explicit `userKey` or `group`). `ADD` of an inactive user — `INACTIVE_USER`; `REMOVE` of an inactive user or of a deleted actor still recorded in the role (`STALE_ASSIGNMENT`) is allowed. `ADD` and `REMOVE` of the same actor (`CONFLICTING_CHANGES`) or a repeated row (`DUPLICATE_CHANGE`) reject the whole preview (`ROW_ERRORS`, no plan).
+- Warnings: `GROUP_GRANT` (with `memberCount`), `ACCESS_RETAINED_VIA_GROUP`, `ACCESS_RETENTION_UNKNOWN`, `GROUP_REMOVAL_SCOPE`, `AFFECTS_INITIATOR`, `SAME_NAME_OTHER_TYPE`, `STALE_ASSIGNMENT`.
+- The apply is **not atomic**: rows are written one by one and read back; the outcome is `CHANGED`, `PARTIALLY_CHANGED`, `FAILED` or `UNKNOWN` with `confirmed` per row. A change of role membership, user or rights after the preview — `PREVIEW_STALE` (or `FORBIDDEN`) without writing. An already reached state — `NO_CHANGE`, no duplicates. Global roles, default actors, group membership and permission schemes are not changed; there is no undo.
 
 ## Fields
 
@@ -311,7 +329,7 @@ Searches the Jira screen catalog: `{"query":"comment","limit":20}`, both argumen
 
 ### `get_screen_contents`
 
-Reads one screen: `{"screenId":123}`. Take the id from `get_project_screens` or `list_screens`: screen names are not unique. Screen usage by projects is not read here.
+Reads one screen: `{"screenId":123}`. Take the id from `list_screens` (search by name, including transition screens and screens outside schemes) or `get_project_screens` (the project's screens): screen names are not unique. Screen usage by projects is not read here.
 
 - Response: `READ`, `screen {id, name, description}`, full `totalTabs`/`totalFields`, `tabs [{id, name, position, fieldCount, fields}]` in actual `position` order.
 - Field: `layoutItemId`, `fieldId`, `name`, `kind` (`SYSTEM`, `CUSTOM`, `UNKNOWN`), `position`, `shownWhenEmpty`. An unresolvable field stays in the response with `UNKNOWN` and `name:null`.
@@ -479,7 +497,7 @@ Reads one workflow version, including the built-in `jira`: `{"workflow":"<exact 
 
 Response:
 - `revision` — input for `configure_workflow.existing.expectedRevision`; covers the active version, the draft, activity and description;
-- steps: `stepId`, `statusId`, status name, category and description, `initial`;
+- steps: `stepId`, `statusId`, status name, category and description, `initial`, `properties` — step properties `{key, value, kind}` sorted by `key`, `kind`: `SYSTEM`, `EDIT_LOCK`, `PERMISSION`, `OTHER`;
 - transitions: `actionId`, `kind` (`INITIAL`, `LOCAL`, `GLOBAL`, `COMMON`), `sourceStepIds`, `targetStepIds`, `screenId`, Resolution rule (`SET`, `CLEAR`, `PRESERVE`, `UNKNOWN` with a reason), `event` — `{eventTypeId, eventTypeName}` of the standard event function of the unconditional result, or `null` (events are listed by `list_issue_events`), `unsupported` — which transition edits will be rejected;
 - `capabilities`; `consumers` — schemes (including scheme drafts), projects and issue types, full counts and lists of up to 10; `draftDiff` — active version → draft.
 
@@ -502,13 +520,25 @@ Reads the conditions of all transitions of one version: same input, `revision`, 
 - `PROJECT_ROLE` — ScriptRunner "Project role(s) condition": `roleIds[]`, `roles[{id, name}]` (`name:null` — the role does not exist), `inverted`;
 - `ONLY_REPORTER`, `ONLY_ASSIGNEE`, `HIDE_TRANSITION` — native Jira conditions without parameters;
 - `USERS` — ScriptRunner Jira user keys (`userKeys`); `USER_IN_FIELDS` — user/group field IDs (`fieldIds`). Both report `inverted`.
+- `PREVIOUS_STATUS` — the Control "Issue in previous status" condition: `statusId`, `statusName` (current name; absent if the status was deleted), `mode` (`IMMEDIATELY_PREVIOUS` | `ANY_PREVIOUS`), `inverted`. Renaming the status changes only `statusName`;
 - `OTHER` — everything else, including these conditions in another form and script conditions: `type`, `className`, `cannedScript` and bounded `details`, as in `get_workflow_validators`.
+
+`transitions[].expression` is the whole tree as one string: groups in parentheses, children joined by `AND`/`OR`, `NOT` before an inverted leaf, `OTHER@<path>` instead of an unrecognized condition; `null` without conditions. A tree with `OR` lets through a user who satisfies one branch. To change the tree use `conditionTree` in `configure_workflow`; read again after any change.
 
 Reading works without ScriptRunner. ScriptRunner conditions can be added only with the verified version (9.46.0); condition compatibility is checked separately from validators.
 
 ### `get_workflow_postfunctions`
 
 Read-only: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. Returns `revision`, `otherDetailsTruncated` and all transitions (`actionId`, `name`, transition `kind`, `hasConditionalResults`) with `postFunctions[]` of the unconditional result in descriptor order. Each function has `position` (from 1), `kind`, `className`, `cannedScript` (`null` if absent), `fingerprint` (SHA-256 of the descriptor, 64 hex), `removable` and optional `functionId`; `UPDATE_ISSUE_FIELD` also has `fieldId` and `value` (including existing Resolution writers). The other kinds are `ASSIGN_TO_REPORTER`, `ASSIGN_TO_CURRENT_USER`, `STANDARD` (Jira's own functions: create issue, update status, create comment, change history, reindex, fire event) and `OTHER` (including ScriptRunner functions) with bounded `details`, as in `get_workflow_validators`. `removable:false` — for `STANDARD`, for the Resolution writer (only `UPDATE_TRANSITION` with `resolution` changes it) and for functions of unsupported transitions (INITIAL, COMMON, duplicated, with conditional results or without an unconditional one). `(actionId, position, fingerprint)` is the address for `removePostFunctions`: read immediately before the request and again after apply. Pre-functions and conditional results are not read.
+
+### `get_script_source`
+
+Reads the source of a ScriptRunner script; administrators only. Does not run or compile Groovy and does not need ScriptRunner. Two modes, never mixed:
+
+- **File:** `{"scriptPath":"com/acme/Helper.groovy"}` — a `.groovy` or `.java` file from the ScriptRunner script roots (`<shared home>/scripts`, `<local home>/scripts` and `plugin.script.roots`); the path is relative or absolute inside a root, the first root that has the file wins. Imported classes are read with separate calls.
+- **Workflow rule:** `{"workflow","version","actionId","ruleType":"VALIDATOR"|"CONDITION"|"POST_FUNCTION","fingerprint"}` with `fingerprint` from `get_workflow_validators`/`get_workflow_conditions`/`get_workflow_postfunctions` of the same version. Returns the inline script (`origin:"INLINE"`) or the rule's file (`origin:"FILE"`).
+
+Response: `origin`, `scriptPath`, `root` (for `FILE`), `text`, `length`, `truncated` (cut to 100,000 characters), `redacted` (secrets replaced with `[REDACTED]`, heuristically). Limits: `.groovy`/`.java` only, no `..`, no paths or symlinks outside the roots, up to 4 MiB, UTF-8. Errors: `SCRIPT_ROOTS_UNAVAILABLE`, `SCRIPT_EXTENSION_NOT_ALLOWED`, `SCRIPT_PATH_OUTSIDE_ROOTS`, `SCRIPT_NOT_FOUND`, `SCRIPT_TOO_LARGE`, `SCRIPT_UNREADABLE`, `TRANSITION_NOT_FOUND`, `RULE_NOT_FOUND` (re-read `get_workflow_*`), `RULE_HAS_NO_SCRIPT`.
 
 ### `configure_workflow`
 
@@ -517,7 +547,7 @@ One edit of **one** workflow: one preview of the full change, one confirmation, 
 - `create:{name, description?, statuses, initialStatus, transitions}` — a new workflow from text or a graph image; each transition has a unique `key`.
 - `existing:{workflow, version:"ACTIVE"|"DRAFT", expectedRevision, changes?}` — an existing workflow; `expectedRevision` comes from `get_workflow`. `changes` is a strict array of 1–100; `null`, `[]`, null elements and unknown fields are rejected.
 
-Shared blocks: `newScreens:[{key, name, description?, fieldIds}]` and `transitionRules:[{transitionKey | actionId, screen?, removeValidators?, removeRequiredFields?, removeConditions?, removePostFunctions?, addValidators?, addConditions?, addPostFunctions?}]`, one block per transition. The schema is closed: unknown properties, `null` instead of blocks, and arbitrary script/class/args are not accepted. Missing or empty blocks change nothing; if nothing changes — `UNCHANGED`.
+Shared blocks: `newScreens:[{key, name, description?, fieldIds}]` and `transitionRules:[{transitionKey | actionId, screen?, removeValidators?, removeRequiredFields?, removeConditions?, removePostFunctions?, addValidators?, addConditions?, conditionTree?, addPostFunctions?}]`, one block per transition. The schema is closed: unknown properties, `null` instead of blocks, and arbitrary script/class/args are not accepted. Missing or empty blocks change nothing; if nothing changes — `UNCHANGED`.
 
 ```json
 {
@@ -548,7 +578,7 @@ Shared blocks: `newScreens:[{key, name, description?, fieldIds}]` and `transitio
 
 A taken name gives `EXISTS` only for a fully matching graph (including each transition's `view`: a screen needs `fieldscreen`) **without** rules and screens in the request; otherwise `NAME_CONFLICT`. An existing workflow is not configured through `create`.
 
-**`existing.changes` edits:** `ADD_STATUS`, `REPLACE_STATUS`, `REMOVE_STATUS`, `SET_INITIAL_STATUS`, `ADD_TRANSITION`, `UPDATE_TRANSITION`, `REMOVE_TRANSITION`, `UPDATE_METADATA`. All edits, then `transitionRules`, are applied to a copy of the descriptor and the resulting graph is checked — one diff, one fingerprint, one write. Existing ids, unnamed rules, properties and order are kept.
+**`existing.changes` edits:** `ADD_STATUS`, `REPLACE_STATUS`, `REMOVE_STATUS`, `SET_INITIAL_STATUS`, `ADD_TRANSITION`, `UPDATE_TRANSITION`, `REMOVE_TRANSITION`, `UPDATE_METADATA`, `ADD_STEP_PROPERTY`, `UPDATE_STEP_PROPERTY`, `REMOVE_STEP_PROPERTY`. All edits, then `transitionRules`, are applied to a copy of the descriptor and the resulting graph is checked — one diff, one fingerprint, one write. Existing ids, unnamed rules, properties and order are kept.
 
 - **Steps** are addressed by `stepId`. `ADD_STATUS` takes exactly one: `statusId` of an existing global status or `newStatus:{name, category, description?}`. A name match (trimmed, case-insensitive) with one status means reuse without changing the status (a mismatched category is a warning); several — `AMBIGUOUS_STATUS` with candidates; none — a global status is created. The preview distinguishes CREATE/REUSE. A status already in the workflow and duplicates are rejected.
 - `ADD_STATUS` may set a local `clientKey`. `source:{stepId | clientKey | fromAny:true}`, `targetStepId`/`targetClientKey` and the initial step may refer to a new step in the same request, in any order.
@@ -556,8 +586,9 @@ A taken name gives `EXISTS` only for a fully matching graph (including each tran
 - **Transition screen** in `changes`: `screen:{action:"SET", screenId}` or `{action:"CLEAR"}` (CLEAR removes the reference and only the `fieldscreen` view). An explicit SET/CLEAR of the same transition in both `changes` and `transitionRules` is a conflict, even with the same value.
 - **Resolution:** `resolution:{action:"SET", value}` / `{action:"CLEAR"}` / `{action:"PRESERVE"}` changes only the standard post-function for future transitions; issues are not fixed. Entering DONE requires SET; CLEAR only into non-DONE. A non-standard or conditional writer gives `UNSUPPORTED_DESCRIPTOR`. When the source or target changes, a Resolution contradiction must be resolved in the same request.
 - `UPDATE_METADATA` changes only the description.
-- **Replacing and removing statuses.** Replacing a step's status in the active version gives `MIGRATION_REQUIRED`, even without issues. Removing a step of the active version requires that no issues are in it across all the workflow's projects (checked in the preview and before publishing). References, including the initial step, are reassigned explicitly, with no cascade; the global status is not deleted. For an occupied step: `copy_workflow` → `configure_workflow` on the copy → `assign_workflow` with `statusMappings`.
+- **Replacing and removing statuses.** Replacing a step's status in the active version gives `MIGRATION_REQUIRED`, even without issues. Removing a step of the active version requires that no issues are in it across all the workflow's projects (checked in the preview and before publishing). References, including the initial step, are reassigned explicitly, with no cascade; the global status is not deleted. For an occupied step within the same workflow, first use `migrate_workflow_status` (in-place status replacement: `ADD_STATUS` → `publish_workflow_draft` → `migrate_workflow_status` → `REMOVE_TRANSITION` and `REMOVE_STATUS` → `publish_workflow_draft`); if another workflow is needed — `copy_workflow` → `configure_workflow` on the copy → `assign_workflow` with `statusMappings`.
 - Limits: INITIAL/COMMON/conditional and join/split transitions cannot change source, target or Resolution; COMMON — only name and screen. The built-in `jira` workflow gives `SYSTEM_WORKFLOW`. Structural edits do not require ScriptRunner.
+- **Step properties.** `ADD_STEP_PROPERTY`, `UPDATE_STEP_PROPERTY`, `REMOVE_STEP_PROPERTY` change the properties of a step in one workflow (unlike the global `update_status`). Required: `stepId`, `statusId` (must match the step's status, otherwise `STEP_STATUS_MISMATCH`), `propertyKey` (up to 255 characters, no surrounding spaces) and, for ADD/UPDATE, `propertyValue` (up to 1000 characters, `""` allowed); REMOVE forbids `propertyValue`. A step added in the same request cannot be addressed (`UNKNOWN_STEP`); combining with `REPLACE_STATUS`/`REMOVE_STATUS` of the same step or repeating a `(stepId, propertyKey)` pair — `VALIDATION_ERROR`. The system keys `jira.status.id`, `jira.updated.date`, `jira.update.author.name`, `jira.update.author.key` are protected (`PROTECTED_PROPERTY`). ADD of an existing key with another value — `PROPERTY_EXISTS`; UPDATE/REMOVE of a missing one — `UNKNOWN_PROPERTY`; the same value — no change. Formats are checked: `jira.issue.editable` — only `true` or `false`; `jira.permission.[subtasks.]<permission>.<type>[.<suffix>]` — a Jira system permission name and a type among `denied`, `group` (the group must exist — `UNKNOWN_GROUP`), `projectrole` (id or exact name — `UNKNOWN_ROLE`/`AMBIGUOUS_ROLE`; the role **id** is stored), `user` (an existing username — `UNKNOWN_USER`), `assignee`, `reporter`, `lead`; other keys are accepted with a warning. The preview shows `STEP_PROPERTY` objects (`before`/`after`) and the warnings `EDIT_BLOCKED`, `EDIT_UNBLOCKED`, `PERMISSION_RESTRICTED`, `PERMISSION_CHANGED`, `PERMISSION_RELAXED`: actual access also depends on the permission scheme, and in an active workflow the change takes effect after `publish_workflow_draft` for all its projects.
 
 ```json
 "existing": {"workflow":"Delivery","version":"ACTIVE","expectedRevision":"<from get_workflow>","changes":[
@@ -578,10 +609,37 @@ Along with this you can pass `newScreens` and `transitionRules` with `transition
 - `project_role` — member of **any** of the roles (up to 20 ids or exact names; ambiguous — `AMBIGUOUS_ROLE`) in the issue's project; `invert:true` — none of them.
 - `only_reporter` and `only_assignee` match the issue reporter and current assignee respectively; `hide_transition` hides the transition and stops normal execution for everyone. All three are native Jira conditions with empty parameters.
 - `users` matches any supplied Jira user key (`userKeys`); `user_in_fields` matches the current user against any of the user/group fields in `fieldIds`. Both accept `invert:true`; inversion does not block anonymous users on its own. Neither template nor `hide_transition` is allowed on the initial Create action.
+- `previous_status` — a condition on the issue's status history: `parameters:{statusId, mode, invert?}`. `statusId` is a status id (1–18 digits; names are not accepted); `mode`: `IMMEDIATELY_PREVIOUS` — the issue entered its current status directly from `statusId`, `ANY_PREVIOUS` — it has ever left `statusId`; `invert:true` — the opposite. An issue with no status changes passes only the inverted condition. Control itself evaluates the condition, no ScriptRunner needed; while Control is disabled or removed, or the history cannot be read, the condition may fail. Unknown status — `UNKNOWN_STATUS`; on INITIAL — `UNSUPPORTED_DESCRIPTOR`; the opposite `invert` to an identical condition already on the transition — `VALIDATION_ERROR`. It is read as `PREVIOUS_STATUS` and removed with `removeConditions`.
 - Validators and the three ScriptRunner conditions (`project_role`, `users`, `user_in_fields`) require ScriptRunner enabled at the verified version (9.46.0).
 - Conditions narrow access for **all** projects of the workflow.
+- `addConditions` takes flat leaves only; nested groups, OR and operator changes are set with `conditionTree`.
+
+**Condition tree (`conditionTree`).** `transitionRules[].conditionTree:{nodes:[…]}` is the target condition tree of one transition as flat rows in depth-first order, parent before children; `parent` is the parent's row number (from 1; 0 only for the root). Rows:
+- `GROUP {parent, operator:AND|OR, source?}` — a group; with `source` it expands an existing group, the operator is set explicitly;
+- `KEEP {parent, source}` — an existing leaf or a whole subtree unchanged;
+- `LEAF {parent, template, parameters}` — a new condition, `parameters` as in `addConditions`.
+
+`source:{path, expectedFingerprint}` comes from `get_workflow_conditions` of the same version, read right before the request.
+
+```json
+"conditionTree": {"nodes": [
+  {"parent": 0, "kind": "GROUP", "operator": "AND"},
+  {"parent": 1, "kind": "GROUP", "operator": "OR"},
+  {"parent": 2, "kind": "LEAF", "template": "only_assignee", "parameters": {}},
+  {"parent": 2, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Project Lead"]}},
+  {"parent": 1, "kind": "LEAF", "template": "project_role", "parameters": {"roles": ["Intern"], "invert": true}}
+]}
+```
+
+Result: `((only_assignee OR project_role [..]) AND NOT project_role [..])`.
+- Every existing node of the transition appears exactly once, in its original order and under its original parent — as `KEEP` or an expanded group; omission, repetition, reordering and moving — `VALIDATION_ERROR`; unrecognized conditions are carried over as is. To wrap node X in a group, put a new `GROUP` in its place with `KEEP` of X inside — one plan, no `removeConditions`.
+- Without `source` references a tree is accepted only on a transition without conditions or as an exact no-op. Removal is only through `removeConditions` in a separate plan; `conditionTree` cannot be combined with `addConditions` or `removeConditions` on the same transition.
+- Limits: 1–100 rows, up to 100 nodes per transition, depth up to 20, up to 10 new leaves. A single-child `OR`, an empty group, a cycle, a forward reference, a wrong `parent`, children of a leaf or `KEEP` — `VALIDATION_ERROR` with the row number; an unknown operator of an original group, COMMON, duplicate `actionId` — `UNSUPPORTED_DESCRIPTOR`.
+- Preview: rows `ADD_CONDITION_GROUP`, `UPDATE_CONDITION_GROUP`, `KEEP_CONDITION_GROUP`, `ADD_CONDITION`, `KEEP_CONDITION`, `UNCHANGED_CONDITION`, then `CONDITION_EXPRESSION_BEFORE`/`AFTER`. Warnings name a possible widening of access (AND→OR, a new alternative in an OR); narrowing or equivalence is not promised.
 
 **Post-functions.** `addPostFunctions` adds up to 10 native Jira functions per plain local/global transition. Use `update_issue_field` with `parameters:{fieldId,value}` (`priority` with an existing Jira priority ID from `list_priorities`, or `summary`, `description`, `environment` with fixed text), or `assign_to_reporter` / `assign_to_current_user` without parameters. The functions run in request order before the first history, reindex or event function (or at the end if none exists). The same function is not duplicated. Writing a different value to the same field or combining the two assignment functions is refused. No arbitrary scripts, interpolation or reordering; removal and replacement only through `removePostFunctions`. The initial Create, common, duplicate and conditional-result transitions do not support these additions. Publishing an active workflow's draft remains a separate operation.
+
+**Copying a post-function.** `addPostFunctions:[{template:"copy_existing", parameters:{fromActionId, position, expectedFingerprint, argOverrides?}}]` copies an unrecognized (`OTHER`, for example ScriptRunner) post-function from another transition of the same workflow, `existing` only. The source is addressed as in `removePostFunctions`, from `get_workflow_postfunctions` of the same version; `STANDARD`, the Resolution writer and recognized functions are not copied (they have their own templates). `argOverrides:[{key, value}]` (up to 12) changes only arguments the source already has; new keys and class, module, script or condition keys — `VALIDATION_ERROR`: Control copies the script but does not install arbitrary Groovy. A copy equal to a function already present is not duplicated. A ScriptRunner source with ScriptRunner disabled — `SCRIPTRUNNER_UNAVAILABLE`. The preview does not show script text; a workflow change after the preview — `PREVIEW_STALE`.
 
 **Removing rules.** Only for `existing` and a transition addressed by the `actionId` that was read: in `create` and by `transitionKey` — `VALIDATION_ERROR`; on COMMON and duplicate `actionId` — `UNSUPPORTED_DESCRIPTOR`. The address comes from a read of the same version taken immediately before the request; a rule is removed only if `expectedFingerprint` (64 lowercase hex) exactly matches at that address. Otherwise, and for an out-of-range or repeated address — `VALIDATION_ERROR`: the message names the transition and the address, the actual fingerprint is not disclosed, neighboring rules are not searched, nothing changes. A workflow change between the read and the preview — `VERSION_CONFLICT`, after the preview — `PREVIEW_STALE`. Removal does not need ScriptRunner. A plan with a removal is never `UNCHANGED`; the draft is not published and the workflow is not assigned to projects.
 - `removeValidators:[{position, expectedFingerprint}]` (up to 20) — addresses from `get_workflow_validators`; INITIAL, LOCAL and GLOBAL.
@@ -660,9 +718,19 @@ Gives one project its own copy of the shared workflow setup: an exact copy of th
 
 Publishes the draft of one active workflow with Jira's standard publishing. The draft becomes the working version for **all** projects and schemes of this workflow. The previous active version is not kept.
 
-- Preview `{"dryRun":true,"workflow":"Lot Buy"}`: `changes` (added and removed statuses and transitions, changed transitions, `descriptorChanged`), `affectedProjects`, `affectedProjectNames`, `affectedSchemes` and `PUBLISH_REFUSED` if Jira will not accept the draft. No draft — `NO_DRAFT`.
+- Preview `{"dryRun":true,"workflow":"Lot Buy"}`: `changes` (added and removed statuses and transitions, changed transitions, `changedStepProperties`, `descriptorChanged`), `affectedProjects`, `affectedProjectNames`, `affectedSchemes` and `PUBLISH_REFUSED` if Jira will not accept the draft. No draft — `NO_DRAFT`.
 - For steps absent from the draft, issues in them are counted across all projects: issues present — `PUBLISH_REFUSED` with counts. Zero is part of the fingerprint: a new issue in such a step before apply gives `PREVIEW_STALE`. Jira's standard checks run and are not bypassed.
 - After `PUBLISHED` there is no draft and the active version matches the confirmed one. A previous `clone_project_workflows` plan becomes stale. An unconfirmed result is `JIRA_ERROR`; do not repeat the publish.
+
+### `migrate_workflow_status`
+
+Moves issues from one step of an active workflow to another step of the **same** workflow with Jira's native migration, without transitions. The workflow name and project assignments do not change. It is the middle step of an in-place status replacement: `configure_workflow` (`ADD_STATUS` and the new status's transitions) → `publish_workflow_draft` → `migrate_workflow_status` → `configure_workflow` (`REMOVE_TRANSITION` and `REMOVE_STATUS` of the old step) → `publish_workflow_draft`; each step is a separate preview and a separate "yes".
+
+- Preview `{"dryRun":true,"workflow":"Delivery","fromStepId":1,"toStepId":4}`: two different steps of the active version from `get_workflow` (`version:"ACTIVE"`); a step that exists only in the draft — `UNKNOWN_STEP`. All issues in the step across **all** projects of the workflow are taken. Response: `from`/`to` (`stepId`, `statusId`, `statusName`, `category`), `issueCount`, `projects` (up to 10, `projectsTotal`), `issueKeys` (up to 10), `warnings`. `WOULD_MIGRATE` — there are issues and a plan; `UNCHANGED` — no issues.
+- Refusals without a plan: `UNKNOWN_WORKFLOW`, `VALIDATION_ERROR` (inactive workflow — use `REPLACE_STATUS`; same step twice), `UNKNOWN_STEP`, `TOO_MANY_ISSUES` (over 10,000 issues).
+- Warnings: different status categories (Resolution does not change); the workflow has a draft (it is not changed). Transitions, post-functions, validators, events, emails and Automation do not run, and no status-change history entry is created.
+- The apply runs under the workflow lock shared with `assign_workflow` and `publish_workflow_draft`. An issue entering or leaving the step, or a changed active version — `PREVIEW_STALE` without writing; a change to the draft alone does not make the plan stale.
+- Issues are moved one by one and read back. `MIGRATED` — all moved; `remaining` — issues that entered the step after the plan (not moved). Otherwise `PARTIALLY_CHANGED`, `FAILED` or `UNKNOWN` with the issue key and the `migrated` count. The move is irreversible; there is no undo.
 
 ### `rename_workflow`
 
@@ -721,6 +789,40 @@ Statically checks a concrete Groovy draft and its planned ScriptRunner configura
 - Input: `kind` (one of the 12 extension points, not `select`), `target` and `kbVersion` from the search, the exact `source` (1–50,000 UTF-16 units, no code comments) and an optional `config` for that `kind`: `listener` — `events`/`projects`/`excludeCreate`, `post_function` — `position`, `behaviour` — `hooks`/`controlledFields`, `script_field` — `viewerDependent`/`searcher`, `scheduled_job` — `actor`/`limit`, others — `{}` or no `config`.
 - A draft is ready only if the latest call for the same `source` and `config` returned `CHECKED` with empty `errors`. Warnings are addressed, questions answered, applicable non-checkable items (`notCheckable`) briefly shown. At most one retry after a fix; on `KB_VERSION_CHANGED` refresh once through the search.
 - For example, the `HARDCODED_ADMIN` rule catches a hard-coded `admin` user (`Users.getByName/getByKey('admin')`, `userManager.getUserByKey('admin')`); a call to the non-existent `ApplicationUsers.admin()` is reported too.
+- Optional: `taskSummary` — a short goal without conversation or secrets (up to 512 characters); `draftId` — a new UUID per independent block, kept when fixing the same block.
+
+Optional diagnostics (off by default): an administrator can keep a short-lived log of draft checks in Control settings; it is a temporary aid and will be removed in a later version.
+
+Behaviours: `get_behaviours` only reads the installed settings, `configure_behaviour` creates and replaces Behaviours managed by Control through a preview and `start_operation`.
+
+### `get_behaviours`
+
+Reads existing ScriptRunner Behaviours and configures nothing; administrators only. `{}` returns the first page (up to 20), including disabled and unmapped ones. Filter: `{"project":"OPS","issueType":"10001","field":"customfield_12345","includeDetails":true,"limit":10}` — project key, issue type and field ids; project and type must match within one mapping, `*` included.
+
+- The response shows all mappings of the matched records; `shared` — several mappings or a `*`. Field flags are settings, not the computed form; `overlapCount` and up to 10 `overlapIds` are a possible overlap, not a proven conflict.
+- `scriptRunnerVersion`; `verifiedFormat=true` — the 9.46.x format. An unavailable or incompatible ScriptRunner is an error, not an empty catalog.
+- Without `includeDetails` there is no script text or path; with it — role ids and up to 2,000 characters of an inline script or a file path after heuristic secret redaction. Files are not read, scripts are not run.
+- Paging: `nextOffset` → `offset` with the same filters, `null` — the end; `total`, `limit` 1–50.
+
+### `configure_behaviour`
+
+Creates or fully replaces a Behaviour **managed by Control** from typed rules — no arbitrary Groovy, files or expressions; administrators only. Exactly one of `create:{name}` or `existing:{id}` (id from `get_behaviours`) plus the complete final `mappings` and `rules`:
+
+- `mappings[]`: exact `{project, issueType}` pairs (project key, type id), no `*` and no Service Desk.
+- `rules[]`: `form` (`CREATE` | `EDIT`), `target` (field id), a non-empty AND list `when` (`FIELD` with `equals`, `STATUS` — `EDIT` only, `ROLE` — the current user's role in the project) and `then`/`otherwise` branches with the same set of `visible`, `required`, `readOnly`, `default` (text or an option id; `null` — do not fill). Two writers of one property, `visible:false` + `required:true`, and a `default` into a controlling field are refused.
+
+```json
+{"dryRun":true,"create":{"name":"NDA Contract Rules"},
+ "mappings":[{"project":"NDA","issueType":"1"}],
+ "rules":[{"form":"CREATE","target":"customfield_10101",
+   "when":[{"kind":"FIELD","field":"customfield_10100","equals":"2001"}],
+   "then":{"visible":true,"required":true,"default":"12 months"},
+   "otherwise":{"visible":false,"required":false,"default":null}}]}
+```
+
+- Only a Behaviour created by Control and not changed outside it is replaced; foreign code, files, extra settings — `BLOCKED` without a plan. The Field Configuration of each pair is checked (hiding or weakening a required field — `BLOCKED`), and so are overlaps with active Behaviours (the same target field — `BLOCKED`, others — warnings).
+- A change of the target, mappings, Jira flags, overlaps or the ScriptRunner version after the preview — `PREVIEW_STALE`. A failure between steps — restore (`FAILED`) or an honest `PARTIAL`/`UNKNOWN`. Repeating the same state — `UNCHANGED`.
+- Rules act only on the Create and Edit forms (not on transitions); hiding does not clear a value; `default` fills only an empty field. There is no server-side REST validation; permissions, screens and Field Configuration are not changed.
 
 ## Issue types
 
@@ -782,7 +884,7 @@ Point-checks explicitly named users (`usernames`), groups (`groups`) and project
 
 ### `start_operation`
 
-Runs one confirmed plan in the background: `toolName` and `arguments:{dryRun:false, planId}`. `sessionId` and `changeSetId` are not passed: the server manages ownership (an explicit pair must belong to the user and be open). A dropped connection does not stop the work. Recovery — see the [protocol](#operations-and-recovery-protocol).
+Runs one confirmed plan in the background: `toolName` and `arguments:{dryRun:false, planId}`. `sessionId` and `changeSetId` are not passed: the server manages ownership (an explicit pair must belong to the user and be open). The server waits up to 10 seconds for completion: a fast operation returns its final state with the result right away, a long one — `QUEUED`/`RUNNING` with the `operationId`. A dropped connection does not stop the work. Recovery — see the [protocol](#operations-and-recovery-protocol).
 
 ### `get_operation`
 

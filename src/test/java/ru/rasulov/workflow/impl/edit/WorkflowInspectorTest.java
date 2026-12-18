@@ -26,6 +26,7 @@ import ru.rasulov.workflow.api.dto.edit.WorkflowView;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
@@ -249,6 +250,28 @@ public class WorkflowInspectorTest {
     }
 
     @Test
+    public void getWorkflowOfAnActiveWorkflowPointsOccupiedStepsToMigrateWorkflowStatus() {
+        WorkflowDescriptor descriptor = DescriptorFactory.getFactory().createWorkflowDescriptor();
+        descriptor.addStep(step(1, "1", "Open"));
+        descriptor.addStep(step(2, "6", "Done"));
+        JiraWorkflow jw = mock(JiraWorkflow.class);
+        when(jw.getName()).thenReturn("OPS Workflow");
+        when(jw.getDescriptor()).thenReturn(descriptor);
+        when(jw.isSystemWorkflow()).thenReturn(false);
+        when(workflowManager.getWorkflow("OPS Workflow")).thenReturn(jw);
+        when(workflowManager.isActive(jw)).thenReturn(true);
+
+        List<String> capabilities = inspector.read("OPS Workflow", "ACTIVE").getCapabilities();
+
+        String replaceOrRemove = null;
+        for (String line : capabilities) {
+            if (line.contains("REPLACE_STATUS") && line.contains("REMOVE_STATUS")) replaceOrRemove = line;
+        }
+        assertNotNull(capabilities.toString(), replaceOrRemove);
+        assertTrue(replaceOrRemove, replaceOrRemove.contains("migrate_workflow_status"));
+    }
+
+    @Test
     public void getWorkflowRequiresAdministrator() {
         doThrow(new AccessException("admin required", false)).when(guard).requireAdministrator();
         try {
@@ -256,6 +279,85 @@ public class WorkflowInspectorTest {
             fail("expected AccessException");
         } catch (AccessException expected) {
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void getWorkflowReadsStepPropertiesWithKindsAndEmptyValuesInActiveAndDraft() {
+        WorkflowDescriptor activeDesc = DescriptorFactory.getFactory().createWorkflowDescriptor();
+        StepDescriptor activeOpen = step(1, "1", "Open");
+        activeOpen.getMetaAttributes().put("jira.issue.editable", "false");
+        activeOpen.getMetaAttributes().put("jira.permission.comment.group", "g");
+        activeOpen.getMetaAttributes().put("acme.flag", "");
+        activeOpen.getMetaAttributes().put("acme.x", "y");
+        StepDescriptor activeDone = step(2, "6", "Done");
+        activeDesc.addStep(activeOpen);
+        activeDesc.addStep(activeDone);
+
+        WorkflowDescriptor draftDesc = DescriptorFactory.getFactory().createWorkflowDescriptor();
+        StepDescriptor draftOpen = step(1, "1", "Open");
+        draftOpen.getMetaAttributes().put("jira.issue.editable", "true");
+        draftOpen.getMetaAttributes().put("jira.permission.comment.group", "g");
+        draftOpen.getMetaAttributes().put("acme.flag", "");
+        draftOpen.getMetaAttributes().put("acme.added", "v");
+        StepDescriptor draftDone = step(2, "6", "Done");
+        draftDesc.addStep(draftOpen);
+        draftDesc.addStep(draftDone);
+
+        JiraWorkflow main = mock(JiraWorkflow.class);
+        when(main.getName()).thenReturn("Props Flow");
+        when(main.getDescriptor()).thenReturn(activeDesc);
+        when(main.getDescription()).thenReturn("Props");
+        when(main.isSystemWorkflow()).thenReturn(false);
+        JiraWorkflow draft = mock(JiraWorkflow.class);
+        when(draft.getName()).thenReturn("Props Flow");
+        when(draft.getDescriptor()).thenReturn(draftDesc);
+        when(draft.getDescription()).thenReturn("Props");
+        when(draft.isDraftWorkflow()).thenReturn(true);
+
+        when(workflowManager.getWorkflow("Props Flow")).thenReturn(main);
+        when(workflowManager.isActive(main)).thenReturn(true);
+        when(workflowManager.getDraftWorkflow("Props Flow")).thenReturn(draft);
+
+        WorkflowView activeView = inspector.read("Props Flow", "ACTIVE");
+        List<WorkflowView.StepPropertyView> openProps = activeView.getSteps().get(0).getProperties();
+        assertEquals(5, openProps.size());
+        assertEquals("acme.flag", openProps.get(0).getKey());
+        assertEquals("", openProps.get(0).getValue());
+        assertEquals("OTHER", openProps.get(0).getKind());
+        assertEquals("acme.x", openProps.get(1).getKey());
+        assertEquals("y", openProps.get(1).getValue());
+        assertEquals("OTHER", openProps.get(1).getKind());
+        assertEquals("jira.issue.editable", openProps.get(2).getKey());
+        assertEquals("false", openProps.get(2).getValue());
+        assertEquals("EDIT_LOCK", openProps.get(2).getKind());
+        assertEquals("jira.permission.comment.group", openProps.get(3).getKey());
+        assertEquals("g", openProps.get(3).getValue());
+        assertEquals("PERMISSION", openProps.get(3).getKind());
+        assertEquals("jira.status.id", openProps.get(4).getKey());
+        assertEquals("1", openProps.get(4).getValue());
+        assertEquals("SYSTEM", openProps.get(4).getKind());
+
+        List<WorkflowView.StepPropertyView> doneProps = activeView.getSteps().get(1).getProperties();
+        assertEquals(1, doneProps.size());
+        assertEquals("jira.status.id", doneProps.get(0).getKey());
+        assertEquals("6", doneProps.get(0).getValue());
+        assertEquals("SYSTEM", doneProps.get(0).getKind());
+
+        WorkflowView draftView = inspector.read("Props Flow", "DRAFT");
+        List<WorkflowView.StepPropertyView> draftOpenProps = draftView.getSteps().get(0).getProperties();
+        assertEquals(5, draftOpenProps.size());
+        assertEquals("acme.added", draftOpenProps.get(0).getKey());
+        assertEquals("v", draftOpenProps.get(0).getValue());
+        assertEquals("OTHER", draftOpenProps.get(0).getKind());
+        assertEquals("jira.issue.editable", draftOpenProps.get(2).getKey());
+        assertEquals("true", draftOpenProps.get(2).getValue());
+
+        List<String> diff = activeView.getDraftDiff();
+        assertTrue(diff.toString(), diff.contains("step 1 property 'acme.added' absent -> 'v'"));
+        assertTrue(diff.toString(), diff.contains("step 1 property 'acme.x' 'y' -> absent"));
+        assertTrue(diff.toString(), diff.contains("step 1 property 'jira.issue.editable' 'false' -> 'true'"));
+        assertEquals(3, diff.size());
     }
 
     @SuppressWarnings("unchecked")

@@ -17,15 +17,24 @@ public final class DraftChanges {
     private final List<String> addedTransitions;
     private final List<String> removedTransitions;
     private final List<String> changedTransitions;
+    private final List<String> changedStepProperties;
     private final boolean descriptorChanged;
 
     public DraftChanges(List<String> addedStatuses, List<String> removedStatuses, List<String> addedTransitions,
                         List<String> removedTransitions, List<String> changedTransitions, boolean descriptorChanged) {
+        this(addedStatuses, removedStatuses, addedTransitions, removedTransitions, changedTransitions, null,
+                descriptorChanged);
+    }
+
+    public DraftChanges(List<String> addedStatuses, List<String> removedStatuses, List<String> addedTransitions,
+                        List<String> removedTransitions, List<String> changedTransitions,
+                        List<String> changedStepProperties, boolean descriptorChanged) {
         this.addedStatuses = Immutables.listOf(addedStatuses);
         this.removedStatuses = Immutables.listOf(removedStatuses);
         this.addedTransitions = Immutables.listOf(addedTransitions);
         this.removedTransitions = Immutables.listOf(removedTransitions);
         this.changedTransitions = Immutables.listOf(changedTransitions);
+        this.changedStepProperties = Immutables.listOf(changedStepProperties);
         this.descriptorChanged = descriptorChanged;
     }
 
@@ -43,6 +52,9 @@ public final class DraftChanges {
 
     @JsonProperty("changedTransitions")
     public List<String> getChangedTransitions() { return changedTransitions; }
+
+    @JsonProperty("changedStepProperties")
+    public List<String> getChangedStepProperties() { return changedStepProperties; }
 
     @JsonProperty("descriptorChanged")
     public boolean isDescriptorChanged() { return descriptorChanged; }

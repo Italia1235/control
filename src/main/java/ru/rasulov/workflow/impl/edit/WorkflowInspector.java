@@ -150,9 +150,25 @@ public class WorkflowInspector implements WorkflowReader {
             Status status = statusId == null ? null : constants.getStatus(statusId);
             steps.add(new WorkflowView.StepView(step.getId(), statusId, status == null ? step.getName() : status.getName(),
                     status == null || status.getStatusCategory() == null ? null : status.getStatusCategory().getKey(),
-                    status == null ? null : status.getDescription(), initialTargets.contains(step.getId())));
+                    status == null ? null : status.getDescription(), initialTargets.contains(step.getId()),
+                    stepProperties(step)));
         }
         return steps;
+    }
+
+    private static List<WorkflowView.StepPropertyView> stepProperties(StepDescriptor step) {
+        Map<String, String> meta = DescriptorFacts.meta(step);
+        if (meta == null || meta.isEmpty()) return Collections.emptyList();
+        TreeMap<String, String> sorted = new TreeMap<String, String>();
+        for (Map.Entry<String, String> entry : meta.entrySet()) {
+            sorted.put(entry.getKey(), entry.getValue() == null ? "" : entry.getValue());
+        }
+        List<WorkflowView.StepPropertyView> list = new ArrayList<WorkflowView.StepPropertyView>(sorted.size());
+        for (Map.Entry<String, String> entry : sorted.entrySet()) {
+            list.add(new WorkflowView.StepPropertyView(entry.getKey(), entry.getValue(),
+                    DescriptorFacts.stepPropertyKind(entry.getKey())));
+        }
+        return list;
     }
 
     private List<WorkflowView.TransitionView> transitions(WorkflowDescriptor d) {
@@ -199,7 +215,8 @@ public class WorkflowInspector implements WorkflowReader {
             TreeSet<Integer> inActive = DescriptorDiff.stepIds(s.main().getDescriptor());
             lines.add("REPLACE_STATUS: refused (MIGRATION_REQUIRED) for steps " + inActive
                     + " of the active version, even without issues; allowed for steps added in a draft. "
-                    + "REMOVE_STATUS: allowed for an active-version step only while no issue is in it.");
+                    + "REMOVE_STATUS: allowed for an active-version step only while no issue is in it; move the "
+                    + "issues of an occupied step first with migrate_workflow_status.");
             lines.add("rename_workflow: refused for an active workflow (Jira renames only workflows that are not "
                     + "used).");
         }
@@ -254,6 +271,13 @@ public class WorkflowInspector implements WorkflowReader {
             return new WorkflowView.Consumers(schemeIds.size(), projects.size(),
                     schemeLines.size() > shown ? schemeLines.subList(0, shown) : schemeLines,
                     names.size() > shown ? names.subList(0, shown) : names, truncated);
+        }
+
+        /** Every project and scheme, not the first ten: for a preview whose consequences depend on who can still reach the workflow. */
+        WorkflowView.Consumers fullView() {
+            List<String> names = new ArrayList<String>();
+            for (Map.Entry<String, String> e : projects.entrySet()) names.add(e.getKey() + " (" + e.getValue() + ")");
+            return new WorkflowView.Consumers(schemeIds.size(), projects.size(), schemeLines, names, false);
         }
 
         /** What a plan is bound to: all of it, not the shown part. */

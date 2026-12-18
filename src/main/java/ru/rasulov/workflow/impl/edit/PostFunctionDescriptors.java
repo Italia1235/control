@@ -4,6 +4,7 @@ import com.opensymphony.workflow.loader.ActionDescriptor;
 import com.opensymphony.workflow.loader.DescriptorFactory;
 import com.opensymphony.workflow.loader.FunctionDescriptor;
 import com.opensymphony.workflow.loader.ResultDescriptor;
+import ru.rasulov.common.impl.ScriptRedaction;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -32,6 +33,7 @@ final class PostFunctionDescriptors {
     private static final String ARG_CLASS = "class.name";
     private static final String ARG_CANNED = "canned-script";
     private static final String ARG_MODULE = "full.module.key";
+    private static final String ARG_FUNCTION_ID = "FIELD_FUNCTION_ID";
     private static final String ARG_FIELD = "field.name";
     private static final String ARG_VALUE = "field.value";
     private static final String ARG_EVENT_TYPE_ID = "eventTypeId";
@@ -57,11 +59,69 @@ final class PostFunctionDescriptors {
     record Entry(int position, Kind kind, String className, String cannedScript, String fieldId, String value,
                  FunctionDescriptor function) { }
 
-    /** What a request asks for; {@code kind} is one of the three supported kinds. */
-    record Candidate(Kind kind, String fieldId, String value) {
-        static Candidate update(String fieldId, String value) { return new Candidate(Kind.UPDATE_ISSUE_FIELD, fieldId, value); }
-        static Candidate reporter() { return new Candidate(Kind.ASSIGN_TO_REPORTER, null, null); }
-        static Candidate currentUser() { return new Candidate(Kind.ASSIGN_TO_CURRENT_USER, null, null); }
+    /**
+     * Whether {@code copy_existing.argOverrides} must never replace the argument: by name, case-insensitively, so that no code-bearing
+     * argument is missed. Protected are class.name, full.module.key, canned-script, every key starting with FIELD_ (the internal fields of
+     * ScriptRunner) and every key containing "script" or "condition".
+     */
+    static boolean protectedArg(String key) {
+        String name = key.toLowerCase(java.util.Locale.ROOT);
+        return name.equals(ARG_CLASS) || name.equals(ARG_MODULE) || name.equals(ARG_CANNED) || name.startsWith("field_")
+                || name.contains("script") || name.contains("condition");
+    }
+
+    /**
+     * An OTHER function of the same workflow to copy: its descriptor {@code type}, {@code name} and the arguments
+     * {@code args} that the copy gets: the source's in the source's order (the order of an XML round trip depends on it) with
+     * {@code argOverrides} applied and {@code FIELD_FUNCTION_ID}, if the source has one, replaced by a new id.
+     */
+    record Copy(int fromActionId, int fromPosition, String type, String name, Map<String, String> args,
+                Map<String, String> overrides, Map<String, String> sourceArgs) {
+        /** The preview text of the copy without the position it is inserted at; the script text never appears, only a script file path. */
+        String label() {
+            StringBuilder text = new StringBuilder("copy_existing ").append(simple(args.get(ARG_CLASS)));
+            String canned = args.get(ARG_CANNED);
+            if (canned != null && !canned.isEmpty()) text.append(' ').append(simple(canned));
+            String path = RuleDescriptorSupport.scriptOf(args).scriptPath();
+            if (path != null) text.append(" script ").append(shown(ScriptRedaction.redactValue(path).text()));
+            return text.append(" copied from ").append(fromActionId).append(" position ").append(fromPosition).toString();
+        }
+
+        /** {@code ; argOverrides key 'old' -> 'new', ...} in key order, or an empty text without overrides. */
+        String overridesText() {
+            if (overrides.isEmpty()) return "";
+            List<String> parts = new ArrayList<String>();
+            for (Map.Entry<String, String> entry : new java.util.TreeMap<String, String>(overrides).entrySet()) {
+                parts.add(entry.getKey() + " '" + shown(RuleDescriptorSupport.shownArg(entry.getKey(), sourceArgs.get(entry.getKey()))) + "' -> '"
+                        + shown(RuleDescriptorSupport.shownArg(entry.getKey(), entry.getValue())) + "'");
+            }
+            return "; argOverrides " + String.join(", ", parts);
+        }
+
+        /** Whether the function is the same one: {@code type}, {@code name} and arguments, never {@code FIELD_FUNCTION_ID}. */
+        boolean sameAs(FunctionDescriptor function) {
+            if (!java.util.Objects.equals(type, function.getType()) || !java.util.Objects.equals(named(name), named(function.getName()))) return false;
+            return comparable(args).equals(comparable(function.getArgs()));
+        }
+
+        /** Jira reads an absent name as an empty one; both are no name. */
+        static String named(String name) { return name == null || name.isEmpty() ? null : name; }
+
+        private static Map<String, String> comparable(Map<?, ?> source) {
+            Map<String, String> result = new java.util.TreeMap<String, String>();
+            for (Map.Entry<?, ?> entry : source.entrySet()) {
+                if (!ARG_FUNCTION_ID.equals(entry.getKey())) result.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+            }
+            return result;
+        }
+    }
+
+    /** What a request asks for; {@code kind} is one of the three supported kinds, or OTHER with {@code copy}. */
+    record Candidate(Kind kind, String fieldId, String value, Copy copy) {
+        static Candidate update(String fieldId, String value) { return new Candidate(Kind.UPDATE_ISSUE_FIELD, fieldId, value, null); }
+        static Candidate reporter() { return new Candidate(Kind.ASSIGN_TO_REPORTER, null, null, null); }
+        static Candidate currentUser() { return new Candidate(Kind.ASSIGN_TO_CURRENT_USER, null, null, null); }
+        static Candidate copy(Copy copy) { return new Candidate(Kind.OTHER, null, null, copy); }
 
         /** The template name with its parameters, for previews and refusals. */
         String label() {
@@ -69,6 +129,7 @@ final class PostFunctionDescriptors {
                 case UPDATE_ISSUE_FIELD -> "update_issue_field " + fieldId + "='" + shown(value) + "'";
                 case ASSIGN_TO_REPORTER -> "assign_to_reporter";
                 case ASSIGN_TO_CURRENT_USER -> "assign_to_current_user";
+                case OTHER -> copy.label();
                 default -> throw new IllegalStateException(kind.name());
             };
         }
@@ -114,6 +175,7 @@ final class PostFunctionDescriptors {
     /** Whether the removed function is the one the candidate would add: the same assign kind, or the same field with the same value. */
     static boolean matches(Entry removed, Candidate candidate) {
         if (removed.kind() != candidate.kind()) return false;
+        if (candidate.copy() != null) return candidate.copy().sameAs(removed.function());
         return removed.kind() != Kind.UPDATE_ISSUE_FIELD
                 || (candidate.fieldId().equals(removed.fieldId()) && candidate.value().equals(removed.value()));
     }
@@ -200,6 +262,10 @@ final class PostFunctionDescriptors {
      */
     static Check check(ActionDescriptor action, Candidate candidate) {
         List<FunctionDescriptor> functions = functions(action);
+        if (candidate.copy() != null) {
+            for (FunctionDescriptor function : functions) if (candidate.copy().sameAs(function)) return new Check(Outcome.UNCHANGED, null);
+            return new Check(Outcome.ADD, null);
+        }
         if (candidate.kind() == Kind.UPDATE_ISSUE_FIELD) return checkUpdate(functions, candidate);
         String own = candidate.kind() == Kind.ASSIGN_TO_REPORTER ? REPORTER_CLASS : CURRENT_USER_CLASS;
         String other = candidate.kind() == Kind.ASSIGN_TO_REPORTER ? CURRENT_USER_CLASS : REPORTER_CLASS;
@@ -256,7 +322,13 @@ final class PostFunctionDescriptors {
         FunctionDescriptor created = DescriptorFactory.getFactory().createFunctionDescriptor();
         created.setType(TYPE_CLASS);
         created.setParent(result);
-        switch (candidate.kind()) {
+        if (candidate.copy() != null) {
+            Copy copy = candidate.copy();
+            created.setType(copy.type());
+            if (Copy.named(copy.name()) != null) created.setName(copy.name());
+            // One by one, as the parser does: putAll sizes the table differently and the XML round trip would reorder the arguments.
+            for (Map.Entry<String, String> arg : copy.args().entrySet()) created.getArgs().put(arg.getKey(), arg.getValue());
+        } else switch (candidate.kind()) {
             case UPDATE_ISSUE_FIELD -> {
                 created.getArgs().put(ARG_FIELD, candidate.fieldId());
                 created.getArgs().put(ARG_VALUE, candidate.value());

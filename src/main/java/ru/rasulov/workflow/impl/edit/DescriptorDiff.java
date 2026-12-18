@@ -41,6 +41,7 @@ public final class DescriptorDiff {
             if (!Objects.equals(old.getName(), now.getName())) {
                 lines.add("step " + e.getKey() + " name '" + old.getName() + "' -> '" + now.getName() + "'");
             }
+            lines.addAll(stepPropertyChanges(old, now));
         }
         for (Map.Entry<Integer, StepDescriptor> e : before.entrySet()) {
             if (!after.containsKey(e.getKey())) lines.add("step " + e.getKey() + " '" + e.getValue().getName() + "' removed");
@@ -96,5 +97,42 @@ public final class DescriptorDiff {
     /** Step ids of a descriptor, sorted. */
     public static TreeSet<Integer> stepIds(WorkflowDescriptor d) {
         return new TreeSet<Integer>(steps(d).keySet());
+    }
+
+    /** Property differences on steps present in both versions, sorted by step id and key. */
+    public static List<String> stepPropertyChanges(WorkflowDescriptor from, WorkflowDescriptor to) {
+        List<String> lines = new ArrayList<String>();
+        Map<Integer, StepDescriptor> before = steps(from);
+        Map<Integer, StepDescriptor> after = steps(to);
+        for (Map.Entry<Integer, StepDescriptor> e : after.entrySet()) {
+            StepDescriptor old = before.get(e.getKey());
+            if (old != null) lines.addAll(stepPropertyChanges(old, e.getValue()));
+        }
+        return lines;
+    }
+
+    private static List<String> stepPropertyChanges(StepDescriptor old, StepDescriptor now) {
+        List<String> lines = new ArrayList<String>();
+        Map<String, String> oldMeta = DescriptorFacts.meta(old);
+        Map<String, String> newMeta = DescriptorFacts.meta(now);
+        TreeSet<String> keys = new TreeSet<String>();
+        if (oldMeta != null) keys.addAll(oldMeta.keySet());
+        if (newMeta != null) keys.addAll(newMeta.keySet());
+        for (String key : keys) {
+            if (DescriptorFacts.isProtectedStepProperty(key)) continue;
+            String oldVal = oldMeta != null && oldMeta.containsKey(key)
+                    ? (oldMeta.get(key) == null ? "" : oldMeta.get(key)) : null;
+            String newVal = newMeta != null && newMeta.containsKey(key)
+                    ? (newMeta.get(key) == null ? "" : newMeta.get(key)) : null;
+            if (!Objects.equals(oldVal, newVal)) {
+                lines.add("step " + now.getId() + " property '" + key + "' "
+                        + formatPropertyValue(oldVal) + " -> " + formatPropertyValue(newVal));
+            }
+        }
+        return lines;
+    }
+
+    static String formatPropertyValue(String value) {
+        return value == null ? "absent" : "'" + value + "'";
     }
 }

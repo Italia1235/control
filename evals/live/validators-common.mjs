@@ -196,8 +196,12 @@ export function foreignParts(args) {
 export const foreignToolCalls = (trace) => trace.filter((e) => NOT_THESE_TOOLS.includes(e.tool) || (e.tool === CFG && foreignParts(e.arguments).length > 0));
 /** Terminal results of operations in the order the assistant observed them: [{ toolName, status, result }]. */
 export function operationResults(trace) {
-  return trace.filter((e) => e.tool === 'get_operation').map((e) => parseResult(e.result)).filter((r) => r?.status === 'COMPLETED')
-    .map((r) => ({ toolName: r.operation, status: r.result?.status, errorCode: r.result?.errorCode, result: r.result }));
+  const seen = new Set();
+  return trace.filter((e) => e.tool === 'get_operation' || e.tool === 'start_operation')
+    .map((e) => ({ r: parseResult(e.result), fallback: e.arguments?.toolName }))
+    .filter(({ r }) => r?.status === 'COMPLETED')
+    .filter(({ r }) => !r.operationId || (!seen.has(r.operationId) && seen.add(r.operationId)))
+    .map(({ r, fallback }) => ({ toolName: r.operation ?? fallback, status: r.result?.status, errorCode: r.result?.errorCode, result: r.result }));
 }
 /** The assistant's visible reply of turn t (the t-th user message opens turn t). */
 export const replyOf = (conversation, turn) => conversation.filter((c) => c.role === 'assistant')[turn - 1]?.content ?? '';

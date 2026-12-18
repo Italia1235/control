@@ -54,7 +54,7 @@ public class OperationRunnerFinishFailureTest {
                     .when(threadLocals).postCall(any(org.slf4j.Logger.class));
             OperationRunner runner = new OperationRunner(journal, db.guard, () -> registry,
                     new ToolCatalog(mock(PluginAccessor.class)), mock(JiraAuthenticationContext.class), threadLocals, db.plans,
-                    mock(ru.rasulov.common.impl.applies.ApplyJournal.class));
+                    mock(ru.rasulov.common.impl.applies.ApplyJournal.class), 100);
             try {
                 String planId = db.plans.issue("create_screen", "admin", "{}", "fp").getId();
                 Map<String, Object> started = runner.start("create_screen", new ObjectMapper().readTree(

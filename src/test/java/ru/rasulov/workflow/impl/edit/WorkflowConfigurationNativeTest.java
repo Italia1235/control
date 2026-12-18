@@ -28,11 +28,11 @@ public class WorkflowConfigurationNativeTest {
         return new ConfigureWorkflowRequest(true,f.createGraph(name),null,
                 List.of(new NewScreen("form","Workflow form",null,List.of("description","assignee"))),
                 List.of(new TransitionRule("start",null,new ScreenChoice("SET",null,null,"form"),null,null,null, null,
-                        List.of(new Validator("comment_required",null),new Validator("required_fields",new Parameters(List.of("description"),null,null,null, null))),
-                        new Conditions("AND",List.of(new Condition("group",new Parameters(null,"admins",null,null, null)),
-                                new Condition("project_role",new Parameters(null,null,List.of("Developers"),false, null)))),null)),null);
+                        List.of(new Validator("comment_required",null),new Validator("required_fields",new Parameters(List.of("description"),null,null,null, null, null, null))),
+                        new Conditions("AND",List.of(new Condition("group",new Parameters(null,"admins",null,null, null, null, null)),
+                                new Condition("project_role",new Parameters(null,null,List.of("Developers"),false, null, null, null)))),null)),null);
     }
-    static TransitionRule fields(int id,String... fields) { return new TransitionRule(null,id,null,null,null,null, null,List.of(new Validator("required_fields",new Parameters(Arrays.asList(fields),null,null,null, null))),null,null); }
+    static TransitionRule fields(int id,String... fields) { return new TransitionRule(null,id,null,null,null,null, null,List.of(new Validator("required_fields",new Parameters(Arrays.asList(fields),null,null,null, null, null, null))),null,null); }
     static void existingGraph(WorkflowConfigurationFixture f,String name,boolean active) {
         WorkflowConfigurationPlan plan=f.planner.plan(new ConfigureWorkflowRequest(true,f.createGraph(name),null,null,null,null),f.journalFixture.currentActor.get());
         assertEquals("WOULD_CREATE",plan.response.getStatus());f.putWorkflow(name,plan.descriptor,active);
@@ -121,9 +121,9 @@ public class WorkflowConfigurationNativeTest {
         for(String bad:List.of("group","role","field","screen","plugin","version","comment"))try(WorkflowConfigurationFixture f=new WorkflowConfigurationFixture()) {
             ConfigureWorkflowRequest base=combined(f,"Invalid");TransitionRule good=base.transitionRules().get(0),last;
             switch(bad) {
-                case "group" -> last=new TransitionRule("start",null,good.screen(),null,null,null, null,good.addValidators(),new Conditions("AND",List.of(new Condition("group",new Parameters(null,"missing",null,null, null)))),null);
-                case "role" -> last=new TransitionRule("start",null,good.screen(),null,null,null, null,good.addValidators(),new Conditions("AND",List.of(new Condition("project_role",new Parameters(null,null,List.of("missing"),null, null)))),null);
-                case "field" -> last=new TransitionRule("start",null,good.screen(),null,null,null, null,List.of(new Validator("required_fields",new Parameters(List.of("missing"),null,null,null, null))),good.addConditions(),null);
+                case "group" -> last=new TransitionRule("start",null,good.screen(),null,null,null, null,good.addValidators(),new Conditions("AND",List.of(new Condition("group",new Parameters(null,"missing",null,null, null, null, null)))),null);
+                case "role" -> last=new TransitionRule("start",null,good.screen(),null,null,null, null,good.addValidators(),new Conditions("AND",List.of(new Condition("project_role",new Parameters(null,null,List.of("missing"),null, null, null, null)))),null);
+                case "field" -> last=new TransitionRule("start",null,good.screen(),null,null,null, null,List.of(new Validator("required_fields",new Parameters(List.of("missing"),null,null,null, null, null, null))),good.addConditions(),null);
                 case "screen" -> last=new TransitionRule("start",null,new ScreenChoice("SET","999",null,null),null,null,null, null,good.addValidators(),good.addConditions(),null);
                 case "plugin" -> {ScriptRunnerStatus missing=new ScriptRunnerStatus(false,false,null,false,"missing");when(f.gate.status()).thenReturn(missing);when(f.gate.conditionStatus()).thenReturn(missing);last=good;}
                 case "version" -> {ScriptRunnerStatus old=new ScriptRunnerStatus(true,true,"9.46.1",false,"unsupported");when(f.gate.status()).thenReturn(old);when(f.gate.conditionStatus()).thenReturn(old);last=good;}
@@ -283,7 +283,7 @@ public class WorkflowConfigurationNativeTest {
     @Test public void individualBoundsAndReceiptCapacityAreValidatedWithoutWrites() {
         try(WorkflowConfigurationFixture f=new WorkflowConfigurationFixture()) {
             List<String> fifty=new ArrayList<>();for(int i=0;i<50;i++){String id="customfield_"+i;f.orderable(id,"Field "+i);fifty.add(id);}
-            ConfigureWorkflowRequest request=new ConfigureWorkflowRequest(true,f.createGraph("Fifty"),null,List.of(new NewScreen("form","Fifty",null,fifty)),List.of(new TransitionRule("start",null,new ScreenChoice("SET",null,null,"form"),null,null,null, null,List.of(new Validator("required_fields",new Parameters(fifty,null,null,null, null))),null,null)),null);
+            ConfigureWorkflowRequest request=new ConfigureWorkflowRequest(true,f.createGraph("Fifty"),null,List.of(new NewScreen("form","Fifty",null,fifty)),List.of(new TransitionRule("start",null,new ScreenChoice("SET",null,null,"form"),null,null,null, null,List.of(new Validator("required_fields",new Parameters(fifty,null,null,null, null, null, null))),null,null)),null);
             ConfigureWorkflowResponse boundary=f.preview(request);assertEquals(boundary.getMessage(),"WOULD_CREATE",boundary.getStatus());assertNotNull(boundary.getPlanId());
             List<String> over=new ArrayList<>(fifty);f.orderable("customfield_51","51");over.add("customfield_51");
             ConfigureWorkflowRequest excess=new ConfigureWorkflowRequest(true,request.create(),null,List.of(new NewScreen("form","Too many",null,over)),request.transitionRules(),null);
@@ -485,7 +485,7 @@ public class WorkflowConfigurationNativeTest {
         }
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.removalWorld("inactive")) {
             f.orderable("customfield_X","Extra");
-            TransitionRule swap=new TransitionRule(null,28,null,null,List.of("customfield_SP"),null, null,List.of(new Validator("required_fields",new Parameters(List.of("customfield_X"),null,null,null,null))),null,null);
+            TransitionRule swap=new TransitionRule(null,28,null,null,List.of("customfield_SP"),null, null,List.of(new Validator("required_fields",new Parameters(List.of("customfield_X"),null,null,null,null, null, null))),null,null);
             ConfigureWorkflowResponse preview=f.preview(f.existing(WorkflowConfigurationFixture.RM,"ACTIVE",List.of(swap)));
             assertEquals(preview.getMessage(),"WOULD_CHANGE",preview.getStatus());assertEquals("UPDATED_INACTIVE",f.apply(preview).getStatus());
             var after=RequiredFieldsDescriptor.scan(act(f.main.get(WorkflowConfigurationFixture.RM),28));
@@ -643,7 +643,7 @@ public class WorkflowConfigurationNativeTest {
     @Test public void aRemovedConditionIsReplacedInOnePlanAndAnOrRootTakesTheAddedConditionOnlyAfterTheRemoval() {
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.conditionsWorld("inactive")) {
             WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(CW));
-            Condition role=new Condition("project_role",new Parameters(null,null,List.of("Developers"),null,null));
+            Condition role=new Condition("project_role",new Parameters(null,null,List.of("Developers"),null,null, null, null));
             TransitionRule replace=WorkflowConfigurationPlannerTest.swapping(21,List.of(f.removeCondition(CW,"ACTIVE",21,1),f.removeCondition(CW,"ACTIVE",21,2)),role);
             ConfigureWorkflowResponse preview=appliedConditions(f,"ACTIVE",replace);
             var root=act(f.main.get(CW),21).getRestriction().getConditionsDescriptor();
@@ -656,7 +656,7 @@ public class WorkflowConfigurationNativeTest {
         }
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.conditionsWorld("inactive")) {
             WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(CW));
-            Condition admins=new Condition("group",new Parameters(null,"admins",null,null,null));
+            Condition admins=new Condition("group",new Parameters(null,"admins",null,null,null, null, null));
             ConfigureWorkflowResponse preview=appliedConditions(f,"ACTIVE",WorkflowConfigurationPlannerTest.swapping(15,List.of(f.removeCondition(CW,"ACTIVE",15,1),f.removeCondition(CW,"ACTIVE",15,2)),admins));
             var root=act(f.main.get(CW),15).getRestriction().getConditionsDescriptor();
             assertEquals("AND",operatorOf(root));assertEquals(1,root.getConditions().size());
@@ -666,7 +666,7 @@ public class WorkflowConfigurationNativeTest {
         }
         try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.conditionsWorld("inactive")) {
             WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(CW));
-            Condition admins=new Condition("group",new Parameters(null,"admins",null,null,null));
+            Condition admins=new Condition("group",new Parameters(null,"admins",null,null,null, null, null));
             ConfigureWorkflowResponse preview=appliedConditions(f,"ACTIVE",WorkflowConfigurationPlannerTest.swapping(15,List.of(f.removeCondition(CW,"ACTIVE",15,2)),admins));
             var root=act(f.main.get(CW),15).getRestriction().getConditionsDescriptor();
             assertEquals("AND",operatorOf(root));assertEquals(2,root.getConditions().size());
@@ -685,6 +685,121 @@ public class WorkflowConfigurationNativeTest {
             assertEquals(2,act(f.main.get(CW),21).getRestriction().getConditionsDescriptor().getConditions().size());
             ConfigureWorkflowResponse again=f.preview(f.existing(CW,"ACTIVE",List.of(rule)));
             assertEquals(again.getMessage(),"VALIDATION_ERROR",again.getErrorCode());assertNull(again.getPlanId());
+        }
+    }
+
+    // ---- GH-58: the previous_status condition ----------------------------------------------------------------------
+    private static final String PS=WorkflowConfigurationFixture.PS;
+    private static Condition previous(String statusId,String mode,Boolean invert){return new Condition("previous_status",new Parameters(null,null,null,invert,null,statusId,mode));}
+    private static TransitionRule addingPrevious(int id,Condition... added){return new TransitionRule(null,id,null,null,null,null, null,null,new Conditions("AND",List.of(added)),null);}
+    private static ConfigureWorkflowResponse appliedPrevious(WorkflowConfigurationFixture f,String version,TransitionRule... rules) {
+        f.nativeCalls.clear();
+        ConfigureWorkflowResponse preview=f.preview(f.existing(PS,version,List.of(rules)));
+        assertEquals(preview.getMessage(),"WOULD_CHANGE",preview.getStatus());assertNotNull(preview.getPlanId());assertTrue(f.nativeCalls.isEmpty());
+        ConfigureWorkflowResponse saved=f.apply(preview);assertEquals(saved.getMessage(),"SUCCESS",saved.getOutcome());return preview;
+    }
+    /** What a saved transition reads as: the tree the preview showed is the one get_workflow_conditions reads, and Jira's XML round trip keeps it. */
+    private static void assertPreviousSaved(WorkflowConfigurationFixture f,String savedVersion,WorkflowDescriptor saved,ConfigureWorkflowResponse preview,int id) {
+        WorkflowDescriptor reloaded=WorkflowConfigurationFixture.copy(saved);
+        assertEquals(DescriptorFacts.definition(saved),DescriptorFacts.definition(reloaded));
+        assertEquals(json(ConditionDescriptors.read(act(saved,id),x->null)),json(ConditionDescriptors.read(act(reloaded,id),x->null)));
+        Object stored=f.conditions(PS,savedVersion).getTransitions().stream().filter(t->t.getActionId()==id).findFirst().orElseThrow().getRoot();
+        Object previewed=preview.getTransitions().stream().filter(t->Integer.valueOf(id).equals(t.get("actionId"))).findFirst().orElseThrow().get("conditions");
+        assertEquals("the preview shows what is read after the apply",json(stored),json(previewed));
+    }
+    @Test public void aPreviousStatusConditionIsSavedAtTheEndOfTheAndRootAndReadBackInEveryModeAndRepeatingTheRequestChangesNothing() {
+        for(String mode:List.of("inactive","activeToDraft","draft"))for(String m:List.of("IMMEDIATELY_PREVIOUS","ANY_PREVIOUS"))for(boolean invert:List.of(false,true))
+        try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld(mode)) {
+            String label=mode+" "+m+" "+invert,v=WorkflowConfigurationFixture.version(mode),sv=WorkflowConfigurationFixture.savedVersion(mode);
+            WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(PS));
+            TransitionRule rule=addingPrevious(21,previous("1",m,invert));
+            ConfigureWorkflowResponse preview=appliedPrevious(f,v,rule);
+            WorkflowDescriptor saved=f.savedPrevious(mode);
+            List<com.opensymphony.workflow.loader.ConditionDescriptor> stored=new ArrayList<>();
+            for(Object c:act(saved,21).getRestriction().getConditionsDescriptor().getConditions())stored.add((com.opensymphony.workflow.loader.ConditionDescriptor)c);
+            assertEquals(label,3,stored.size());
+            assertEquals(label,conditionXmls(original,21),conditionXmls(saved,21).subList(0,2));
+            assertEquals(label,Map.of("class.name","ru.rasulov.workflow.impl.condition.PreviousStatusCondition","statusId","1","mode",m,"invert",Boolean.toString(invert)),
+                    new HashMap<Object,Object>(stored.get(2).getArgs()));
+            assertEquals(label,"class",stored.get(2).getType());assertEquals(label,"",stored.get(2).getName());assertFalse(label,stored.get(2).isNegate());
+            ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode node=f.conditionNode(PS,sv,21,3);
+            assertEquals(label,List.of("PREVIOUS_STATUS","1","Open",m,invert),List.of(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted()));
+            assertEquals(label,List.of("GROUP","PROJECT_ROLE"),List.of(f.conditionNode(PS,sv,21,1).getKind(),f.conditionNode(PS,sv,21,2).getKind()));
+            assertPreviousSaved(f,sv,saved,preview,21);
+            assertOtherActionsUntouched(original,saved,21);
+            if(!mode.equals("inactive")) assertEquals(label+": the active version is untouched",DescriptorFacts.definition(original),DescriptorFacts.definition(f.main.get(PS)));
+
+            int calls=f.nativeCalls.size();String before=DescriptorFacts.definition(saved);
+            ConfigureWorkflowResponse again=f.preview(f.existing(PS,sv,List.of(rule)));
+            assertEquals(label+": "+again.getMessage(),"UNCHANGED",again.getStatus());assertNull(again.getPlanId());
+            assertTrue(label,again.getDiff().stream().noneMatch(d->d.startsWith("ADD_CONDITION")));
+            assertEquals(calls,f.nativeCalls.size());assertEquals(before,DescriptorFacts.definition(f.savedPrevious(mode)));
+            long leaves=ConditionDescriptors.leaves(act(f.savedPrevious(mode),21)).stream().filter(c->c.getArgs().containsKey("statusId")).count();
+            assertEquals(label,1,leaves);
+        }
+    }
+    @Test public void aTransitionWithoutConditionsGetsANewAndRootAndAStatusOutsideTheVersionIsAddedWithAWarning() {
+        try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
+            WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(PS));
+            ConfigureWorkflowResponse preview=appliedPrevious(f,"ACTIVE",addingPrevious(22,previous("2","IMMEDIATELY_PREVIOUS",true)));
+            assertTrue(preview.getWarnings().toString(),preview.getWarnings().stream().anyMatch(w->w.contains("'In Progress' (2) is not a step of this workflow version")));
+            WorkflowDescriptor saved=f.savedPrevious("inactive");
+            assertEquals("AND",operatorOf(act(saved,22).getRestriction().getConditionsDescriptor()));
+            assertEquals(1,act(saved,22).getRestriction().getConditionsDescriptor().getConditions().size());
+            ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode node=f.conditionNode(PS,"ACTIVE",22,1);
+            assertEquals(List.of("PREVIOUS_STATUS","2","In Progress","IMMEDIATELY_PREVIOUS",true),List.of(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted()));
+            assertPreviousSaved(f,"ACTIVE",saved,preview,22);
+            assertOtherActionsUntouched(original,saved,22);
+        }
+    }
+    @Test public void aStatusRemovedOrRenamedBetweenPreviewAndApplyMakesThePlanStaleWithoutAWrite() {
+        try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
+            TransitionRule rule=addingPrevious(21,previous("1","ANY_PREVIOUS",null));
+            ConfigureWorkflowResponse removed=f.preview(f.existing(PS,"ACTIVE",List.of(rule)));assertNotNull(removed.getMessage(),removed.getPlanId());
+            String before=DescriptorFacts.definition(f.main.get(PS));
+            f.statusStore.remove("1");
+            ConfigureWorkflowResponse result=f.apply(removed);
+            assertEquals(result.getMessage(),"PREVIEW_STALE",result.getErrorCode());assertTrue(f.nativeCalls.isEmpty());
+            assertEquals(before,DescriptorFacts.definition(f.main.get(PS)));
+            ConfigureWorkflowResponse again=f.preview(f.existing(PS,"ACTIVE",List.of(rule)));
+            assertEquals(again.getMessage(),"UNKNOWN_STATUS",again.getErrorCode());assertNull(again.getPlanId());
+        }
+        try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
+            ConfigureWorkflowResponse preview=f.preview(f.existing(PS,"ACTIVE",List.of(addingPrevious(21,previous("1","ANY_PREVIOUS",null)))));assertNotNull(preview.getMessage(),preview.getPlanId());
+            when(f.statusStore.get("1").getName()).thenReturn("Reopened");
+            ConfigureWorkflowResponse result=f.apply(preview);
+            assertEquals(result.getMessage(),"PREVIEW_STALE",result.getErrorCode());assertTrue(f.nativeCalls.isEmpty());
+        }
+    }
+    @Test public void aSavedPreviousStatusConditionKeepsItsAddressWhenTheStatusIsRenamedAndIsRemovedByPathAndFingerprintInEveryMode() {
+        for(String mode:List.of("inactive","activeToDraft","draft"))try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld(mode)) {
+            String v=WorkflowConfigurationFixture.version(mode),sv=WorkflowConfigurationFixture.savedVersion(mode);
+            WorkflowDescriptor original=WorkflowConfigurationFixture.copy(f.main.get(PS));
+            ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode node=f.conditionNode(PS,v,23,2);
+            assertEquals(List.of("PREVIOUS_STATUS","1","Open","IMMEDIATELY_PREVIOUS",false),List.of(node.getKind(),node.getStatusId(),node.getStatusName(),node.getMode(),node.getInverted()));
+            when(f.statusStore.get("1").getName()).thenReturn("Reopened");
+            ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode renamed=f.conditionNode(PS,v,23,2);
+            assertEquals(mode,"Reopened",renamed.getStatusName());
+            assertEquals(mode,List.of(node.getStatusId(),node.getFingerprint(),node.getPath()),List.of(renamed.getStatusId(),renamed.getFingerprint(),renamed.getPath()));
+
+            ConfigureWorkflowResponse preview=appliedPrevious(f,v,WorkflowConfigurationPlannerTest.dropping(23,f.removeCondition(PS,v,23,2)));
+            assertEquals(mode,List.of("REMOVE_CONDITION: 23 path [2] PREVIOUS_STATUS fingerprint "+node.getFingerprint()+" effect WIDENS statusId 1 mode IMMEDIATELY_PREVIOUS"),
+                    preview.getDiff().stream().filter(d->d.startsWith("REMOVE_CONDITION")).toList());
+            WorkflowDescriptor saved=f.savedPrevious(mode);
+            assertEquals(mode,List.of(conditionXmls(original,23).get(0),conditionXmls(original,23).get(2)),conditionXmls(saved,23));
+            assertEquals(mode,List.of("GROUP","PROJECT_ROLE"),List.of(f.conditionNode(PS,sv,23,1).getKind(),f.conditionNode(PS,sv,23,2).getKind()));
+            assertPreviousSaved(f,sv,saved,preview,23);
+            assertOtherActionsUntouched(original,saved,23);
+        }
+    }
+    @Test public void anInvertedPreviousStatusConditionIsRemovedWithItsInversionInTheDiff() {
+        try(WorkflowConfigurationFixture f=WorkflowConfigurationFixture.previousStatusWorld("inactive")) {
+            appliedPrevious(f,"ACTIVE",addingPrevious(22,previous("1","ANY_PREVIOUS",true)));
+            String fp=f.conditionNode(PS,"ACTIVE",22,1).getFingerprint();
+            ConfigureWorkflowResponse preview=appliedPrevious(f,"ACTIVE",WorkflowConfigurationPlannerTest.dropping(22,f.removeCondition(PS,"ACTIVE",22,1)));
+            assertEquals(List.of("REMOVE_CONDITION: 22 path [1] PREVIOUS_STATUS fingerprint "+fp+" effect REMOVES_ALL statusId 1 mode ANY_PREVIOUS inverted"),
+                    preview.getDiff().stream().filter(d->d.startsWith("REMOVE_CONDITION")).toList());
+            assertNull("no restriction is left",act(f.main.get(PS),22).getRestriction());
         }
     }
 }

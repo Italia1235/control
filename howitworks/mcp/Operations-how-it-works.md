@@ -4,7 +4,7 @@
 
 - Every change to Jira takes two model calls and one human "yes": **preview** (`dryRun:true`) → showing the consequences and confirmation → **apply** through `start_operation` with `planId`.
 - The preview writes nothing, but it stores the plan and returns a single-use `planId`. Apply runs in the background and checks the Jira state against the plan **again**.
-- `start_operation` only queues the operation and immediately returns `operationId`. The outcome is read through `get_operation`.
+- `start_operation` queues the operation and waits up to 10 seconds: a fast operation returns its final state with the result, a long one returns `operationId` in `QUEUED`/`RUNNING`, and the outcome is read through `get_operation`.
 - Operation status `COMPLETED` means "the code ran to the end", not "Jira was changed". The domain outcome is in `result`.
 - How a tool reaches the model and the code at all: [MCP-how-it-works.md](MCP-how-it-works.md).
 - A domain example with a graph, screens, rules and forward-only execution: [Configure-workflow-how-it-works.md](Configure-workflow-how-it-works.md).
@@ -47,7 +47,7 @@ Input: `{toolName, arguments:{dryRun:false, planId}, sessionId?, changeSetId?}`.
 4. `sessionId` and `changeSetId` are either both given or both omitted (usually omitted: the plugin creates them itself);
 5. there is room in the queue: 2 worker threads and 32 queued, 34 slots in total, otherwise `BusyException`.
 
-Then `ChangeJournal.openOperation` records the operation in state `QUEUED`, the task goes to a background thread, and the client immediately gets an operation snapshot with `operationId`, `sessionId`, `changeSetId`. **`start_operation` does not check the plan owner, expiry or "already used"**: the service does that during execution (see below). So someone else's, expired or used plan yields a `COMPLETED` operation with `result.errorCode = PREVIEW_STALE`, not a `start_operation` refusal.
+Then `ChangeJournal.openOperation` records the operation in state `QUEUED`, the task goes to a background thread, and the client gets an operation snapshot (after waiting up to 10 seconds for a final state) with `operationId`, `sessionId`, `changeSetId`. **`start_operation` does not check the plan owner, expiry or "already used"**: the service does that during execution (see below). So someone else's, expired or used plan yields a `COMPLETED` operation with `result.errorCode = PREVIEW_STALE`, not a `start_operation` refusal.
 
 ### 4. Execution (background thread)
 

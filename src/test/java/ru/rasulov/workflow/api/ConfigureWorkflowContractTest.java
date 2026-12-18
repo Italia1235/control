@@ -93,7 +93,8 @@ public class ConfigureWorkflowContractTest {
         assertEquals(strings("op"), strings(changes.path("items").path("required")));
         JsonNode change = changes.path("items").path("properties");
         assertEquals(strings("ADD_STATUS", "REPLACE_STATUS", "UPDATE_TRANSITION", "ADD_TRANSITION",
-                "REMOVE_TRANSITION", "SET_INITIAL_STATUS", "UPDATE_METADATA", "REMOVE_STATUS"),
+                "REMOVE_TRANSITION", "SET_INITIAL_STATUS", "UPDATE_METADATA",
+                "ADD_STEP_PROPERTY", "UPDATE_STEP_PROPERTY", "REMOVE_STEP_PROPERTY", "REMOVE_STATUS"),
                 strings(change.path("op").path("enum")));
         assertEquals(1, change.path("transitionKey").path("minLength").asInt());
         assertEquals(255, change.path("transitionKey").path("maxLength").asInt());
@@ -132,7 +133,7 @@ public class ConfigureWorkflowContractTest {
     @Test
     public void transitionRuleAddressingAndScreenAreDescribedByProperties() throws Exception {
         JsonNode rule = schema().path("properties").path("transitionRules").path("items");
-        assertEquals(strings("transitionKey", "actionId", "screen", "removeValidators", "removeRequiredFields", "removeConditions", "removePostFunctions", "addValidators", "addConditions", "addPostFunctions"),
+        assertEquals(strings("transitionKey", "actionId", "screen", "removeValidators", "removeRequiredFields", "removeConditions", "removePostFunctions", "addValidators", "addConditions", "addPostFunctions", "conditionTree"),
                 names(rule.path("properties")));
         String key = rule.path("properties").path("transitionKey").path("description").asText();
         assertTrue(key, key.contains("create") && key.contains("actionId") && key.contains("ADD_TRANSITION"));
@@ -149,6 +150,160 @@ public class ConfigureWorkflowContractTest {
             assertTrue(word + " in " + screenText, screenText.contains(word));
         }
         assertTrue(screenText, screenText.contains("exactly one"));
+    }
+
+    /** The target tree is flat rows: no references, no combinators, closed objects, closed enums and the limits of the contract. */
+    @Test
+    public void conditionTreeBlockIsFlatClosedTypedAndDescribedByProperties() throws Exception {
+        JsonNode properties = schema().path("properties").path("transitionRules").path("items").path("properties");
+        JsonNode tree = properties.path("conditionTree");
+        assertEquals("object", tree.path("type").asText());
+        assertFalse(tree.path("additionalProperties").asBoolean(true));
+        assertEquals(strings("nodes"), names(tree.path("properties")));
+        assertEquals(strings("nodes"), strings(tree.path("required")));
+        JsonNode nodes = tree.path("properties").path("nodes");
+        assertEquals("array", nodes.path("type").asText());
+        assertEquals(1, nodes.path("minItems").asInt());
+        assertEquals(100, nodes.path("maxItems").asInt());
+        JsonNode item = nodes.path("items");
+        assertEquals("object", item.path("type").asText());
+        assertFalse(item.path("additionalProperties").asBoolean(true));
+        assertEquals(strings("parent", "kind", "operator", "source", "template", "parameters"), names(item.path("properties")));
+        assertEquals(strings("parent", "kind"), strings(item.path("required")));
+        JsonNode parent = item.path("properties").path("parent");
+        assertEquals("integer", parent.path("type").asText());
+        assertEquals(0, parent.path("minimum").asInt());
+        assertEquals(strings("GROUP", "KEEP", "LEAF"), strings(item.path("properties").path("kind").path("enum")));
+        assertEquals(strings("AND", "OR"), strings(item.path("properties").path("operator").path("enum")));
+        JsonNode source = item.path("properties").path("source");
+        assertEquals("object", source.path("type").asText());
+        assertFalse(source.path("additionalProperties").asBoolean(true));
+        assertEquals(strings("path", "expectedFingerprint"), names(source.path("properties")));
+        assertEquals(strings("path", "expectedFingerprint"), strings(source.path("required")));
+        JsonNode path = source.path("properties").path("path");
+        assertEquals("array", path.path("type").asText());
+        assertEquals(20, path.path("maxItems").asInt());
+        assertEquals("the root is the empty path", 0, path.path("minItems").asInt());
+        assertEquals("integer", path.path("items").path("type").asText());
+        assertEquals(1, path.path("items").path("minimum").asInt());
+        JsonNode fingerprint = source.path("properties").path("expectedFingerprint");
+        assertEquals(64, fingerprint.path("minLength").asInt());
+        assertEquals(64, fingerprint.path("maxLength").asInt());
+        JsonNode flat = properties.path("addConditions").path("properties").path("rules").path("items").path("properties");
+        assertEquals(strings(flat.path("template").path("enum")), strings(item.path("properties").path("template").path("enum")));
+        assertEquals("a leaf takes the same parameters as an addConditions rule",
+                names(flat.path("parameters").path("properties")), names(item.path("properties").path("parameters").path("properties")));
+        assertFalse(item.path("properties").path("parameters").path("additionalProperties").asBoolean(true));
+        String text = tree.path("description").asText() + " " + nodes.path("description").asText() + " " + item.path("description").asText() + " "
+                + parent.path("description").asText() + " " + item.path("properties").path("kind").path("description").asText() + " "
+                + source.path("description").asText() + " " + path.path("description").asText();
+        for (String word : new String[]{"depth-first", "parent", "KEEP", "GROUP", "LEAF", "get_workflow_conditions", "path", "fingerprint", "OR",
+                "removeConditions", "addConditions", "100", "20", "10", "transitionKey", "once"}) {
+            assertTrue(word + " in " + text, text.contains(word));
+        }
+        String flatText = properties.path("addConditions").path("description").asText();
+        assertTrue(flatText, flatText.contains("conditionTree"));
+    }
+
+    /** The agent is told about both ways to write conditions, the danger of OR, the addresses and the protocol; nothing promises a narrowing. */
+    @Test
+    public void toolDescriptionsRulesAndToolsDocumentTheConditionTree() throws Exception {
+        String description = null, conditionsDescription = null;
+        try (InputStream input = getClass().getResourceAsStream("/llm/workflow-tools.json")) {
+            for (JsonNode tool : new ObjectMapper().readTree(input)) {
+                if ("configure_workflow".equals(tool.path("name").asText())) description = tool.path("description").asText();
+                if ("get_workflow_conditions".equals(tool.path("name").asText())) conditionsDescription = tool.path("description").asText();
+            }
+        }
+        assertNotNull(description);
+        assertNotNull(conditionsDescription);
+        for (String word : new String[]{"conditionTree", "GROUP", "KEEP", "LEAF", "OR", "WIDEN", "OTHER", "expression", "VALIDATION_ERROR",
+                "UNSUPPORTED_DESCRIPTOR", "publish_workflow_draft", "start_operation", "PREVIEW_STALE", "addConditions", "removeConditions",
+                "targetVersion", "DRAFT_EXISTS", "get_workflow_conditions", "consumers", "UNCHANGED", "CONDITION_EXPRESSION_BEFORE"}) {
+            assertTrue(word + " in the configure_workflow description", description.contains(word));
+        }
+        assertFalse("conditions are no longer described as only narrowing", description.contains("ADDS only conditions that NARROW access"));
+        assertFalse("a tree plan promises no narrowing", description.contains("Conditions narrow access for ALL consumers"));
+        for (String word : new String[]{"expression", "COMPOUND", "OR", "parentheses", "OTHER", "conditionTree", "KEEP"}) {
+            assertTrue(word + " in the get_workflow_conditions description", conditionsDescription.contains(word));
+        }
+        String rules, tools;
+        try (InputStream input = getClass().getResourceAsStream("/llm/rules.md")) {
+            rules = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        tools = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("TOOLS.md")), java.nio.charset.StandardCharsets.UTF_8);
+        for (String word : new String[]{"conditionTree", "KEEP", "get_workflow_conditions", "expression", "OR", "WIDEN", "OTHER", "publish_workflow_draft"}) {
+            assertTrue(word + " in rules.md", rules.contains(word));
+        }
+        assertFalse("rules.md no longer promises that every access change narrows", rules.contains("Access is narrowed for ALL consuming projects"));
+        for (String word : new String[]{"conditionTree", "KEEP", "GROUP", "LEAF", "expression", "OR", "OTHER", "CONDITION_EXPRESSION_AFTER", "UPDATE_CONDITION_GROUP", "ADD_CONDITION_GROUP"}) {
+            assertTrue(word + " in TOOLS.md", tools.contains(word));
+        }
+    }
+
+    /** The example of TOOLS.md is a complete request that the server parses as written. */
+    @Test
+    public void theExampleOfToolsMdParsesAsWrittenIntoTheDocumentedTree() throws Exception {
+        String tools = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("TOOLS.md")), java.nio.charset.StandardCharsets.UTF_8);
+        String example = null;
+        java.util.regex.Matcher blocks = java.util.regex.Pattern.compile("(?s)```json\\s*(.*?)```").matcher(tools);
+        while (blocks.find()) if (blocks.group(1).contains("\"conditionTree\"")) { example = blocks.group(1); break; }
+        assertNotNull("TOOLS.md has a json example with conditionTree", example);
+
+        ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest request = ru.rasulov.common.impl.tools.RequestBodies.parse(example,
+                ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest.class);
+
+        ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest.ConditionTree tree = request.transitionRules().get(0).conditionTree();
+        assertEquals(5, tree.nodes().size());
+        assertEquals(Arrays.asList("GROUP", "GROUP", "LEAF", "LEAF", "LEAF"), Arrays.asList(tree.nodes().get(0).kind(), tree.nodes().get(1).kind(),
+                tree.nodes().get(2).kind(), tree.nodes().get(3).kind(), tree.nodes().get(4).kind()));
+        assertEquals(Arrays.asList(0, 1, 2, 2, 1), Arrays.asList(tree.nodes().get(0).parent(), tree.nodes().get(1).parent(), tree.nodes().get(2).parent(),
+                tree.nodes().get(3).parent(), tree.nodes().get(4).parent()));
+        assertEquals("OR", tree.nodes().get(1).operator());
+        assertEquals(Boolean.TRUE, tree.nodes().get(4).parameters().invert());
+    }
+
+    @Test
+    public void aConditionTreeIsParsedIntoRowsAndEveryWrongShapeIsRefusedWithItsRequestPath() throws Exception {
+        String request = "{\"dryRun\":true,\"existing\":{\"workflow\":\"W\",\"version\":\"ACTIVE\",\"expectedRevision\":\"r\"},\"transitionRules\":[{\"actionId\":21,"
+                + "\"conditionTree\":{\"nodes\":[{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"OR\"},"
+                + "{\"parent\":1,\"kind\":\"KEEP\",\"source\":{\"path\":[1,2],\"expectedFingerprint\":\"" + "a".repeat(64) + "\"}},"
+                + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"group\",\"parameters\":{\"group\":\"g\"}}]}}]}";
+        ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest parsed = ru.rasulov.common.impl.tools.RequestBodies.parse(request,
+                ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest.class);
+        List<ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest.TreeNode> nodes = parsed.transitionRules().get(0).conditionTree().nodes();
+        assertEquals(3, nodes.size());
+        assertEquals(Arrays.asList(1, 2), nodes.get(1).source().path());
+        assertEquals("g", nodes.get(2).parameters().group());
+        assertNull(nodes.get(0).source());
+
+        String at = "transitionRules[0].conditionTree.nodes[1]";
+        String[][] bad = {
+                {request.replace("\"parent\":1,\"kind\":\"KEEP\"", "\"parent\":\"1\",\"kind\":\"KEEP\""), at + ".parent"},
+                {request.replace("\"parent\":1,\"kind\":\"KEEP\"", "\"parent\":1.0,\"kind\":\"KEEP\""), at + ".parent"},
+                {request.replace("\"parent\":1,\"kind\":\"KEEP\"", "\"parent\":null,\"kind\":\"KEEP\""), at + ".parent"},
+                {request.replace("\"kind\":\"KEEP\"", "\"kind\":3"), at + ".kind"},
+                {request.replace("\"path\":[1,2]", "\"path\":[1,\"2\"]"), at + ".source.path"},
+                {request.replace("\"path\":[1,2]", "\"path\":[1.5]"), at + ".source.path"},
+                {request.replace("\"path\":[1,2]", "\"path\":\"1\""), at + ".source.path"},
+                {request.replace("\"expectedFingerprint\":\"" + "a".repeat(64) + "\"", "\"expectedFingerprint\":7"), at + ".source.expectedFingerprint"},
+                {request.replace("\"source\":{", "\"source\":{\"extra\":1,"), "\"extra\""},
+                {request.replace("\"kind\":\"KEEP\",", "\"kind\":\"KEEP\",\"extra\":1,"), "\"extra\""},
+                {request.replace("\"conditionTree\":{", "\"conditionTree\":{\"extra\":1,"), "\"extra\""},
+                {request.replace("\"conditionTree\":{\"nodes\":[", "\"conditionTree\":{\"nodes\":[null,"), "transitionRules[0].conditionTree.nodes[0]"},
+                {request.replace("\"conditionTree\":{\"nodes\":[", "\"conditionTree\":{\"nodes\":[5,"), "transitionRules[0].conditionTree.nodes[0]"},
+                {request.replace("\"conditionTree\":{\"nodes\":[", "\"conditionTree\":{\"nodes\":{\"a\":1},\"unused\":["), "transitionRules[0].conditionTree.nodes"},
+                {request.replace("\"conditionTree\":{\"nodes\":[", "\"conditionTree\":[").replace("]}}]}", "]}]}"), "conditionTree"},
+                {request.replace("\"conditionTree\":{", "\"conditionTree\":null,\"x\":{"), "conditionTree"},
+        };
+        for (String[] c : bad) {
+            try {
+                ru.rasulov.common.impl.tools.RequestBodies.parse(c[0], ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest.class);
+                fail("accepted " + c[0]);
+            } catch (ru.rasulov.common.api.exception.InvalidRequestException expected) {
+                assertTrue(c[1] + " in " + expected.getMessage(), expected.getMessage().contains(c[1]));
+            }
+        }
     }
 
     /** A validator is removed by the position and fingerprint that get_workflow_validators returned; the blocks are closed and typed. */
@@ -332,6 +487,24 @@ public class ConfigureWorkflowContractTest {
         }
     }
 
+    /** Step properties ops and addressing rules are documented in schema and rules.md (GH-59 AC-5). */
+    @Test
+    public void stepPropertiesOpsAreDescribedInSchemaAndRules() throws Exception {
+        JsonNode change = schema().path("properties").path("existing").path("properties").path("changes")
+                .path("items").path("properties");
+        assertEquals("string", change.path("propertyKey").path("type").asText());
+        assertEquals(1, change.path("propertyKey").path("minLength").asInt());
+        assertEquals(255, change.path("propertyKey").path("maxLength").asInt());
+        assertEquals("string", change.path("propertyValue").path("type").asText());
+        assertEquals(1000, change.path("propertyValue").path("maxLength").asInt());
+        String rules;
+        try (InputStream input = getClass().getResourceAsStream("/llm/rules.md")) {
+            rules = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertTrue("ADD_STEP_PROPERTY in rules.md", rules.contains("ADD_STEP_PROPERTY"));
+        assertTrue("statusId in rules.md", rules.contains("statusId"));
+    }
+
     /** Validators are one object type; the template decides which parameters are allowed. */
     @Test
     public void validatorFormsAreDescribedByTemplateAndParameters() throws Exception {
@@ -360,14 +533,58 @@ public class ConfigureWorkflowContractTest {
         assertEquals(strings("AND"), strings(conditions.path("properties").path("operator").path("enum")));
         JsonNode item = conditions.path("properties").path("rules").path("items");
         assertEquals(strings("template", "parameters"), strings(item.path("required")));
-        assertEquals(strings("group", "project_role", "only_reporter", "only_assignee", "hide_transition", "users", "user_in_fields"),
+        assertEquals(strings("group", "project_role", "only_reporter", "only_assignee", "hide_transition", "users", "user_in_fields", "previous_status"),
                 strings(item.path("properties").path("template").path("enum")));
         JsonNode parameters = item.path("properties").path("parameters");
-        assertEquals(strings("group", "roles", "invert", "userKeys", "fieldIds"), names(parameters.path("properties")));
+        assertEquals(strings("group", "roles", "invert", "userKeys", "fieldIds", "statusId", "mode"), names(parameters.path("properties")));
+        assertEquals("string", parameters.path("properties").path("statusId").path("type").asText());
+        assertEquals(1, parameters.path("properties").path("statusId").path("minLength").asInt());
+        assertEquals(18, parameters.path("properties").path("statusId").path("maxLength").asInt());
+        assertFalse("the digits are checked by the server", parameters.path("properties").path("statusId").has("pattern"));
+        assertEquals(strings("IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS"), strings(parameters.path("properties").path("mode").path("enum")));
+        assertFalse(parameters.path("additionalProperties").asBoolean());
         String text = parameters.path("description").asText();
         assertTrue(text, text.contains("group") && text.contains("project_role") && text.contains("roles"));
         assertEquals(strings("string", "integer"),
                 strings(parameters.path("properties").path("roles").path("items").path("type")));
+    }
+
+    /** The tool description, the schema, rules.md and TOOLS.md say what previous_status is, how it reads the history and what it needs. */
+    @Test
+    public void toolDescriptionSchemaRulesAndToolsDocumentThePreviousStatusCondition() throws Exception {
+        String description = null, conditionsDescription = null;
+        try (InputStream input = getClass().getResourceAsStream("/llm/workflow-tools.json")) {
+            for (JsonNode tool : new ObjectMapper().readTree(input)) {
+                if ("configure_workflow".equals(tool.path("name").asText())) description = tool.path("description").asText();
+                if ("get_workflow_conditions".equals(tool.path("name").asText())) conditionsDescription = tool.path("description").asText();
+            }
+        }
+        assertNotNull(description);
+        assertNotNull(conditionsDescription);
+        for (String word : new String[]{"previous_status", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS", "statusId", "invert", "INITIAL",
+                "Control plugin", "ADD_CONDITION", "available only when", "list_statuses", "UNKNOWN_STATUS"}) {
+            assertTrue(word + " in the configure_workflow description", description.contains(word));
+        }
+        for (String word : new String[]{"PREVIOUS_STATUS", "statusId", "statusName", "mode", "inverted", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS"}) {
+            assertTrue(word + " in the get_workflow_conditions description", conditionsDescription.contains(word));
+        }
+        JsonNode item = schema().path("properties").path("transitionRules").path("items").path("properties").path("addConditions")
+                .path("properties").path("rules").path("items");
+        String text = item.path("properties").path("template").path("description").asText() + " "
+                + item.path("properties").path("parameters").path("description").asText() + " "
+                + item.path("properties").path("parameters").path("properties").path("invert").path("description").asText();
+        for (String word : new String[]{"previous_status", "statusId", "mode"}) assertTrue(word + " in " + text, text.contains(word));
+        String rules, tools;
+        try (InputStream input = getClass().getResourceAsStream("/llm/rules.md")) {
+            rules = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        tools = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("TOOLS.md")), java.nio.charset.StandardCharsets.UTF_8);
+        for (String word : new String[]{"previous_status", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS", "statusId", "invert"}) {
+            assertTrue(word + " in rules.md", rules.contains(word));
+        }
+        for (String word : new String[]{"previous_status", "PREVIOUS_STATUS", "IMMEDIATELY_PREVIOUS", "ANY_PREVIOUS", "statusId"}) {
+            assertTrue(word + " in TOOLS.md", tools.contains(word));
+        }
     }
 
     @Test

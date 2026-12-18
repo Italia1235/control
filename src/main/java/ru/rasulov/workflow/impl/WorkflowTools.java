@@ -13,6 +13,7 @@ import ru.rasulov.workflow.api.dto.clone.CloneWorkflowsRequest;
 import ru.rasulov.workflow.api.dto.publish.PublishWorkflowDraftRequest;
 import ru.rasulov.workflow.api.dto.edit.RenameWorkflowRequest;
 import ru.rasulov.workflow.api.dto.edit.UpdateStatusRequest;
+import ru.rasulov.workflow.api.dto.migrate.MigrateWorkflowStatusRequest;
 import javax.inject.Inject;
 import javax.inject.Named;
 import java.util.ArrayList;
@@ -35,14 +36,16 @@ public class WorkflowTools implements ToolProvider {
     private final WorkflowValidatorReader validatorReader;
     private final WorkflowConditionReader conditionReader;
     private final WorkflowPostFunctionReader postFunctionReader;
+    private final WorkflowStatusMigrator statusMigrator;
     @Inject public WorkflowTools(WorkflowConfigurer configurer, WorkflowStatusReader statusReader,
             WorkflowAssigner assigner, WorkflowCloner cloner, WorkflowDraftPublisher publisher,
             WorkflowReader reader, WorkflowRenamer renamer, StatusUpdater statusUpdater,
             WorkflowCopier copier, WorkflowValidatorReader validatorReader, WorkflowConditionReader conditionReader,
-            WorkflowPostFunctionReader postFunctionReader) {
+            WorkflowPostFunctionReader postFunctionReader, WorkflowStatusMigrator statusMigrator) {
         this.configurer=configurer;this.statusReader=statusReader;this.assigner=assigner;this.cloner=cloner;this.publisher=publisher;
         this.reader=reader;this.renamer=renamer;this.statusUpdater=statusUpdater;this.copier=copier;
         this.validatorReader=validatorReader;this.conditionReader=conditionReader;this.postFunctionReader=postFunctionReader;
+        this.statusMigrator=statusMigrator;
     }
     @Override public Map<String,ToolCall> tools() {
         Map<String,ToolCall> tools=new LinkedHashMap<>();
@@ -53,6 +56,7 @@ public class WorkflowTools implements ToolProvider {
         tools.put("assign_workflow",args->assigner.assign(ToolArguments.parse(args,AssignWorkflowRequest.class)));
         tools.put("clone_project_workflows",args->cloner.clone(ToolArguments.parse(args,CloneWorkflowsRequest.class)));
         tools.put("publish_workflow_draft",args->publisher.publish(ToolArguments.parse(args,PublishWorkflowDraftRequest.class)));
+        tools.put("migrate_workflow_status",args->statusMigrator.migrate(ToolArguments.parse(args,MigrateWorkflowStatusRequest.class)));
         tools.put("get_workflow",args->{ToolArguments.allowOnly(args,"workflow","version");return reader.read(ToolArguments.text(args,"workflow"),ToolArguments.text(args,"version"));});
         tools.put("rename_workflow",args->renamer.rename(ToolArguments.parse(args,RenameWorkflowRequest.class)));
         tools.put("update_status",args->statusUpdater.update(ToolArguments.parse(args,UpdateStatusRequest.class)));

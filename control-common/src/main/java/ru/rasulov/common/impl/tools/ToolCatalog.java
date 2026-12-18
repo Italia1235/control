@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 /**
@@ -58,7 +59,10 @@ public class ToolCatalog {
         return plugin == null ? null : plugin.getPluginInformation().getVersion();
     }
 
-    /** The rules that hold for all tools. */
+    /**
+     * The rules that hold for all tools, then the {@code TOOL INDEX}: every published tool as {@code name(arguments)},
+     * so a client that reaches tools through search (Code Mode) picks them without searching by general words.
+     */
     public String instructions() {
         String loaded = rules;
         if (loaded == null) {
@@ -68,13 +72,37 @@ public class ToolCatalog {
                 for (int n = in.read(buffer); n >= 0; n = in.read(buffer)) {
                     bytes.write(buffer, 0, n);
                 }
-                loaded = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                loaded = new String(bytes.toByteArray(), StandardCharsets.UTF_8) + toolIndex();
             } catch (IOException e) {
                 throw new IllegalStateException("Cannot read " + RULES_FILE, e);
             }
             rules = loaded;
         }
         return loaded;
+    }
+
+    private String toolIndex() {
+        StringBuilder index = new StringBuilder("\nTOOL INDEX (name(arguments); ? optional, {} takes objects)\n");
+        for (JsonNode tool : mcpTools()) {
+            JsonNode schema = tool.path("inputSchema");
+            Set<String> required = new HashSet<String>();
+            for (JsonNode name : schema.path("required")) {
+                required.add(name.asText());
+            }
+            index.append(tool.get("name").asText()).append('(');
+            Iterator<Map.Entry<String, JsonNode>> properties = schema.path("properties").fields();
+            while (properties.hasNext()) {
+                Map.Entry<String, JsonNode> property = properties.next();
+                JsonNode type = property.getValue();
+                boolean objects = "object".equals(type.path("type").asText())
+                        || "object".equals(type.path("items").path("type").asText());
+                index.append(property.getKey()).append(objects ? "{}" : "")
+                        .append(required.contains(property.getKey()) ? "" : "?")
+                        .append(properties.hasNext() ? ", " : "");
+            }
+            index.append(")\n");
+        }
+        return index.toString();
     }
 
     /**

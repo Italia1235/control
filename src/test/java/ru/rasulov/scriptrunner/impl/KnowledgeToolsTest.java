@@ -8,6 +8,7 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import ru.rasulov.common.impl.AdministratorGuard;
+import ru.rasulov.common.impl.drafts.DraftArchive;
 import ru.rasulov.common.impl.tools.McpServer;
 import ru.rasulov.common.impl.tools.ToolCatalog;
 import ru.rasulov.common.impl.tools.ToolRegistry;
@@ -21,14 +22,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.mock;
 
 public class KnowledgeToolsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** The size budget of an answer is what the model reads; the correlation ids in {@code _meta} are not part of it. */
+    private static String withoutMeta(String rawRpc) {
+        return rawRpc.replaceFirst(",\"_meta\":\\{[^{}]*\\}", "");
+    }
+
     private static final String JIRA = "10.3.24";
     private static final String SR = "9.47.0";
+    private static final String POST_FUNCTION_SR = "9.46.0";
+    private static final String ASSIGNEE_RECIPE = "recipe.field.assign-from-user-field";
     private static final String SEARCH = "search_scriptrunner_knowledge";
     private static final String GET = "get_scriptrunner_knowledge";
     private static final String TARGET = "\"target\":{\"jira\":\"" + JIRA + "\",\"scriptRunner\":\"" + SR + "\"}";
@@ -54,6 +64,10 @@ public class KnowledgeToolsTest {
 
     private static KnowledgeTools.Instance instance(boolean installed, boolean enabled, String version) {
         return new KnowledgeTools.Instance(JIRA, new KnowledgeTools.ScriptRunner(installed, enabled, version));
+    }
+
+    static KnowledgeTools offlineTools(Supplier<KnowledgeTools.Instance> instance, KnowledgeCorpus corpus) {
+        return new KnowledgeTools(instance, corpus, mock(DraftArchive.class));
     }
 
     static McpServer server(KnowledgeTools tools) {
@@ -85,7 +99,7 @@ public class KnowledgeToolsTest {
 
     @Test
     public void explicitVerifiedTargetSucceedsEvenWithoutAMatchingInstance() throws Exception {
-        McpServer server = server(new KnowledgeTools(instance::get, fixture()));
+        McpServer server = server(offlineTools(instance::get, fixture()));
         instance.set(instance(false, false, null));
         String alternatives = "verified targets for listener: Jira " + JIRA + " / ScriptRunner " + SR;
         error(server, SEARCH, LISTENER + "}", "SCRIPTRUNNER_ABSENT", "Jira " + JIRA, "not installed", alternatives);
@@ -125,7 +139,7 @@ public class KnowledgeToolsTest {
 
     @Test
     public void getPinsVersionAndPairWhileInstanceChangesAndDeduplicatesClosure() throws Exception {
-        McpServer server = server(new KnowledgeTools(instance::get, fixture()));
+        McpServer server = server(offlineTools(instance::get, fixture()));
         JsonNode search = ok(server, SEARCH, LISTENER + ",\"types\":[\"checklist\"]}");
         assertEquals("pitfall.listener.redelivery", search.at("/mandatory/0/id").asText());
         assertEquals(0, search.path("catalog").size());
@@ -148,11 +162,12 @@ public class KnowledgeToolsTest {
     }
 
     @Test
-    public void publishedCorpusUsesExactlyItsVerifiedPair() throws Exception {
+    public void publishedCorpusUsesExactlyItsVerifiedPairs() throws Exception {
         var corpus = KnowledgeCorpus.load();
-        var tools = new KnowledgeTools(instance::get, corpus);
+        var tools = offlineTools(instance::get, corpus);
         var server = server(tools);
-        assertEquals(List.of(new KnowledgeCorpus.Target(JIRA, SR)), corpus.targets());
+        assertEquals(List.of(new KnowledgeCorpus.Target(JIRA, POST_FUNCTION_SR),
+                new KnowledgeCorpus.Target(JIRA, SR)), corpus.targets());
         var readTools = new HashSet<String>();
         String listing = server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
         for (JsonNode tool : JSON.readTree(listing).at("/result/tools")) {
@@ -211,7 +226,7 @@ public class KnowledgeToolsTest {
     @Test
     public void allThirteenKindsRouteToOwnContractsAndIsolatePayloads() throws Exception {
         var corpus = KnowledgeCorpus.load();
-        var server = server(new KnowledgeTools(instance::get, corpus));
+        var server = server(offlineTools(instance::get, corpus));
         JsonNode listed = JSON.readTree(server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"))
                 .at("/result/tools");
         JsonNode expectedEnum = JSON.valueToTree(KINDS);
@@ -237,8 +252,9 @@ public class KnowledgeToolsTest {
         }
 
         for (String kind : KINDS) {
+            String args = "{\"kind\":\"" + kind + "\"" + (kind.equals("post_function") ? "," + TARGET : "") + "}";
             String rawRpc = server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\""
-                    + SEARCH + "\",\"arguments\":{\"kind\":\"" + kind + "\"}}}");
+                    + SEARCH + "\",\"arguments\":" + args + "}}");
             JsonNode rawResult = JSON.readTree(rawRpc).path("result");
             assertFalse(rawRpc, rawResult.path("isError").asBoolean());
             String rawJson = rawResult.at("/content/0/text").asText();
@@ -253,17 +269,22 @@ public class KnowledgeToolsTest {
 
             if (kind.equals("select")) {
                 assertTrue("select payload was " + rawJson.length() + " chars", rawJson.length() <= 2500);
-                assertTrue("select raw RPC was " + rawRpc.length() + " chars", rawRpc.length() <= 2500);
+                assertTrue("select raw RPC was " + rawRpc.length() + " chars", withoutMeta(rawRpc).length() <= 2500);
                 assertEquals(0, payload.path("mandatory").size());
                 assertEquals(0, payload.path("catalog").size());
             } else if (!kind.equals("listener")) {
                 if (kind.equals("behaviour") || kind.equals("post_function")) {
                     assertTrue(kind + " payload was " + rawJson.length() + " chars", rawJson.length() <= 7000);
-                    assertTrue(kind + " raw RPC was " + rawRpc.length() + " chars", rawRpc.length() <= 7000);
+                    assertTrue(kind + " raw RPC was " + rawRpc.length() + " chars", withoutMeta(rawRpc).length() <= 7000);
                 }
-                assertEquals(kind, 0, payload.path("mandatory").size());
+                boolean bulk = kind.equals("console") || kind.equals("scheduled_job");
+                assertEquals(kind, bulk ? 1 : 0, payload.path("mandatory").size());
+                if (bulk) assertEquals("pitfall.bulk-update-validation", payload.at("/mandatory/0/id").asText());
                 var ids = new HashSet<String>();
                 payload.path("catalog").forEach(card -> ids.add(card.path("id").asText()));
+                if (kind.equals("post_function")) {
+                    assertFalse("Assignee recipe exposed for ScriptRunner " + SR, ids.contains(ASSIGNEE_RECIPE));
+                }
                 assertEquals(kind, MAIL_KINDS.contains(kind), ids.contains("reference.hapi.mail"));
                 assertTrue(kind + ": " + ids, ids.containsAll(List.of("reference.hapi.users", "reference.hapi.groups",
                         "reference.hapi.issues", "reference.hapi.fields-and-workflow", "reference.hapi.links-and-watchers",
@@ -292,9 +313,28 @@ public class KnowledgeToolsTest {
     }
 
     @Test
+    public void postFunctionCatalogIncludesAssigneeRecipeOnItsVerifiedPair() throws Exception {
+        var server = server(offlineTools(instance::get, KnowledgeCorpus.load()));
+        String target = TARGET.replace(SR, POST_FUNCTION_SR);
+        String rawRpc = server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\""
+                + SEARCH + "\",\"arguments\":{\"kind\":\"post_function\"," + target + "}}}");
+        JsonNode result = JSON.readTree(rawRpc).path("result");
+        assertFalse(rawRpc, result.path("isError").asBoolean());
+        String rawJson = result.at("/content/0/text").asText();
+        JsonNode payload = JSON.readTree(rawJson);
+        assertEquals(JIRA, payload.at("/context/target/jira").asText());
+        assertEquals(POST_FUNCTION_SR, payload.at("/context/target/scriptRunner").asText());
+        var ids = new HashSet<String>();
+        payload.path("catalog").forEach(card -> ids.add(card.path("id").asText()));
+        assertTrue("Assignee recipe missing from post-function catalog", ids.contains(ASSIGNEE_RECIPE));
+        assertTrue("post_function payload was " + rawJson.length() + " chars", rawJson.length() <= 7000);
+        assertTrue("post_function raw RPC was " + rawRpc.length() + " chars", withoutMeta(rawRpc).length() <= 7000);
+    }
+
+    @Test
     public void assuranceAndTargetVerificationRespectInstanceStatesAndPerKindPairs() throws Exception {
         var corpus = KnowledgeCorpus.load();
-        var server = server(new KnowledgeTools(instance::get, corpus));
+        var server = server(offlineTools(instance::get, corpus));
 
         for (var state : Map.of(
                 "MATCH", instance(true, true, SR),
@@ -320,7 +360,8 @@ public class KnowledgeToolsTest {
         instance.set(instance(false, false, null));
         String listenerPairs = "verified targets for listener: Jira " + JIRA + " / ScriptRunner " + SR;
         String listenerHint = "For a draft for another pair, pass that verified target explicitly; do not assume local compatibility.";
-        String behaviourPairs = "baseline targets for behaviour (DOCUMENTED_ONLY, not runtime-verified): Jira " + JIRA + " / ScriptRunner " + SR;
+        String baselinePairs = ": Jira " + JIRA + " / ScriptRunner " + POST_FUNCTION_SR + ", Jira " + JIRA + " / ScriptRunner " + SR;
+        String behaviourPairs = "baseline targets for behaviour (DOCUMENTED_ONLY, not runtime-verified)" + baselinePairs;
         String documentedHint = "For a draft, pass an available baseline target explicitly; documentation is not runtime verification and does not prove local compatibility.";
         error(server, SEARCH, LISTENER + "}", "SCRIPTRUNNER_ABSENT", listenerPairs, listenerHint);
         error(server, SEARCH, LISTENER + "," + TARGET.replace(SR, "9.48.0") + "}", "VERSION_NOT_VERIFIED",
@@ -332,7 +373,7 @@ public class KnowledgeToolsTest {
                 "VERSION_NOT_VERIFIED", "unavailable target: Jira " + JIRA + " / ScriptRunner 9.48.0", behaviourPairs, documentedHint);
         assertFalse(behaviourUnverified, behaviourUnverified.contains("verified target"));
         String selectAbsent = error(server, SEARCH, "{\"kind\":\"select\"}", "SCRIPTRUNNER_ABSENT",
-                "baseline targets for select (DOCUMENTED_ONLY, not runtime-verified): Jira " + JIRA + " / ScriptRunner " + SR,
+                "baseline targets for select (DOCUMENTED_ONLY, not runtime-verified)" + baselinePairs,
                 documentedHint);
         assertFalse(selectAbsent, selectAbsent.contains("verified target"));
         String selectUnverified = error(server, SEARCH, "{\"kind\":\"select\"," + TARGET.replace(SR, "9.48.0") + "}",
@@ -349,7 +390,7 @@ public class KnowledgeToolsTest {
         multiPairFiles.put("contract/contract.console.md",
                 documentedCard("contract.console", "contract", "[console]", "Summary", pinned, false));
         var multiPair = new KnowledgeCorpus(multiPairFiles);
-        var multiServer = server(new KnowledgeTools(instance::get, multiPair));
+        var multiServer = server(offlineTools(instance::get, multiPair));
         instance.set(instance(true, true, "9.48.0"));
         error(multiServer, SEARCH, LISTENER + "," + TARGET.replace(SR, "9.48.0") + "}", "VERSION_NOT_VERIFIED",
                 "verified targets for listener: Jira " + JIRA + " / ScriptRunner " + SR);
@@ -369,7 +410,7 @@ public class KnowledgeToolsTest {
 
     @Test
     public void searchReturnsTwoShortListenerExamplesWithoutFetchingCards() throws Exception {
-        var server = server(new KnowledgeTools(instance::get, KnowledgeCorpus.load()));
+        var server = server(offlineTools(instance::get, KnowledgeCorpus.load()));
         String guide = ok(server, SEARCH, LISTENER + "}").at("/contract/body").asText();
         assertTrue("The whole starter guide must fit in the initial response budget", guide.length() <= 4000);
         var groovy = java.util.regex.Pattern.compile("(?ms)^```groovy\\h*\\R.+?^```\\h*$");
@@ -378,7 +419,7 @@ public class KnowledgeToolsTest {
 
     @Test
     public void behaviourContractDistinguishesTransitionValidationFromNonTransitionEdits() throws Exception {
-        var server = server(new KnowledgeTools(instance::get, KnowledgeCorpus.load()));
+        var server = server(offlineTools(instance::get, KnowledgeCorpus.load()));
         String behaviourBody = ok(server, SEARCH, "{\"kind\":\"behaviour\"}").at("/contract/body").asText();
         String validatorBody = ok(server, SEARCH, "{\"kind\":\"validator\"}").at("/contract/body").asText();
 
@@ -395,7 +436,7 @@ public class KnowledgeToolsTest {
 
     @Test
     public void priorityContractsFollowFiveBlockEngineeringFormatAndPreserveListenerExamples() throws Exception {
-        var server = server(new KnowledgeTools(instance::get, KnowledgeCorpus.load()));
+        var server = server(offlineTools(instance::get, KnowledgeCorpus.load()));
         for (String kind : ScriptRunnerCorpusCompileSupport.PRIORITY_KINDS) {
             String body = ok(server, SEARCH, "{\"kind\":\"" + kind + "\"}").at("/contract/body").asText();
             assertTrue(kind + " missing UI-настройка", body.contains("## UI-настройка"));
@@ -466,12 +507,12 @@ public class KnowledgeToolsTest {
                         && guardSegment.contains("current.resolution != null")
                         && guardSegment.contains("dueDate") && guardSegment.contains("isBefore(today)"));
         assertTrue("Scheduled Job loop must bound total inspected candidates even when skipped",
-                jobCode.contains("inspected++") && jobCode.contains("inspected < 50"));
+                jobCode.contains("Issues.search(jql).take(50).each {") && !jobCode.contains("continue"));
     }
 
     @Test
     public void validatorPostFunctionAndBehaviourReflectLiveRunObservations() throws Exception {
-        var server = server(new KnowledgeTools(instance::get, KnowledgeCorpus.load()));
+        var server = server(offlineTools(instance::get, KnowledgeCorpus.load()));
         String validatorBody = ok(server, SEARCH, "{\"kind\":\"validator\"}").at("/contract/body").asText();
         String postFunctionBody = ok(server, SEARCH, "{\"kind\":\"post_function\"}").at("/contract/body").asText();
         String behaviourBody = ok(server, SEARCH, "{\"kind\":\"behaviour\"}").at("/contract/body").asText();
@@ -512,7 +553,7 @@ public class KnowledgeToolsTest {
     @Test
     public void factMatricesProvideAttributedFactsAndRespectRoutingAndDocumentedRules() throws Exception {
         var corpus = KnowledgeCorpus.load();
-        var server = server(new KnowledgeTools(instance::get, corpus));
+        var server = server(offlineTools(instance::get, corpus));
         String version = corpus.version();
 
         String listenerGet = LISTENER + "," + TARGET + ",\"kbVersion\":\"" + version + "\",\"ids\":[\"reference.matrix.events\"]}";
@@ -570,7 +611,8 @@ public class KnowledgeToolsTest {
         }
         for (String op : List.of("setCustomFieldValue", "clearCustomField", "addComment", "internal()",
                 "setLabels", "dueDate", "link(", "addWatcher", "createSubTask", "transition(",
-                "Users.runAs", "canView(", "isMemberOfGroup(", "isMemberOfRole(", "Mail.send", "ComponentAccessor")) {
+                "Users.runAs", "canView(", "isMemberOfGroup(", "isMemberOfRole(", "Mail.send", "ComponentAccessor",
+                "Issues.getByKey(", "setAssignee(", "IssueService")) {
             assertTrue("HAPI boundary matrix missing " + op, hapiBoundaryBody.contains(op));
         }
 
@@ -582,7 +624,7 @@ public class KnowledgeToolsTest {
     @Test
     public void usersAndGroupsReferencesDocumentLoggedInUserRolesGroupsAndPermissions() throws Exception {
         var corpus = KnowledgeCorpus.load();
-        var server = server(new KnowledgeTools(instance::get, corpus));
+        var server = server(offlineTools(instance::get, corpus));
         String validatorSearch = "{\"kind\":\"validator\"}";
         JsonNode search = ok(server, SEARCH, validatorSearch);
         String version = search.at("/context/kbVersion").asText();
@@ -700,7 +742,7 @@ public class KnowledgeToolsTest {
                         "get_workflow_validators", "get_workflow_conditions",
                         "get_workflow_postfunctions", "start_operation")));
 
-        var server = server(new KnowledgeTools(instance::get, KnowledgeCorpus.load()));
+        var server = server(offlineTools(instance::get, KnowledgeCorpus.load()));
         String selectBody = ok(server, SEARCH, "{\"kind\":\"select\"}").at("/contract/body").asText();
         String conditionBody = ok(server, SEARCH, "{\"kind\":\"condition\"}").at("/contract/body").asText();
         String validatorBody = ok(server, SEARCH, "{\"kind\":\"validator\"}").at("/contract/body").asText();
@@ -748,6 +790,8 @@ public class KnowledgeToolsTest {
     public void publishedCardsResolveToTheApprovedVerificationRecord() throws Exception {
         String evidence = "LOCAL-023-HAPI-1";
         String date = "2026-12-01";
+        String postFunctionEvidence = "GH-36-LIVE-1";
+        String postFunctionDate = "2026-12-11";
         // The verification record stays in the development repository; the public export does not contain it.
         Path record = SPEC.resolve("verification.md");
         if (Files.exists(record)) {
@@ -756,9 +800,22 @@ public class KnowledgeToolsTest {
                     protocol.lines().anyMatch(line -> line.startsWith("- **" + evidence + "**, " + date + ":"))
                             && protocol.contains("Jira " + JIRA + " / ScriptRunner " + SR));
         }
+        Path postFunctionRecord = Path.of("specs", "GH-36-assign-from-user-field", "verification.md");
+        if (Files.exists(postFunctionRecord)) {
+            var protocol = Files.readString(postFunctionRecord);
+            assertTrue("Missing Assignee recipe evidence and target pair",
+                    protocol.contains("**[" + postFunctionEvidence + "](#gh-36-live-1)**, " + postFunctionDate + ":")
+                            && protocol.contains("Jira " + JIRA + " / ScriptRunner " + POST_FUNCTION_SR));
+        }
+        var approvedByKind = Map.of(
+                "listener", Map.of("kind", "listener", "jira", JIRA, "scriptRunner", SR,
+                        "date", date, "evidence", evidence),
+                "post_function", Map.of("kind", "post_function", "jira", JIRA, "scriptRunner", POST_FUNCTION_SR,
+                        "date", postFunctionDate, "evidence", postFunctionEvidence));
         var yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
         Path kb = Path.of("control-scriptrunner/src/main/resources/llm/scriptrunner/kb");
-        var verifiedIds = new HashSet<String>();
+        var verifiedListenerIds = new HashSet<String>();
+        var verifiedPostFunctionIds = new HashSet<String>();
         int documentedContracts = 0;
         for (String path : Files.readAllLines(kb.resolve("index.txt"))) {
             String source = Files.readString(kb.resolve(path)).replace("\r\n", "\n");
@@ -769,15 +826,32 @@ public class KnowledgeToolsTest {
                 if ("contract".equals(metadata.get("type"))) documentedContracts++;
                 continue;
             }
-            verifiedIds.add(String.valueOf(metadata.get("id")));
-            assertEquals(path, List.of("listener"), metadata.get("kinds"));
-            assertEquals(path, List.of(Map.of("kind", "listener", "jira", JIRA, "scriptRunner", SR,
-                    "date", date, "evidence", evidence)), metadata.get("verifiedOn"));
-            assertTrue(path, ((List<?>) metadata.get("sources")).stream().map(Object::toString)
-                    .map(URI::create).anyMatch(uri -> "https".equals(uri.getScheme())
-                            && "docs.adaptavist.com".equals(uri.getHost()) && uri.getPath().startsWith("/sr4js/")));
+            assertEquals(path, "verified", metadata.get("status"));
+            var kinds = (List<?>) metadata.get("kinds");
+            var entries = (List<?>) metadata.get("verifiedOn");
+            assertFalse(path, kinds.isEmpty());
+            assertEquals(path, kinds.size(), entries.size());
+            for (Object kind : kinds) {
+                var approved = approvedByKind.get(kind);
+                assertNotNull(path + ": unapproved kind " + kind, approved);
+                assertTrue(path + ": missing approved verification for " + kind, entries.contains(approved));
+            }
+            String id = String.valueOf(metadata.get("id"));
+            var sources = ((List<?>) metadata.get("sources")).stream().map(Object::toString).map(URI::create).toList();
+            if (kinds.contains("listener")) {
+                verifiedListenerIds.add(id);
+                assertTrue(path, sources.stream().anyMatch(uri -> "https".equals(uri.getScheme())
+                        && "docs.adaptavist.com".equals(uri.getHost()) && uri.getPath().startsWith("/sr4js/")));
+            }
+            if (kinds.contains("post_function")) {
+                verifiedPostFunctionIds.add(id);
+                assertTrue(path, sources.stream().anyMatch(uri -> "https".equals(uri.getScheme())
+                        && "github.com".equals(uri.getHost()) && uri.getPath().matches(
+                                "/Adaptavist/scriptrunner-skills/blob/[0-9a-f]{40}/.+")));
+            }
         }
-        assertEquals("All 18 verified listener cards must remain intact", 18, verifiedIds.size());
+        assertEquals("All 18 verified listener cards must remain intact", 18, verifiedListenerIds.size());
+        assertEquals(Set.of(ASSIGNEE_RECIPE), verifiedPostFunctionIds);
         assertEquals("All 12 non-listener extension kinds must have documented contracts", 12, documentedContracts);
     }
 
@@ -816,7 +890,7 @@ public class KnowledgeToolsTest {
         }
         var corpus = new KnowledgeCorpus(withinPerKind);
         instance.set(instance(true, true, SR));
-        var server = server(new KnowledgeTools(instance::get, corpus));
+        var server = server(offlineTools(instance::get, corpus));
         JsonNode behaviourSearch = ok(server, SEARCH, "{\"kind\":\"behaviour\"}");
         assertEquals(1, behaviourSearch.path("mandatory").size());
         assertEquals("pitfall.behaviour.critical", behaviourSearch.at("/mandatory/0/id").asText());
@@ -881,7 +955,7 @@ public class KnowledgeToolsTest {
                 files.put("contract/" + id + ".md", card(id, "contract", otherVersion, null, false));
             }
             var corpus = new KnowledgeCorpus(files);
-            var server = server(new KnowledgeTools(instance::get, corpus));
+            var server = server(offlineTools(instance::get, corpus));
             error(server, SEARCH, target + "}", "CONTRACT_UNAVAILABLE");
             String get = ",\"kbVersion\":\"" + corpus.version() + "\",\"ids\":";
             error(server, GET, target + get + "[\"recipe.other\"]}", "CONTRACT_UNAVAILABLE");

@@ -58,6 +58,7 @@ public class PublishDraftToolContractTest {
         }
         assertTrue(description.contains("start_operation"));
         assertTrue("after publishing, the clone needs a new preview", description.contains("clone_project_workflows"));
+        assertTrue("changedStepProperties is not in the description", description.contains("changedStepProperties"));
     }
 
     @Test
@@ -95,7 +96,8 @@ public class PublishDraftToolContractTest {
         assertEquals(keys, names(ok));
         assertEquals(keys, names(bad));
         assertEquals(new TreeSet<String>(Arrays.asList("addedStatuses", "removedStatuses", "addedTransitions",
-                "removedTransitions", "changedTransitions", "descriptorChanged")), names(ok.get("changes")));
+                "removedTransitions", "changedTransitions", "changedStepProperties", "descriptorChanged")),
+                names(ok.get("changes")));
         assertEquals("WOULD_PUBLISH", ok.get("status").textValue());
         assertEquals("token", ok.get("planId").textValue());
         assertEquals(2, ok.get("affectedProjects").intValue());

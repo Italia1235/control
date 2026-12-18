@@ -24,7 +24,7 @@ import java.util.TreeMap;
 /** Native current-step occupancy across every project using a workflow, without the issue index. */
 @Named
 public class StepOccupancy {
-    private static final int PAGE_SIZE = 500;
+    public static final int PAGE_SIZE = 500;
     private final OfBizDelegator delegator;
 
     @Inject
@@ -40,7 +40,7 @@ public class StepOccupancy {
         // close each cursor before querying current steps, and keep every IN predicate bounded.
         long after = 0;
         while (true) {
-            List<Long> entries = entries(workflowName, after);
+            List<Long> entries = entryPage(workflowName, after);
             if (entries.isEmpty()) return counts;
             for (Map.Entry<Integer, Long> count : counts.entrySet()) {
                 EntityCondition condition = new EntityConditionList(Arrays.<EntityCondition>asList(
@@ -60,7 +60,8 @@ public class StepOccupancy {
         }
     }
 
-    private List<Long> entries(String name, long after) {
+    /** At most {@link #PAGE_SIZE} ids of the workflow's entries above {@code after}, lowest first. */
+    public List<Long> entryPage(String name, long after) {
         EntityCondition condition = new EntityConditionList(Arrays.<EntityCondition>asList(
                 new EntityExpr("name", EntityOperator.EQUALS, name),
                 new EntityExpr("id", EntityOperator.GREATER_THAN, after)), EntityOperator.AND);

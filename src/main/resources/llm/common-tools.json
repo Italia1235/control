@@ -1,7 +1,7 @@
 [
   {
     "name": "list_projects",
-    "description": "Find Jira projects to name in a request (for example the projects a new field or a workflow scheme applies to). Give the user's words (a key, or part of a key or name) as query. Returns key and name for at most limit projects (default 20) out of total. To prevent large nested responses, issueTypes are included only when exactly one project matches; issueTypesIncluded says whether they are present and issueTypesTotal gives the count. If several projects match, narrow the query before inspecting issue types. One match: use its key. Several matches: show them to the user and ask which. No match: tell the user and ask; never invent a project key. Archived projects are not listed and cannot be used.",
+    "description": "Find active Jira projects by key or name. Give the user's words as query. Returns key and name for at most limit projects (default 20) out of total. When exactly one project matches, issueTypesIncluded=true and issueTypes contains all its actual type names (issueTypesTotal is the count). Use issueTypeTranslations, when present, to map the user's localized labels to those names. Reuse these types instead of calling list_issue_types for the same project. One match: use its key. Several matches: narrow the query or ask the user to choose. No match: ask; never invent a key. Archived projects are not listed or usable.",
     "annotations": {
       "title": "Поиск проектов Jira",
       "readOnlyHint": true,
@@ -26,7 +26,7 @@
   },
   {
     "name": "list_issue_types",
-    "description": "Find Jira issue types by id or name to turn the user's words ('bugs and tasks') into exact names for a request. Give the user's words as query. Returns id, name, description and subtask=true for sub-task types, at most limit (default 20) out of total. If total is larger than the list, narrow the query; do not request the full catalog. Sub-task types may be named like any other type when the user names them.",
+    "description": "Search the global Jira issue-type catalog by id, name or description, including Jira translations in the current user's locale. Give the user's words as query. If list_projects found one project and included issueTypes, reuse those for that project; no separate call is needed unless looking for types outside it. Use the actual name or id in requests, not translatedName. Translated name and description are returned only when different. Sub-task types have subtask=true. Returns at most limit (default 20) out of total; narrow the query rather than fetching the full catalog.",
     "annotations": {
       "title": "Поиск типов задач Jira",
       "readOnlyHint": true,
@@ -37,7 +37,7 @@
       "properties": {
         "query": {
           "type": "string",
-          "description": "Substring of the issue type id or name, any case. Omit only for a short initial sample."
+          "description": "Case-insensitive substring of id, original or localized name or description. Omit only for a short initial sample."
         },
         "limit": {
           "type": "integer",

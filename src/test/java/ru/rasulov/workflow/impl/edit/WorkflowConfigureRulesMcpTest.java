@@ -54,7 +54,7 @@ public class WorkflowConfigureRulesMcpTest {
                         mock(WorkflowAssigner.class), mock(WorkflowCloner.class), mock(WorkflowDraftPublisher.class),
                         mock(WorkflowReader.class), mock(WorkflowRenamer.class),
                         mock(StatusUpdater.class), mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class),
-                        mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class)),
+                        mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class), mock(ru.rasulov.workflow.api.WorkflowStatusMigrator.class)),
                         new ChangeTools(world.journalFixture.journal, world.journalFixture.guard, runner, world.journalFixture.plans, applies)));
                 check.run(new McpServer(world.journalFixture.guard, catalog, registry[0]), world);
             } finally {
@@ -474,6 +474,44 @@ public class WorkflowConfigureRulesMcpTest {
         });
     }
 
+    private static String previousStatusRule(String parameters) {
+        return "[{\"transitionKey\":\"finish\",\"addConditions\":{\"operator\":\"AND\",\"rules\":[{\"template\":\"previous_status\",\"parameters\":" + parameters + "}]}}]";
+    }
+
+    @Test public void aPreviousStatusConditionPreviewsAndAppliesThroughMcpAndIsReadBack() throws Exception {
+        withServer((server, world) -> {
+            String name = ConditionFixtures.PREVIOUS;
+            world.screen(9, "Form", List.of());
+            world.putWorkflow(name, ConditionFixtures.previousStatusWorkflow(), false);
+            ObjectNode request = existing(world, name, null);
+            request.set("transitionRules", JSON.readTree("[{\"actionId\":21,\"addConditions\":{\"operator\":\"AND\",\"rules\":["
+                    + "{\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"invert\":true}}]}}]"));
+            JsonNode preview = preview(server, world, request);
+            List<String> diff = new java.util.ArrayList<>();
+            preview.path("diff").forEach(line -> diff.add(line.asText()));
+            assertTrue(diff.toString(), diff.contains("ADD_CONDITION: 21 previous_status statusId 1 'Open' mode ANY_PREVIOUS inverted"));
+            String warnings = preview.path("warnings").toString();
+            assertTrue(warnings, warnings.contains("available only when NOT: the issue has left status 'Open' (1) at least once before")
+                    && warnings.contains("previous_status is evaluated by the Control plugin"));
+            apply(server, preview);
+            assertEquals(3, DescriptorFacts.locate(world.main.get(name)).get(21).action().getRestriction().getConditionsDescriptor().getConditions().size());
+            assertEquals(List.of("workflow-save"), world.nativeCalls);
+            var node = world.conditionNode(name, "ACTIVE", 21, 3);
+            assertEquals(List.of("PREVIOUS_STATUS", "1", "Open", "ANY_PREVIOUS", true),
+                    List.of(node.getKind(), node.getStatusId(), node.getStatusName(), node.getMode(), node.getInverted()));
+        });
+    }
+
+    @Test public void aPreviousStatusConditionWithAnExtraKeyOrAWronglyTypedParameterIsRefusedByNameBeforeAnyPreview() throws Exception {
+        refused(previousStatusRule("{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"extraKey\":\"x\"}"), "extraKey");
+        refused(previousStatusRule("{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"group\":\"admins\"}"), "group");
+        refused(previousStatusRule("{\"statusId\":1,\"mode\":\"ANY_PREVIOUS\"}"), "statusId");
+        refused(previousStatusRule("{\"statusId\":\"1\",\"mode\":5}"), "mode");
+        refused(previousStatusRule("{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"invert\":\"true\"}"), "invert");
+        refused(previousStatusRule("{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"invert\":null}"), "invert");
+        refused(previousStatusRule("[\"1\"]"), "parameters");
+    }
+
     @Test public void malformedConditionRemovalBlocksAreRefusedByNameBeforeAnyPreview() throws Exception {
         String fingerprint = "a".repeat(64);
         refused("[{\"transitionKey\":\"finish\",\"removeConditions\":[{\"path\":[1],\"expectedFingerprint\":\"" + fingerprint + "\",\"extraKey\":true}]}]", "\"extraKey\"");
@@ -511,6 +549,402 @@ public class WorkflowConfigureRulesMcpTest {
                     PostFunctionFixtures.HISTORY_CLASS, PostFunctionFixtures.REINDEX_CLASS, PostFunctionFixtures.EVENT_CLASS),
                     PostFunctionFixtures.classes(DescriptorFacts.locate(world.main.get(name)).get(12).action()));
             assertEquals(List.of("workflow-save"), world.nativeCalls);
+        });
+    }
+
+    // ---- GH-52: the condition tree --------------------------------------------------------------------------------
+
+    private static final String TREE_EXAMPLE = "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"},"
+            + "{\"parent\":1,\"kind\":\"GROUP\",\"operator\":\"OR\"},"
+            + "{\"parent\":2,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}},"
+            + "{\"parent\":2,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"Developers\"]}},"
+            + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"Interns\"],\"invert\":true}}";
+    private static final String TREE_EXPRESSION = "((only_assignee OR project_role [10000]) AND NOT project_role [10100])";
+
+    private static void interns(WorkflowConfigurationFixture world) {
+        com.atlassian.jira.security.roles.ProjectRole developers = world.roles.getProjectRole(10000L);
+        com.atlassian.jira.security.roles.ProjectRole interns = mock(com.atlassian.jira.security.roles.ProjectRole.class);
+        when(interns.getId()).thenReturn(10100L);
+        when(interns.getName()).thenReturn("Interns");
+        when(world.roles.getProjectRole(10100L)).thenReturn(interns);
+        when(world.roles.getProjectRoles()).thenReturn(List.of(developers, interns));
+    }
+
+    private static JsonNode applied(McpServer server, JsonNode preview, String status) throws Exception {
+        ObjectNode start = JSON.createObjectNode(); start.put("toolName", "configure_workflow");
+        start.putObject("arguments").put("dryRun", false).put("planId", preview.path("planId").asText());
+        JsonNode started = call(server, "start_operation", start);
+        ObjectNode query = JSON.createObjectNode();
+        query.put("operationId", started.path("operationId").asText()).put("waitSeconds", 20);
+        JsonNode terminal = call(server, "get_operation", query);
+        assertEquals(terminal.toString(), "COMPLETED", terminal.path("status").asText());
+        assertEquals(terminal.toString(), status, terminal.path("result").path("status").asText());
+        for (JsonNode step : terminal.path("execution").path("steps")) {
+            assertEquals(step.toString(), "APPLIED", step.path("writeStatus").asText());
+            assertEquals(step.toString(), "MATCH", step.path("verification").asText());
+        }
+        return terminal.path("result");
+    }
+
+    private static List<String> diffOf(JsonNode preview) {
+        List<String> diff = new java.util.ArrayList<>();
+        preview.path("diff").forEach(line -> diff.add(line.asText()));
+        return diff;
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode failed(McpServer server, String arguments, String code, String... mentions) throws Exception {
+        JsonNode result = result(server, arguments);
+        JsonNode body = JSON.readTree(result.path("content").get(0).path("text").asText());
+        String text = result.path("content").get(0).path("text").asText();
+        assertEquals(text, code, body.path("errorCode").asText());
+        assertTrue(text, body.path("planId").isMissingNode() || body.path("planId").isNull());
+        for (String mention : mentions) assertTrue(text, text.contains(mention));
+        return body;
+    }
+
+    private static com.atlassian.jira.user.ApplicationUser alice(WorkflowConfigurationFixture world) {
+        com.atlassian.jira.user.ApplicationUser alice = mock(com.atlassian.jira.user.ApplicationUser.class);
+        when(alice.getKey()).thenReturn("alice");
+        when(world.users.getUserByKey("alice")).thenReturn(alice);
+        return alice;
+    }
+
+    private static String treeRules(String nodes) {
+        return "[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + nodes + "]}}]";
+    }
+
+    @Test public void aConditionTreeIsCreatedWithATransitionKeyThroughMcpAndTheSavedWorkflowReadsBackWithTheRightMeaning() throws Exception {
+        withServer((server, world) -> {
+            interns(world);
+            String name = "L010-rules";
+            JsonNode result = result(server, request(treeRules(TREE_EXAMPLE)));
+            assertFalse(result.toString(), result.path("isError").asBoolean());
+            JsonNode preview = JSON.readTree(result.path("content").get(0).path("text").asText());
+            assertEquals(preview.toString(), "WOULD_CREATE", preview.path("status").asText());
+            assertFalse(preview.path("planId").asText().isEmpty());
+            assertTrue(world.nativeCalls.isEmpty());
+            List<String> diff = diffOf(preview);
+            assertTrue(diff.toString(), diff.contains("ADD_CONDITION_GROUP: 11 path [] operator AND"));
+            assertTrue(diff.toString(), diff.contains("ADD_CONDITION: 11 path [1, 1] only_assignee"));
+            assertTrue(diff.toString(), diff.contains("CONDITION_EXPRESSION_AFTER: 11 " + TREE_EXPRESSION));
+            assertTrue(diff.toString(), diff.contains("CONDITION_EXPRESSION_BEFORE: 11 no conditions"));
+
+            applied(server, preview, "CREATED");
+
+            var tree = world.conditions(name, "ACTIVE").getTransitions().stream().filter(t -> t.getActionId() == 11).findFirst().orElseThrow();
+            assertEquals(TREE_EXPRESSION, tree.getExpression());
+            assertEquals("COMPOUND", tree.getRoot().getKind());
+            assertEquals("AND", tree.getRoot().getOperator());
+            assertEquals("OR", tree.getRoot().getChildren().get(0).getOperator());
+            assertEquals(Boolean.TRUE, tree.getRoot().getChildren().get(1).getInverted());
+            assertEquals("Interns", tree.getRoot().getChildren().get(1).getRoles().get(0).getName());
+            assertEquals("00101010", ConditionTruthTable.of(tree.getRoot(), 10000L, 10100L));
+            assertEquals("the other transitions of the new workflow have no conditions", 0L,
+                    world.conditions(name, "ACTIVE").getTransitions().stream().filter(t -> t.getActionId() != 11 && t.getRoot() != null).count());
+        });
+    }
+
+    @Test public void aConditionTreeOnAnExistingTransitionIsAppliedThroughTheOperationProtocolInEveryVersionMode() throws Exception {
+        for (String mode : List.of("inactive", "activeToDraft", "draft")) {
+            withServer((server, world) -> {
+                interns(world);
+                String name = "L052-" + mode;
+                WorkflowConfigurationNativeTest.existingGraph(world, name, !mode.equals("inactive"));
+                if (mode.equals("draft")) world.drafts.put(name, WorkflowConfigurationFixture.copy(world.main.get(name)));
+                String before = DescriptorFacts.definition(world.main.get(name));
+                ObjectNode request = existing(world, name, null);
+                if (mode.equals("draft")) ((ObjectNode) request.get("existing")).put("version", "DRAFT");
+                request.set("transitionRules", JSON.readTree("[{\"actionId\":11,\"conditionTree\":{\"nodes\":[" + TREE_EXAMPLE + "]}}]"));
+                JsonNode preview = call(server, "configure_workflow", request);
+                assertEquals(mode + preview, "WOULD_CHANGE", preview.path("status").asText());
+                assertEquals(mode.equals("inactive") ? "ACTIVE" : "DRAFT", preview.path("targetVersion").asText());
+                assertTrue(world.nativeCalls.isEmpty());
+                assertEquals(0, world.journalFixture.entityManager.find(ru.rasulov.common.impl.undo.JournalOperation.class).length);
+
+                JsonNode saved = applied(server, preview, mode.equals("inactive") ? "UPDATED_INACTIVE" : "DRAFT_SAVED");
+
+                assertEquals(mode.equals("activeToDraft") ? List.of("draft", "workflow-save") : List.of("workflow-save"), world.nativeCalls);
+                String version = mode.equals("inactive") ? "ACTIVE" : "DRAFT";
+                assertEquals(mode, TREE_EXPRESSION, world.conditions(name, version).getTransitions().stream()
+                        .filter(t -> t.getActionId() == 11).findFirst().orElseThrow().getExpression());
+                if (!mode.equals("inactive")) assertEquals("the active version is not touched", before, DescriptorFacts.definition(world.main.get(name)));
+                verify(world.manager, never()).overwriteActiveWorkflow(any(com.atlassian.jira.user.ApplicationUser.class), anyString());
+                assertEquals(saved.toString(), name, saved.path("workflow").asText());
+            });
+        }
+    }
+
+    @Test public void everyTemplateTakesItsPlaceInATreeOnlyTheInvertibleOnesAreInvertedAndInitialAndScriptRunnerLimitsHold() throws Exception {
+        withServer((server, world) -> {
+            interns(world);
+            alice(world);
+            String name = "L052-all";
+            WorkflowConfigurationNativeTest.existingGraph(world, name, false);
+            String all = "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"OR\"},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"group\",\"parameters\":{\"group\":\"admins\"}},"
+                    + "{\"parent\":1,\"kind\":\"GROUP\",\"operator\":\"AND\"},"
+                    + "{\"parent\":3,\"kind\":\"LEAF\",\"template\":\"only_reporter\",\"parameters\":{}},"
+                    + "{\"parent\":3,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"Developers\"],\"invert\":true}},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"users\",\"parameters\":{\"userKeys\":[\"alice\"]}},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"user_in_fields\",\"parameters\":{\"fieldIds\":[\"assignee\"],\"invert\":true}},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\",\"invert\":true}},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"hide_transition\",\"parameters\":{}}";
+            ObjectNode request = existing(world, name, null);
+            request.set("transitionRules", JSON.readTree("[{\"actionId\":11,\"conditionTree\":{\"nodes\":[" + all + "]}}]"));
+            JsonNode preview = preview(server, world, request);
+            applied(server, preview, "UPDATED_INACTIVE");
+            var root = world.conditionNode(name, "ACTIVE", 11);
+            assertEquals("OR", root.getOperator());
+            List<String> kinds = new java.util.ArrayList<>();
+            List<Object> inverted = new java.util.ArrayList<>();
+            for (var child : root.getChildren()) { kinds.add(child.getKind()); inverted.add(child.getInverted()); }
+            assertEquals(List.of("GROUP", "COMPOUND", "PROJECT_ROLE", "USERS", "USER_IN_FIELDS", "PREVIOUS_STATUS", "HIDE_TRANSITION"), kinds);
+            assertEquals(java.util.Arrays.asList(null, null, true, false, true, true, null), inverted);
+            assertEquals(List.of("ONLY_REPORTER", "ONLY_ASSIGNEE"), root.getChildren().get(1).getChildren().stream().map(c -> c.getKind()).toList());
+
+            String andRoot = "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"},";
+            assertTrue(refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"group\",\"parameters\":{\"group\":\"admins\",\"invert\":true}}")
+                    .contains("group"));
+            refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"Developers\"],\"userKeys\":[\"alice\"]}}");
+            refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"NEVER\"}}");
+            refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"script\",\"parameters\":{}}");
+            for (String template : List.of("only_assignee", "only_reporter", "hide_transition")) {
+                String text = refusal(server, world, name, 11, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"" + template + "\",\"parameters\":{\"invert\":true}}");
+                assertTrue(text, text.contains(template));
+            }
+
+            for (String leaf : List.of("hide_transition\",\"parameters\":{}", "users\",\"parameters\":{\"userKeys\":[\"alice\"]}",
+                    "user_in_fields\",\"parameters\":{\"fieldIds\":[\"assignee\"]}", "previous_status\",\"parameters\":{\"statusId\":\"1\",\"mode\":\"ANY_PREVIOUS\"}")) {
+                String text = refusal(server, world, name, 1, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"" + leaf + "}");
+                assertTrue(text, text.contains("UNSUPPORTED_DESCRIPTOR"));
+            }
+            ObjectNode okInitial = existing(world, name, null);
+            okInitial.set("transitionRules", JSON.readTree("[{\"actionId\":1,\"conditionTree\":{\"nodes\":[{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"OR\"},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"group\",\"parameters\":{\"group\":\"admins\"}},{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}}]}}]"));
+            assertEquals("WOULD_CHANGE", call(server, "configure_workflow", okInitial).path("status").asText());
+
+            when(world.gate.conditionStatus()).thenReturn(new ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus(true, false, "9.46.0", true, "disabled"));
+            String roleTree = refusal(server, world, name, 1, andRoot + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"Developers\"]}}");
+            assertTrue(roleTree, roleTree.contains("SCRIPTRUNNER_UNAVAILABLE"));
+            ObjectNode keepRequest = existing(world, name, null);
+            keepRequest.set("transitionRules", JSON.readTree("[{\"actionId\":11,\"conditionTree\":{\"nodes\":[{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"},"
+                    + "{\"parent\":1,\"kind\":\"KEEP\",\"source\":{\"path\":[],\"expectedFingerprint\":\"" + world.conditionNode(name, "ACTIVE", 11).getFingerprint()
+                    + "\"}},{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"group\",\"parameters\":{\"group\":\"admins\"}}]}}]"));
+            assertEquals("the saved tree stays keepable without ScriptRunner", "WOULD_CHANGE", call(server, "configure_workflow", keepRequest).path("status").asText());
+        });
+    }
+
+    /** The refusal text of a tree on this transition, which carries no plan; the descriptor is untouched. */
+    private static String refusal(McpServer server, WorkflowConfigurationFixture world, String name, int actionId, String nodes) throws Exception {
+        String before = DescriptorFacts.definition(world.main.get(name));
+        JsonNode result = result(server, "{\"dryRun\":true,\"existing\":{\"workflow\":\"" + name + "\",\"version\":\"ACTIVE\",\"expectedRevision\":\"" + world.revision(name)
+                + "\"},\"transitionRules\":[{\"actionId\":" + actionId + ",\"conditionTree\":{\"nodes\":[" + nodes + "]}}]}");
+        String text = result.path("content").get(0).path("text").asText();
+        assertFalse(text, text.contains("\"planId\""));
+        assertTrue(text, result.path("isError").asBoolean() || text.contains("\"errorCode\""));
+        assertEquals(before, DescriptorFacts.definition(world.main.get(name)));
+        return text;
+    }
+
+    @Test public void malformedConditionTreeBlocksAreRefusedByNameBeforeAnyPreview() throws Exception {
+        String fingerprint = "a".repeat(64);
+        String root = "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"}";
+        String leaf = "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}}";
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":null}]", "'conditionTree'");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":[" + root + "]}]", "conditionTree");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":null}}]", "'nodes'");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":" + root + "}}]", "'nodes'");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + ",null]}}]", "null");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[5]}}]", "conditionTree.nodes[0]");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"extraKey\":1,\"nodes\":[" + root + "," + leaf + "]}}]", "\"extraKey\"");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root.replace("}", ",\"extraKey\":1}") + "," + leaf + "]}}]", "\"extraKey\"");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + leaf.replace("\"parent\":1", "\"parent\":\"1\"") + "]}}]", "parent");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + leaf.replace("\"parent\":1", "\"parent\":1.5") + "]}}]", "parent");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + leaf.replace("\"parent\":1", "\"parent\":null") + "]}}]", "parent");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root.replace("\"kind\":\"GROUP\"", "\"kind\":5") + "," + leaf + "]}}]", "kind");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root.replace("\"operator\":\"AND\"", "\"operator\":5") + "," + leaf + "]}}]", "operator");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + leaf.replace("\"template\":\"only_assignee\"", "\"template\":5") + "]}}]", "template");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + leaf.replace("\"parameters\":{}", "\"parameters\":null") + "]}}]", "parameters");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + leaf.replace("\"parameters\":{}", "\"parameters\":[]") + "]}}]", "parameters");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + leaf.replace("\"parameters\":{}", "\"parameters\":{\"invert\":true}") + "]}}]", "only_assignee");
+        String keep = "{\"parent\":1,\"kind\":\"KEEP\",\"source\":{\"path\":[1],\"expectedFingerprint\":\"" + fingerprint + "\"}}";
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + keep.replace("\"source\":{", "\"source\":null,\"x\":{") + "]}}]", "'source'");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + keep.replace("\"expectedFingerprint\"", "\"extraKey\":1,\"expectedFingerprint\"") + "]}}]", "\"extraKey\"");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + keep.replace("\"path\":[1]", "\"path\":[\"1\"]") + "]}}]", "path");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + keep.replace("\"path\":[1]", "\"path\":1") + "]}}]", "path");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + keep.replace("\"path\":[1]", "\"path\":[1.5]") + "]}}]", "path");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + keep.replace("\"path\":[1]", "\"path\":null") + "]}}]", "path");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + keep.replace("\"" + fingerprint + "\"", "5") + "]}}]", "expectedFingerprint");
+        refused("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":[" + root + "," + keep.replace("\"source\":{\"path\":[1],\"expectedFingerprint\":\"" + fingerprint + "\"}", "\"source\":\"x\"") + "]}}]", "source");
+    }
+
+    @Test public void groupAndProjectRoleParametersOfBothInputFormsAreTypeCheckedBeforeAnyConversionAndRoleIdsStayAccepted() throws Exception {
+        String root = "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"}";
+        String[][] bad = {
+                {"project_role", "{\"roles\":[\"Developers\"],\"invert\":\"true\"}", "invert"},
+                {"project_role", "{\"roles\":[\"Developers\"],\"invert\":1}", "invert"},
+                {"project_role", "{\"roles\":[\"Developers\"],\"invert\":null}", "invert"},
+                {"project_role", "{\"roles\":\"Developers\"}", "roles"},
+                {"project_role", "{\"roles\":[true]}", "roles"},
+                {"project_role", "{\"roles\":[null]}", "roles"},
+                {"project_role", "{\"roles\":[1.5]}", "roles"},
+                {"project_role", "{\"roles\":[[\"Developers\"]]}", "roles"},
+                {"project_role", "{\"roles\":null}", "roles"},
+                {"group", "{\"group\":true}", "group"},
+                {"group", "{\"group\":5}", "group"},
+                {"group", "{\"group\":null}", "group"},
+                {"group", "{\"group\":[\"admins\"]}", "group"},
+        };
+        for (String[] c : bad) {
+            refused(treeRules(root + ",{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"" + c[0] + "\",\"parameters\":" + c[1] + "}"), c[2]);
+            refused("[{\"transitionKey\":\"finish\",\"addConditions\":{\"operator\":\"AND\",\"rules\":[{\"template\":\"" + c[0] + "\",\"parameters\":" + c[1] + "}]}}]", c[2]);
+        }
+        withServer((server, world) -> {
+            JsonNode ok = result(server, request(treeRules(root + ",{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[10000],\"invert\":true}}")));
+            assertFalse(ok.toString(), ok.path("isError").asBoolean());
+            JsonNode body = JSON.readTree(ok.path("content").get(0).path("text").asText());
+            assertEquals(body.toString(), "WOULD_CREATE", body.path("status").asText());
+        });
+    }
+
+    @Test public void semanticallyBrokenTreesFailWithoutAPlanAndWithoutWritesAndNameTheTransitionAndTheRow() throws Exception {
+        String root = "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"}";
+        String leaf = "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"group\",\"parameters\":{\"group\":\"admins\"}}";
+        String[][] cases = {
+                {"[" + root + "," + root.replace("\"parent\":0", "\"parent\":2") + "," + leaf + "]", "row 2"},
+                {"[" + root + "," + leaf.replace("\"parent\":1", "\"parent\":3") + "]", "row 2"},
+                {"[" + root.replace("AND", "OR") + "," + leaf + "]", "OR"},
+                {"[" + root.replace("AND", "XOR") + "," + leaf + "]", "XOR"},
+                {"[" + root + "," + leaf + "," + root + "]", "row 3"},
+                {"[" + leaf.replace("\"parent\":1", "\"parent\":0") + "]", "row 1"},
+                {"[" + root + "," + "{\"parent\":1,\"kind\":\"KEEP\",\"source\":{\"path\":[1],\"expectedFingerprint\":\"" + "a".repeat(64) + "\"}}]", "path [1]"},
+        };
+        for (String[] c : cases) {
+            withServer((server, world) -> {
+                JsonNode body = failed(server, request("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":" + c[0] + "}}]"), "VALIDATION_ERROR", c[1]);
+                assertTrue(body.toString(), body.path("message").asText().contains("finish") || body.path("message").asText().contains("Transition 11"));
+                assertTrue(world.nativeCalls.isEmpty());
+                assertEquals(0, world.journalFixture.entityManager.find(ru.rasulov.common.impl.undo.JournalOperation.class).length);
+            });
+        }
+        StringBuilder chain = new StringBuilder("[");
+        for (int i = 0; i < 21; i++) chain.append("{\"parent\":").append(i).append(",\"kind\":\"GROUP\",\"operator\":\"AND\"},");
+        chain.append("{\"parent\":21,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}}]");
+        StringBuilder wide = new StringBuilder("[" + root);
+        for (int i = 0; i < 11; i++) wide.append(",{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"group\",\"parameters\":{\"group\":\"admins").append(i).append("\"}}");
+        wide.append("]");
+        StringBuilder many = new StringBuilder("[" + root);
+        for (int i = 0; i < 100; i++) many.append(",{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}}");
+        many.append("]");
+        for (String[] c : new String[][] {{chain.toString(), "20"}, {wide.toString(), "10"}, {many.toString(), "100"}}) {
+            withServer((server, world) -> {
+                failed(server, request("[{\"transitionKey\":\"finish\",\"conditionTree\":{\"nodes\":" + c[0] + "}}]"), "VALIDATION_ERROR", c[1]);
+                assertTrue(world.nativeCalls.isEmpty());
+            });
+        }
+    }
+
+    @Test public void aConditionTreeOnATransitionAddedInTheSameRequestUsesItsTransitionKeyAndNeverASource() throws Exception {
+        withServer((server, world) -> {
+            interns(world);
+            String name = "L052-added";
+            WorkflowConfigurationNativeTest.existingGraph(world, name, false);
+            ObjectNode request = existing(world, name, "[{\"op\":\"ADD_TRANSITION\",\"transitionKey\":\"back\",\"name\":\"Back\",\"source\":{\"stepId\":2},\"targetStepId\":1,"
+                    + "\"resolution\":{\"action\":\"CLEAR\"}}]");
+            request.set("transitionRules", JSON.readTree("[{\"transitionKey\":\"back\",\"conditionTree\":{\"nodes\":[" + TREE_EXAMPLE + "]}}]"));
+            JsonNode preview = preview(server, world, request);
+            JsonNode saved = applied(server, preview, "UPDATED_INACTIVE");
+            int actionId = -1;
+            for (JsonNode transition : saved.path("transitions")) if ("back".equals(transition.path("transitionKey").asText())) actionId = transition.path("actionId").asInt();
+            assertTrue(saved.toString(), actionId > 0);
+            final int added = actionId;
+            var tree = world.conditions(name, "ACTIVE").getTransitions().stream().filter(t -> t.getActionId() == added).findFirst().orElseThrow();
+            assertEquals(TREE_EXPRESSION, tree.getExpression());
+            assertEquals("00101010", ConditionTruthTable.of(tree.getRoot(), 10000L, 10100L));
+
+            ObjectNode withSource = existing(world, name, "[{\"op\":\"ADD_TRANSITION\",\"transitionKey\":\"again\",\"name\":\"Again\",\"source\":{\"stepId\":2},\"targetStepId\":1,"
+                    + "\"resolution\":{\"action\":\"CLEAR\"}}]");
+            withSource.set("transitionRules", JSON.readTree("[{\"transitionKey\":\"again\",\"conditionTree\":{\"nodes\":[{\"parent\":0,\"kind\":\"KEEP\",\"source\":{\"path\":[],\"expectedFingerprint\":\""
+                    + tree.getRoot().getFingerprint() + "\"}}]}}]"));
+            JsonNode refused = JSON.readTree(result(server, withSource.toString()).path("content").get(0).path("text").asText());
+            assertEquals(refused.toString(), "VALIDATION_ERROR", refused.path("errorCode").asText());
+            assertTrue(refused.toString(), refused.path("planId").isMissingNode() || refused.path("planId").isNull());
+        });
+    }
+
+    @Test public void theExampleOfToolsMdPreviewsAppliesAndReadsBackThroughMcpWithItsRoles() throws Exception {
+        String tools = Files.readString(Path.of("TOOLS.md"));
+        java.util.regex.Matcher blocks = java.util.regex.Pattern.compile("(?s)```json\\s*(.*?)```").matcher(tools);
+        String example = null;
+        while (blocks.find()) if (blocks.group(1).contains("\"conditionTree\"")) { example = blocks.group(1); break; }
+        assertNotNull(example);
+        String request = example;
+        withServer((server, world) -> {
+            com.atlassian.jira.security.roles.ProjectRole lead = mock(com.atlassian.jira.security.roles.ProjectRole.class);
+            when(lead.getId()).thenReturn(10200L);
+            when(lead.getName()).thenReturn("Руководитель проекта");
+            com.atlassian.jira.security.roles.ProjectRole trainee = mock(com.atlassian.jira.security.roles.ProjectRole.class);
+            when(trainee.getId()).thenReturn(10201L);
+            when(trainee.getName()).thenReturn("Стажёр");
+            when(world.roles.getProjectRole(10200L)).thenReturn(lead);
+            when(world.roles.getProjectRole(10201L)).thenReturn(trainee);
+            when(world.roles.getProjectRoles()).thenReturn(List.of(lead, trainee));
+
+            JsonNode result = result(server, request);
+            JsonNode preview = JSON.readTree(result.path("content").get(0).path("text").asText());
+            assertEquals(preview.toString(), "WOULD_CREATE", preview.path("status").asText());
+            assertTrue(diffOf(preview).toString(), diffOf(preview).contains("CONDITION_EXPRESSION_AFTER: 11 ((only_assignee OR project_role [10200]) AND NOT project_role [10201])"));
+            applied(server, preview, "CREATED");
+
+            var saved = world.conditions("Support flow", "ACTIVE").getTransitions().stream().filter(t -> t.getActionId() == 11).findFirst().orElseThrow();
+            assertEquals("((only_assignee OR project_role [10200]) AND NOT project_role [10201])", saved.getExpression());
+            assertEquals("00101010", ConditionTruthTable.of(saved.getRoot(), 10200L, 10201L));
+            assertEquals(Boolean.TRUE, saved.getRoot().getChildren().get(1).getInverted());
+        });
+    }
+
+    @Test public void aCommonOrDuplicatedTransitionTakesNoConditionTreeAndNothingIsWritten() throws Exception {
+        for (boolean duplicate : List.of(false, true)) {
+            withServer((server, world) -> {
+                world.putWorkflow("Existing", ConditionFixtures.workflow(), false);
+                if (duplicate) world.mutateWorkflowSource("Existing", d -> DescriptorFacts.locate(d).get(13).action().setId(31));
+                ObjectNode request = existing(world, "Existing", null);
+                request.set("transitionRules", JSON.readTree("[{\"actionId\":" + (duplicate ? 31 : 41) + ",\"conditionTree\":{\"nodes\":["
+                        + "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"},{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}}]}}]"));
+                JsonNode body = JSON.readTree(result(server, request.toString()).path("content").get(0).path("text").asText());
+                assertEquals(body.toString(), "UNSUPPORTED_DESCRIPTOR", body.path("errorCode").asText());
+                assertTrue(body.path("planId").isMissingNode() || body.path("planId").isNull());
+                assertTrue(world.nativeCalls.isEmpty());
+            });
+        }
+    }
+
+    @Test public void theDiffNamesAnOtherConditionOnlyByItsPathAndFingerprintAndTheExpressionsAreTheSameAsTheTwoReadings() throws Exception {
+        withServer((server, world) -> {
+            interns(world);
+            String name = WorkflowConfigurationFixture.CW;
+            world.screen(9, "Form", List.of());
+            world.putWorkflow(name, ConditionFixtures.removalWorkflow(), false);
+            var before = world.conditions(name, "ACTIVE").getTransitions().stream().filter(t -> t.getActionId() == 22).findFirst().orElseThrow();
+            var root = before.getRoot();
+            ObjectNode request = existing(world, name, null);
+            request.set("transitionRules", JSON.readTree("[{\"actionId\":22,\"conditionTree\":{\"nodes\":["
+                    + "{\"parent\":0,\"kind\":\"GROUP\",\"operator\":\"AND\"},"
+                    + "{\"parent\":1,\"kind\":\"KEEP\",\"source\":{\"path\":[],\"expectedFingerprint\":\"" + root.getFingerprint() + "\"}},"
+                    + "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}}]}}]"));
+            JsonNode preview = preview(server, world, request);
+            List<String> diff = diffOf(preview);
+            String everything = String.join("\n", diff) + preview.path("warnings") + preview.path("message");
+            assertFalse(everything, everything.contains("TOP-SECRET") || everything.contains("hunter2") || everything.contains("FIELD_SCRIPT"));
+            assertTrue(diff.toString(), diff.contains("CONDITION_EXPRESSION_BEFORE: 22 " + before.getExpression()));
+            applied(server, preview, "UPDATED_INACTIVE");
+            var after = world.conditions(name, "ACTIVE").getTransitions().stream().filter(t -> t.getActionId() == 22).findFirst().orElseThrow();
+            assertTrue(diff.toString(), diff.contains("CONDITION_EXPRESSION_AFTER: 22 " + after.getExpression()));
+            assertTrue(after.getExpression(), after.getExpression().startsWith("((") && after.getExpression().endsWith(" AND only_assignee)")
+                    && after.getExpression().contains("OTHER@1.1"));
+            assertEquals(root.getChildren().get(0).getFingerprint(), after.getRoot().getChildren().get(0).getChildren().get(0).getFingerprint());
+            assertEquals(root.getChildren().get(0).getDetails().getNote(), after.getRoot().getChildren().get(0).getChildren().get(0).getDetails().getNote());
         });
     }
 

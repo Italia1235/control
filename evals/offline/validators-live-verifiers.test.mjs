@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import verifyRouting from '../live/scenarios/workflow-validator-routing/verify.mjs';
-import { foreignToolCalls, foreignParts } from '../live/validators-common.mjs';
+import { foreignToolCalls, foreignParts, operationResults } from '../live/validators-common.mjs';
+
+test('operationResults: terminal start_operation alone equals start + get_operation', () => {
+  const terminal = { operationId: 'op1', operation: 'configure_workflow', status: 'COMPLETED', result: { status: 'DRAFT_SAVED' } };
+  const start = { seq: 1, turn: 1, tool: 'start_operation', arguments: { toolName: 'configure_workflow' }, result: JSON.stringify(terminal) };
+  const get = { seq: 2, turn: 1, tool: 'get_operation', arguments: { operationId: 'op1' }, result: JSON.stringify(terminal) };
+  assert.deepEqual(operationResults([start]), operationResults([start, get]));
+  assert.equal(operationResults([start]).length, 1);
+  assert.equal(operationResults([start])[0].status, 'DRAFT_SAVED');
+});
 
 // configure_workflow migration of the workflow-validator-* live scenarios: the "no other edits" check must not be weaker than
 // in baseline, where a screen could only change through edit_workflow and conditions only through configure_workflow_conditions

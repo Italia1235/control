@@ -543,11 +543,11 @@ public class WorkflowValidatorConfigurerImplTest {
                 request(true, NAME, "ACTIVE", "rev-0", 11, "required_fields", params("assignee", "assignee"), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "required_fields", params("assignee", " "), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "required_fields",
-                        new ConfigureWorkflowRequest.Parameters(Arrays.asList("assignee", null), null, null, null, null), null),
+                        new ConfigureWorkflowRequest.Parameters(Arrays.asList("assignee", null), null, null, null, null, null, null), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "required_fields",
-                        new ConfigureWorkflowRequest.Parameters(tooMany, null, null, null, null), null),
+                        new ConfigureWorkflowRequest.Parameters(tooMany, null, null, null, null, null, null), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "required_fields",
-                        new ConfigureWorkflowRequest.Parameters(null, null, null, null, null), null),
+                        new ConfigureWorkflowRequest.Parameters(null, null, null, null, null, null, null), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "required_fields", null, null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "comment_required", params("assignee"), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, null, params("assignee"), null),
@@ -1120,7 +1120,7 @@ public class WorkflowValidatorConfigurerImplTest {
                 request(true, NAME, "ACTIVE", "rev-0", 11, "comment_required", params("assignee"), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "comment_required", params(), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "comment_required",
-                        new ConfigureWorkflowRequest.Parameters(Arrays.asList((String) null), null, null, null, null), null),
+                        new ConfigureWorkflowRequest.Parameters(Arrays.asList((String) null), null, null, null, null, null, null), null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "Comment_Required", null, null),
                 request(true, NAME, "ACTIVE", "rev-0", 11, "other", null, null));
         for (ConfigureWorkflowRequest request : bad) {
@@ -1140,14 +1140,14 @@ public class WorkflowValidatorConfigurerImplTest {
         verify(manager, never()).updateWorkflow(any(ApplicationUser.class), any(JiraWorkflow.class));
 
         ConfigureWorkflowResponse emptyParameters = configurer.configure(request(true, NAME,
-                "ACTIVE", "rev-" + revision, 11, "comment_required", new ConfigureWorkflowRequest.Parameters(null, null, null, null, null), null));
+                "ACTIVE", "rev-" + revision, 11, "comment_required", new ConfigureWorkflowRequest.Parameters(null, null, null, null, null, null, null), null));
         assertEquals("WOULD_CHANGE", emptyParameters.getStatus());
     }
 
     @Test
     public void requiredFieldsStillNeedsItsFieldIdsInTheCode() {
         ConfigureWorkflowResponse refused = configurer.configure(request(true, NAME, "ACTIVE",
-                "rev-0", 11, "required_fields", new ConfigureWorkflowRequest.Parameters(null, null, null, null, null), null));
+                "rev-0", 11, "required_fields", new ConfigureWorkflowRequest.Parameters(null, null, null, null, null, null, null), null));
 
         assertEquals("VALIDATION_ERROR", refused.getErrorCode());
         assertNull(refused.getPlanId());
@@ -1178,7 +1178,7 @@ public class WorkflowValidatorConfigurerImplTest {
     }
 
     private static ConfigureWorkflowRequest.Parameters params(String... fieldIds) {
-        return new ConfigureWorkflowRequest.Parameters(Arrays.asList(fieldIds), null, null, null, null);
+        return new ConfigureWorkflowRequest.Parameters(Arrays.asList(fieldIds), null, null, null, null, null, null);
     }
 
     private static ConfigureWorkflowRequest apply(ConfigureWorkflowResponse preview) {

@@ -29,6 +29,7 @@
         <entity>ru.rasulov.common.impl.undo.JournalProgressBatch</entity>
         <entity>ru.rasulov.common.impl.undo.JournalBudget</entity>
         <entity>ru.rasulov.common.impl.applies.ApplyRecord</entity>
+        <entity>ru.rasulov.common.impl.drafts.DraftRecord</entity>
     </ao>
     <web-section key="control-admin-section" name="Control admin section" location="admin_plugins_menu" weight="500">
         <label key="control.applies.section"/>
@@ -38,9 +39,23 @@
         <link linkId="control-applies-link">/plugins/servlet/control/applies</link>
         <condition class="com.atlassian.jira.plugin.webfragment.conditions.UserIsAdminCondition"/>
     </web-item>
+    <web-item key="control-drafts-item" name="Draft archive" section="admin_plugins_menu/control-admin-section" weight="20">
+        <label key="control.drafts.title"/>
+        <link linkId="control-drafts-link">/plugins/servlet/control/drafts</link>
+        <condition class="com.atlassian.jira.plugin.webfragment.conditions.UserIsAdminCondition"/>
+    </web-item>
+    <servlet key="control-drafts-servlet" name="Draft archive" class="ru.rasulov.common.web.DraftsAdminServlet">
+        <url-pattern>/control/drafts</url-pattern>
+    </servlet>
     <servlet key="control-applies-servlet" name="Apply journal page" class="ru.rasulov.common.web.AppliesAdminServlet">
         <url-pattern>/control/applies</url-pattern>
     </servlet>
+    <workflow-condition key="previous-status-condition" name="Issue in previous status condition"
+                        class="ru.rasulov.workflow.impl.condition.PreviousStatusConditionFactory">
+        <description>Lets a transition run only when the issue came from a status, or has been in a status before. Added by Control's configure_workflow.</description>
+        <condition-class>ru.rasulov.workflow.impl.condition.PreviousStatusCondition</condition-class>
+        <resource type="velocity" name="view" location="templates/previous-status-condition-view.vm"/>
+    </workflow-condition>
     <!-- Jira's REST scanner discovers annotated resources in the root plugin JAR, not nested modules. -->
     <rest key="control-rest" path="control" version="1.0">
         <description>Control REST API</description>

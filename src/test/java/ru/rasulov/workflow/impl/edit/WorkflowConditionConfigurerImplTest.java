@@ -24,7 +24,11 @@ import ru.rasulov.common.impl.PreviewPlanExecutor;
 import ru.rasulov.common.impl.undo.UndoTestFixture;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowResponse;
+import ru.rasulov.workflow.api.dto.edit.ConditionExpressions;
 import ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus;
+import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView;
+import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
+import ru.rasulov.common.impl.tools.RequestBodies;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -663,20 +667,20 @@ public class WorkflowConditionConfigurerImplTest {
         List<String> tooMany = new ArrayList<String>();
         for (int i = 0; i <= 20; i++) tooMany.add("1" + (1000 + i));
         List<ConfigureWorkflowRequest> bad = Arrays.asList(
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Collections.<String>emptyList(), null, null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, null, null, null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("Administrators", "10002"), null, null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", "10002"), null, null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", " "), null, null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", null), null, null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, tooMany, null, null)));
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Collections.<String>emptyList(), null, null, null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, null, null, null, null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("Administrators", "10002"), null, null, null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", "10002"), null, null, null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", " "), null, null, null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", null), null, null, null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, null, tooMany, null, null, null, null)));
         for (ConfigureWorkflowRequest request : bad) {
             ConfigureWorkflowResponse refused = configurer.configure(request);
             assertEquals(request.transitionRules().get(0).addConditions().rules().get(0).parameters().roles() + "", "VALIDATION_ERROR", refused.getErrorCode());
             assertNull(refused.getPlanId());
         }
         String maxOk = configurer.configure(rolesRequest(true, 11, "project_role",
-                new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", "10101", "10100", "10001"), null, null))).getErrorCode();
+                new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList("10002", "10101", "10100", "10001"), null, null, null, null))).getErrorCode();
         assertNull(maxOk);
     }
 
@@ -686,9 +690,9 @@ public class WorkflowConditionConfigurerImplTest {
                 rolesRequest(true, 11, "comment_required", null),
                 rolesRequest(true, 11, null, groupParams("Team-B")),
                 rolesRequest(true, 11, "group", null),
-                rolesRequest(true, 11, "group", new ConfigureWorkflowRequest.Parameters(null, "Team-B", Arrays.asList("10002"), null, null)),
-                rolesRequest(true, 11, "group", new ConfigureWorkflowRequest.Parameters(null, "Team-B", null, Boolean.TRUE, null)),
-                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, "Team-B", Arrays.asList("10002"), null, null)),
+                rolesRequest(true, 11, "group", new ConfigureWorkflowRequest.Parameters(null, "Team-B", Arrays.asList("10002"), null, null, null, null)),
+                rolesRequest(true, 11, "group", new ConfigureWorkflowRequest.Parameters(null, "Team-B", null, Boolean.TRUE, null, null, null)),
+                rolesRequest(true, 11, "project_role", new ConfigureWorkflowRequest.Parameters(null, "Team-B", Arrays.asList("10002"), null, null, null, null)),
                 rolesRequest(true, 11, "project_role", groupParams("Team-B")),
                 new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(" ","ACTIVE","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null,null,null,null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null),
                 new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,"BOTH","rev-0",null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, 11, null,null,null,null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams("Team-B")))),null)), null),
@@ -931,14 +935,555 @@ public class WorkflowConditionConfigurerImplTest {
         verify(lock, times(4)).run(anyString(), anyString(), any());
     }
 
+    // ---- GH-52: the condition tree -------------------------------------------------------------------------------
+
+    private static final String EXAMPLE = String.join(",", g(0, "AND"), g(1, "OR"), assignee(2), role(2, false, "Developers"),
+            role(1, true, "Service Desk Customers"));
+    private static final String EXAMPLE_EXPRESSION = "((only_assignee OR project_role [10001]) AND NOT project_role [10100])";
+    private static final java.util.regex.Pattern LINE_ID = java.util.regex.Pattern.compile(" functionId " + UUID_PATTERN + "$");
+
+    private WorkflowConditionsView read(String version) {
+        return new WorkflowConditionReaderImpl(guard, inspector, gate, roles, mock(ru.rasulov.workflow.impl.StatusCatalog.class)).read(NAME, version);
+    }
+
+    private ConditionNode saved(String version, int actionId) {
+        for (WorkflowConditionsView.TransitionConditions t : read(version).getTransitions()) if (t.getActionId() == actionId) return t.getRoot();
+        throw new AssertionError("no transition " + actionId);
+    }
+
+    private static String savedJson(ConditionNode node) {
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(node);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private ConditionNode treeOf(WorkflowDescriptor d, int actionId, int... path) {
+        ConditionNode node = ConditionDescriptors.read(action(d, actionId), id -> null);
+        for (int index : path) node = node.getChildren().get(index - 1);
+        return node;
+    }
+
+    private static List<String> lines(ConfigureWorkflowResponse response, String prefix) {
+        List<String> found = new ArrayList<String>();
+        for (String line : response.getDiff()) if (line.startsWith(prefix)) found.add(line);
+        return found;
+    }
+
+    private static List<String> warningsWith(ConfigureWorkflowResponse response, String word) {
+        List<String> found = new ArrayList<String>();
+        for (String warning : response.getWarnings()) if (warning.contains(word)) found.add(warning);
+        return found;
+    }
+
+    private static String withoutRestriction(WorkflowDescriptor d, int actionId) {
+        return DescriptorFacts.xml(action(d, actionId)).replaceAll("(?s)\\s*<restrict-to>.*?</restrict-to>", "");
+    }
+
+    private ConfigureWorkflowResponse previewTree(String version, int actionId, String... nodes) {
+        ConfigureWorkflowResponse preview = configurer.configure(treeRequest(true, version, rule(actionId, nodes)));
+        assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+        assertNotNull(preview.getPlanId());
+        return preview;
+    }
+
+    private void assertRefused(ConfigureWorkflowRequest request, String code, String... mentions) {
+        String before = DescriptorFacts.xml(active);
+        clearInvocations(manager);
+        ConfigureWorkflowResponse refused = configurer.configure(request);
+        assertEquals(refused.getMessage(), code, refused.getErrorCode());
+        assertEquals("FAILED", refused.getStatus());
+        assertNull(refused.getPlanId());
+        for (String word : mentions) assertTrue(refused.getMessage(), refused.getMessage().contains(word));
+        assertEquals("nothing was changed", before, DescriptorFacts.xml(active));
+        assertNull(draft);
+        verify(manager, never()).updateWorkflow(any(ApplicationUser.class), any(JiraWorkflow.class));
+        verify(manager, never()).createDraftWorkflow(any(ApplicationUser.class), anyString());
+    }
+
+    @Test
+    public void theExampleIsPreviewedSavedAndReadBackWithTheSameTreeAndTheRightTruthTable() {
+        Map<Integer, String> neighbours = actionsExcept(active, 13);
+        String beforeAction = DescriptorFacts.xml(action(active, 13));
+
+        ConfigureWorkflowResponse preview = previewTree("ACTIVE", 13, EXAMPLE);
+
+        assertTrue(preview.isDryRun());
+        assertEquals("ACTIVE", preview.getTargetVersion());
+        assertEquals(beforeAction, DescriptorFacts.xml(action(active, 13)));
+        verify(manager, never()).updateWorkflow(any(ApplicationUser.class), any(JiraWorkflow.class));
+        List<String> diff = preview.getDiff();
+        assertEquals(diff.toString(), 7, diff.size());
+        assertEquals("ADD_CONDITION_GROUP: 13 path [] operator AND", diff.get(0));
+        assertEquals("ADD_CONDITION_GROUP: 13 path [1] operator OR", diff.get(1));
+        assertEquals("ADD_CONDITION: 13 path [1, 1] only_assignee", diff.get(2));
+        assertTrue(diff.get(3), diff.get(3).startsWith("ADD_CONDITION: 13 path [1, 2] project_role [10001]") && LINE_ID.matcher(diff.get(3)).find());
+        assertTrue(diff.get(4), diff.get(4).startsWith("ADD_CONDITION: 13 path [2] NOT project_role [10100]") && LINE_ID.matcher(diff.get(4)).find());
+        assertEquals("CONDITION_EXPRESSION_BEFORE: 13 no conditions", diff.get(5));
+        assertEquals("CONDITION_EXPRESSION_AFTER: 13 " + EXAMPLE_EXPRESSION, diff.get(6));
+        assertEquals(EXAMPLE_EXPRESSION, ConditionExpressions.of(conditionTree(preview)));
+        assertTrue(String.join(" ", preview.getWarnings()), warningsWith(preview, "narrow").isEmpty());
+
+        ConfigureWorkflowResponse done = configurer.configure(apply(preview));
+
+        assertEquals(done.getMessage(), "UPDATED_INACTIVE", done.getStatus());
+        verify(manager, times(1)).updateWorkflow(any(ApplicationUser.class), any(JiraWorkflow.class));
+        verify(manager, never()).overwriteActiveWorkflow(any(ApplicationUser.class), anyString());
+        ConditionNode root = saved("ACTIVE", 13);
+        assertEquals("what was previewed is what was saved", savedJson(conditionTree(preview)), savedJson(root));
+        assertEquals("00101010", ConditionTruthTable.of(root, 10001L, 10100L));
+        assertEquals("AND", root.getOperator());
+        assertEquals("OR", root.getChildren().get(0).getOperator());
+        assertEquals(Arrays.asList("ONLY_ASSIGNEE", "PROJECT_ROLE"), Arrays.asList(root.getChildren().get(0).getChildren().get(0).getKind(),
+                root.getChildren().get(0).getChildren().get(1).getKind()));
+        assertEquals(Boolean.TRUE, root.getChildren().get(1).getInverted());
+        assertEquals("Service Desk Customers", root.getChildren().get(1).getRoles().get(0).getName());
+        assertEquals("Developers", root.getChildren().get(0).getChildren().get(1).getRoles().get(0).getName());
+        assertEquals(EXAMPLE_EXPRESSION, read("ACTIVE").getTransitions().stream().filter(t -> t.getActionId() == 13).findFirst().get().getExpression());
+        assertEquals(neighbours, actionsExcept(active, 13));
+        assertEquals("validators, post-functions and the rest of the transition stay", beforeAction, withoutRestriction(active, 13));
+        assertEquals("UNCHANGED", configurer.configure(treeRequest(true, "ACTIVE", rule(13, EXAMPLE))).getStatus());
+    }
+
+    @Test
+    public void aTreeOnAnActiveWorkflowIsSavedOnlyInANewDraftAndAnExistingDraftIsChangedOnlyWhenItIsChosen() {
+        isActive = true;
+        String activeBefore = DescriptorFacts.xml(active);
+
+        ConfigureWorkflowResponse preview = previewTree("ACTIVE", 13, EXAMPLE);
+        assertEquals("DRAFT", preview.getTargetVersion());
+        assertNull("a preview creates no draft", draft);
+        ConfigureWorkflowResponse done = configurer.configure(apply(preview));
+
+        assertEquals(done.getMessage(), "DRAFT_SAVED", done.getStatus());
+        assertEquals(activeBefore, DescriptorFacts.xml(active));
+        assertEquals("00101010", ConditionTruthTable.of(saved("DRAFT", 13), 10001L, 10100L));
+        assertNull("the active version still has no conditions there", saved("ACTIVE", 13));
+        verify(manager, times(1)).createDraftWorkflow(any(ApplicationUser.class), anyString());
+        verify(manager, never()).overwriteActiveWorkflow(any(ApplicationUser.class), anyString());
+        verify(manager, never()).deleteDraftWorkflow(anyString());
+
+        ConfigureWorkflowResponse refused = configurer.configure(treeRequest(true, "ACTIVE", rule(16, g(0, "AND"), keep(1, treeOf(active, 16)), assignee(1))));
+        assertEquals("DRAFT_EXISTS", refused.getErrorCode());
+        assertNull(refused.getPlanId());
+        ConfigureWorkflowResponse again = configurer.configure(treeRequest(true, "DRAFT", rule(16, g(0, "AND"), keep(1, treeOf(draft, 16)), assignee(1))));
+        assertEquals("DRAFT", again.getTargetVersion());
+        assertEquals("DRAFT_SAVED", configurer.configure(apply(again)).getStatus());
+        assertEquals(activeBefore, DescriptorFacts.xml(active));
+        assertEquals("the draft kept the earlier change", "00101010", ConditionTruthTable.of(saved("DRAFT", 13), 10001L, 10100L));
+        assertEquals("((group \"Team-A\") AND only_assignee)", ConditionExpressions.of(saved("DRAFT", 16)));
+        verify(manager, times(1)).createDraftWorkflow(any(ApplicationUser.class), anyString());
+        verify(manager, times(2)).updateWorkflow(any(ApplicationUser.class), any(JiraWorkflow.class));
+    }
+
+    @Test
+    public void anOrRootWithAnOtherConditionGetsANestedGroupAnAlternativeAnExplicitOperatorAndBackWithoutLosingAnything() {
+        Map<Integer, String> neighbours = actionsExcept(active, 15);
+        String permission = DescriptorFacts.xml(ConditionDescriptors.leaves(action(active, 15)).get(1));
+        String actionBefore = DescriptorFacts.xml(action(active, 15));
+        ConditionNode root = treeOf(active, 15);
+
+        ConfigureWorkflowResponse nested = previewTree("ACTIVE", 15, expand(0, "OR", root), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)),
+                g(1, "AND"), g(4, "OR"), assignee(5), role(5, false, "Developers"), role(4, true, "Service Desk Customers"));
+        assertEquals("UPDATED_INACTIVE", configurer.configure(apply(nested)).getStatus());
+        assertEquals("(group \"Team-A\" OR OTHER@2 OR " + EXAMPLE_EXPRESSION + ")", read("ACTIVE").getTransitions().stream()
+                .filter(t -> t.getActionId() == 15).findFirst().get().getExpression());
+        assertEquals(permission, DescriptorFacts.xml(ConditionDescriptors.leaves(action(active, 15)).get(1)));
+        assertEquals(neighbours, actionsExcept(active, 15));
+        assertEquals(root.getChildren().get(1).getFingerprint(), treeOf(active, 15, 2).getFingerprint());
+        assertTrue(String.join("\n", nested.getWarnings()), warningsWith(nested, "new alternative").size() == 1);
+
+        ConditionNode now = treeOf(active, 15);
+        ConfigureWorkflowResponse branch = previewTree("ACTIVE", 15, expand(0, "OR", now), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)),
+                expand(1, "AND", treeOf(active, 15, 3)), expand(4, "OR", treeOf(active, 15, 3, 1)), keep(5, treeOf(active, 15, 3, 1, 1)),
+                keep(5, treeOf(active, 15, 3, 1, 2)), groupLeaf(5, "Team-B"), keep(4, treeOf(active, 15, 3, 2)));
+        assertEquals("UPDATED_INACTIVE", configurer.configure(apply(branch)).getStatus());
+        assertEquals("(group \"Team-A\" OR OTHER@2 OR ((only_assignee OR project_role [10001] OR group \"Team-B\") AND NOT project_role [10100]))",
+                ConditionExpressions.of(saved("ACTIVE", 15)));
+        assertEquals(permission, DescriptorFacts.xml(ConditionDescriptors.leaves(action(active, 15)).get(1)));
+        assertEquals(neighbours, actionsExcept(active, 15));
+        assertEquals("the deeper node moved down, its content did not", now.getChildren().get(2).getChildren().get(1).getFingerprint(),
+                treeOf(active, 15, 3, 2).getFingerprint());
+
+        ConditionNode third = treeOf(active, 15);
+        ConfigureWorkflowResponse toAnd = previewTree("ACTIVE", 15, expand(0, "AND", third), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)),
+                keep(1, treeOf(active, 15, 3)));
+        assertTrue(String.join("\n", toAnd.getWarnings()), warningsWith(toAnd, "WIDEN").isEmpty());
+        assertEquals("UPDATED_INACTIVE", configurer.configure(apply(toAnd)).getStatus());
+        assertEquals("AND", saved("ACTIVE", 15).getOperator());
+        assertEquals(Arrays.asList("GROUP", "OTHER", "COMPOUND"), Arrays.asList(saved("ACTIVE", 15).getChildren().get(0).getKind(),
+                saved("ACTIVE", 15).getChildren().get(1).getKind(), saved("ACTIVE", 15).getChildren().get(2).getKind()));
+
+        ConditionNode fourth = treeOf(active, 15);
+        ConfigureWorkflowResponse toOr = previewTree("ACTIVE", 15, expand(0, "OR", fourth), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)),
+                keep(1, treeOf(active, 15, 3)));
+        List<String> widened = warningsWith(toOr, "from AND to OR");
+        assertEquals(toOr.getWarnings().toString(), 1, widened.size());
+        assertTrue(widened.get(0), widened.get(0).contains("WIDEN") && widened.get(0).contains("path []") && widened.get(0).contains("(15)"));
+        assertEquals(1, lines(toOr, "UPDATE_CONDITION_GROUP").size());
+        assertEquals("UPDATE_CONDITION_GROUP: 15 path [] -> [] operator AND -> OR", lines(toOr, "UPDATE_CONDITION_GROUP").get(0));
+        assertEquals("UPDATED_INACTIVE", configurer.configure(apply(toOr)).getStatus());
+        assertEquals("OR", saved("ACTIVE", 15).getOperator());
+        assertEquals(neighbours, actionsExcept(active, 15));
+        assertEquals("the other parts of transition 15 are as they were", withoutRestriction(active, 15), actionBefore.replaceAll("(?s)\\s*<restrict-to>.*?</restrict-to>", ""));
+    }
+
+    @Test
+    public void adjacentChildrenAreWrappedInAnOrGroupAndTheRootInAnAndGroupWithTheWarningsThatSayWhy() {
+        ConditionNode root = treeOf(active, 11);
+        ConfigureWorkflowResponse wrap = previewTree("ACTIVE", 11, expand(0, "AND", root), keep(1, treeOf(active, 11, 1)), g(1, "OR"),
+                keep(3, treeOf(active, 11, 2)), keep(3, treeOf(active, 11, 3)));
+        List<String> wrappers = warningsWith(wrap, "wraps existing");
+        assertEquals(wrap.getWarnings().toString(), 1, wrappers.size());
+        assertTrue(wrappers.get(0), wrappers.get(0).contains("path [2]") && wrappers.get(0).contains("WIDEN") && wrappers.get(0).contains("(11)"));
+        assertEquals(1, warningsWith(wrap, "does not prove").size());
+        List<String> unknown = warningsWith(wrap, "OTHER");
+        assertEquals(wrap.getWarnings().toString(), 1, unknown.size());
+        assertTrue(unknown.get(0), unknown.get(0).contains("unknown") && unknown.get(0).contains("[1]"));
+        assertEquals("ADD_CONDITION_GROUP: 11 path [2] operator OR", lines(wrap, "ADD_CONDITION_GROUP").get(0));
+        assertEquals("CONDITION_EXPRESSION_BEFORE: 11 (OTHER@1 AND project_role [10002] AND group \"jira-administrators\")",
+                lines(wrap, "CONDITION_EXPRESSION_BEFORE").get(0));
+        assertEquals("CONDITION_EXPRESSION_AFTER: 11 (OTHER@1 AND (project_role [10002] OR group \"jira-administrators\"))",
+                lines(wrap, "CONDITION_EXPRESSION_AFTER").get(0));
+        assertEquals("UPDATED_INACTIVE", configurer.configure(apply(wrap)).getStatus());
+        assertEquals("(OTHER@1 AND (project_role [10002] OR group \"jira-administrators\"))", ConditionExpressions.of(saved("ACTIVE", 11)));
+
+        ConditionNode now = treeOf(active, 11);
+        ConfigureWorkflowResponse around = previewTree("ACTIVE", 11, g(0, "AND"), keep(1, now), assignee(1));
+        assertEquals("UPDATED_INACTIVE", configurer.configure(apply(around)).getStatus());
+        assertEquals("the OTHER condition moved one level down and its path says so",
+                "((OTHER@1.1 AND (project_role [10002] OR group \"jira-administrators\")) AND only_assignee)", ConditionExpressions.of(saved("ACTIVE", 11)));
+    }
+
+    @Test
+    public void aRepeatedPlanWithFreshAddressesIsUnchangedWithoutAPlanAndAFullyTypedTreeWithoutReferencesIsToo() {
+        ConditionNode root = treeOf(active, 15);
+        ConfigureWorkflowResponse preview = previewTree("ACTIVE", 15, expand(0, "OR", root), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)),
+                groupLeaf(1, "Team-B"));
+        configurer.configure(apply(preview));
+        String saved = DescriptorFacts.xml(active);
+
+        ConditionNode now = treeOf(active, 15);
+        ConfigureWorkflowResponse again = configurer.configure(treeRequest(true, "ACTIVE", rule(15, expand(0, "OR", now), keep(1, treeOf(active, 15, 1)),
+                keep(1, treeOf(active, 15, 2)), keep(1, treeOf(active, 15, 3)))));
+
+        assertEquals(again.getMessage(), "UNCHANGED", again.getStatus());
+        assertTrue(again.getDiff().isEmpty());
+        assertNull(again.getPlanId());
+        assertEquals(saved, DescriptorFacts.xml(active));
+        verify(manager, times(1)).updateWorkflow(any(ApplicationUser.class), any(JiraWorkflow.class));
+
+        ConfigureWorkflowResponse typed = configurer.configure(treeRequest(true, "ACTIVE", rule(16, g(0, "AND"), groupLeaf(1, "team-a"))));
+        assertEquals(typed.getMessage(), "UNCHANGED", typed.getStatus());
+        assertNull(typed.getPlanId());
+        assertTrue(typed.getDiff().isEmpty());
+        assertEquals(saved, DescriptorFacts.xml(active));
+
+        assertRefused(treeRequest(true, "ACTIVE", rule(15, g(0, "OR"), groupLeaf(1, "Team-A"), groupLeaf(1, "Team-B"))), "VALIDATION_ERROR", "Transition 15", "source");
+        assertRefused(treeRequest(true, "ACTIVE", rule(15, expand(0, "OR", now), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)),
+                groupLeaf(1, "Team-B"))), "VALIDATION_ERROR", "path [3]", "KEEP");
+    }
+
+    @Test
+    public void aStoredOrGroupWithOneChildThatJiraWouldWriteWithoutItsOperatorIsUnsupportedWithAndWithoutAddresses() {
+        action(active, 16).getRestriction().getConditionsDescriptor().setType("OR");
+        ConditionNode stored = treeOf(active, 16);
+        assertEquals("what the administrator reads", "OR", stored.getOperator());
+        assertEquals("the copy that is edited has lost it", "AND", ConditionDescriptors.read(action(copy(active), 16), id -> null).getOperator());
+
+        assertRefused(treeRequest(true, "ACTIVE", rule(16, expand(0, "AND", stored), keep(1, treeOf(active, 16, 1)), groupLeaf(1, "Team-B"))),
+                "UNSUPPORTED_DESCRIPTOR", "Transition 16", "condition tree");
+        assertRefused(treeRequest(true, "ACTIVE", rule(16, g(0, "AND"), groupLeaf(1, "Team-A"))), "UNSUPPORTED_DESCRIPTOR", "Transition 16", "condition tree");
+        assertRefused(treeRequest(true, "ACTIVE", rule(13, g(0, "AND"), groupLeaf(1, "Team-B"))), "UNSUPPORTED_DESCRIPTOR", "Transition 16", "condition tree");
+        action(active, 16).getRestriction().getConditionsDescriptor().setType("AND");
+        ConfigureWorkflowResponse repaired = configurer.configure(treeRequest(true, "ACTIVE", rule(13, g(0, "AND"), groupLeaf(1, "Team-B"))));
+        assertEquals("the same plan passes once the stored trees survive the copy", "WOULD_CHANGE", repaired.getStatus());
+    }
+
+    @Test
+    public void aPlanThatWidensOneTransitionAndAddsFlatConditionsToAnotherNeverPromisesNarrowingForTheWholePlan() {
+        String flat = "{\"actionId\":13,\"addConditions\":{\"operator\":\"AND\",\"rules\":[{\"template\":\"group\",\"parameters\":{\"group\":\"Team-B\"}}]}}";
+        ConditionNode root = treeOf(active, 11);
+
+        ConfigureWorkflowResponse preview = configurer.configure(treeRequest(true, "ACTIVE",
+                rule(11, expand(0, "OR", root), keep(1, treeOf(active, 11, 1)), keep(1, treeOf(active, 11, 2)), keep(1, treeOf(active, 11, 3))), flat));
+
+        assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+        assertEquals(preview.getWarnings().toString(), 1, warningsWith(preview, "WIDEN").size());
+        assertTrue(preview.getWarnings().toString(), warningsWith(preview, "Conditions narrow access for every project").isEmpty());
+        List<String> scoped = warningsWith(preview, "addConditions to transition(s) [13]");
+        assertEquals(preview.getWarnings().toString(), 1, scoped.size());
+        assertTrue(scoped.get(0), scoped.get(0).contains("those transitions only") && !scoped.get(0).contains("[11]"));
+
+        ConfigureWorkflowResponse flatOnly = configurer.configure(group("ACTIVE", 13, "Team-B"));
+        assertEquals("a plan without a tree keeps its general statement", 1, warningsWith(flatOnly, "Conditions narrow access for every project").size());
+    }
+
+    @Test
+    public void aRemovalByAFreshPathKeepsTheOtherEqualLeafNormalizesAndClearsAndOverlappingRemovalsAndTheFlatOrAdditionAreRefused() {
+        ConfigureWorkflowResponse equalLeaves = previewTree("ACTIVE", 13, g(0, "AND"), g(1, "OR"), groupLeaf(2, "Team-A"), groupLeaf(2, "Team-B"),
+                g(1, "OR"), groupLeaf(5, "Team-A"), groupLeaf(5, "Empty-G"));
+        configurer.configure(apply(equalLeaves));
+        ConditionNode tree = treeOf(active, 13);
+        assertEquals(tree.getChildren().get(0).getChildren().get(0).getFingerprint(), tree.getChildren().get(1).getChildren().get(0).getFingerprint());
+
+        ConfigureWorkflowResponse remove = configurer.configure(removalRequest(13, treeOf(active, 13, 1, 1)));
+        assertEquals(remove.getMessage(), "WOULD_CHANGE", remove.getStatus());
+        assertEquals(1, lines(remove, "REMOVE_CONDITION").size());
+        assertTrue(lines(remove, "REMOVE_CONDITION").get(0), lines(remove, "REMOVE_CONDITION").get(0).startsWith("REMOVE_CONDITION: 13 path [1, 1] GROUP fingerprint "));
+        assertEquals(Arrays.asList("NORMALIZE_CONDITION_GROUP: 13 path [1] OR -> AND"), lines(remove, "NORMALIZE_CONDITION_GROUP"));
+        configurer.configure(apply(remove));
+        assertEquals("((group \"Team-B\") AND (group \"Team-A\" OR group \"Empty-G\"))", ConditionExpressions.of(saved("ACTIVE", 13)));
+        assertEquals("the equal leaf of the other branch stays", "Team-A", saved("ACTIVE", 13).getChildren().get(1).getChildren().get(0).getGroup());
+
+        ConfigureWorkflowResponse overlap = configurer.configure(removalRequest(14, treeOf(active, 14, 2), treeOf(active, 14, 2, 1)));
+        assertEquals("VALIDATION_ERROR", overlap.getErrorCode());
+        assertNull(overlap.getPlanId());
+
+        ConfigureWorkflowResponse clear = configurer.configure(removalRequest(12, treeOf(active, 12, 1)));
+        assertEquals(Arrays.asList("CLEAR_CONDITIONS: 12"), lines(clear, "CLEAR_CONDITIONS"));
+        configurer.configure(apply(clear));
+        assertNull(saved("ACTIVE", 12));
+
+        ConfigureWorkflowResponse flat = configurer.configure(group("ACTIVE", 15, "Team-B"));
+        assertEquals("UNSUPPORTED_DESCRIPTOR", flat.getErrorCode());
+        assertTrue(flat.getMessage(), flat.getMessage().contains("conditionTree") && !flat.getMessage().contains("workflow editor"));
+    }
+
+    @Test
+    public void thePreviewShowsOnlyAnOtherConditionsPathAndFingerprintAndQuotesNamesThatLookLikeSyntax() {
+        group("a) OR (b", 2);
+        group("x\"y", 1);
+        ConditionNode root = treeOf(active, 15);
+
+        ConfigureWorkflowResponse preview = previewTree("ACTIVE", 15, expand(0, "OR", root), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)),
+                g(1, "AND"), groupLeaf(4, "a) OR (b"), groupLeaf(4, "x\"y"));
+
+        String everything = String.join("\n", preview.getDiff()) + "\n" + String.join("\n", preview.getWarnings()) + "\n" + preview.getMessage();
+        assertFalse(everything, everything.contains("RESOLVE_ISSUES") || everything.contains("PermissionCondition"));
+        assertEquals("KEEP_CONDITION: 15 path [2] -> [2] OTHER@2 fingerprint " + root.getChildren().get(1).getFingerprint(),
+                lines(preview, "KEEP_CONDITION: 15 path [2]").get(0));
+        assertEquals("ADD_CONDITION: 15 path [3, 1] group \"a) OR (b\"", lines(preview, "ADD_CONDITION: 15 path [3, 1]").get(0));
+        assertEquals("ADD_CONDITION: 15 path [3, 2] group \"x\\\"y\"", lines(preview, "ADD_CONDITION: 15 path [3, 2]").get(0));
+        assertEquals("CONDITION_EXPRESSION_AFTER: 15 (group \"Team-A\" OR OTHER@2 OR (group \"a) OR (b\" AND group \"x\\\"y\"))",
+                lines(preview, "CONDITION_EXPRESSION_AFTER").get(0));
+        assertEquals(ConditionExpressions.of(conditionTree(preview)), lines(preview, "CONDITION_EXPRESSION_AFTER").get(0).substring("CONDITION_EXPRESSION_AFTER: 15 ".length()));
+    }
+
+    @Test
+    public void everyChangedTreeIsDescribedByItsOperationsWithSourceAndFinalPathsAndNoGeneralPromiseOfNarrowing() {
+        ConditionNode root = treeOf(active, 11);
+
+        ConfigureWorkflowResponse preview = previewTree("ACTIVE", 11, expand(0, "OR", root), keep(1, treeOf(active, 11, 1)), keep(1, treeOf(active, 11, 2)),
+                keep(1, treeOf(active, 11, 3)));
+
+        assertEquals(Arrays.asList(
+                "UPDATE_CONDITION_GROUP: 11 path [] -> [] operator AND -> OR",
+                "KEEP_CONDITION: 11 path [1] -> [1] OTHER@1 fingerprint " + root.getChildren().get(0).getFingerprint(),
+                "KEEP_CONDITION: 11 path [2] -> [2] project_role [10002] fingerprint " + root.getChildren().get(1).getFingerprint(),
+                "KEEP_CONDITION: 11 path [3] -> [3] group \"jira-administrators\" fingerprint " + root.getChildren().get(2).getFingerprint(),
+                "CONDITION_EXPRESSION_BEFORE: 11 (OTHER@1 AND project_role [10002] AND group \"jira-administrators\")",
+                "CONDITION_EXPRESSION_AFTER: 11 (OTHER@1 OR project_role [10002] OR group \"jira-administrators\")"), preview.getDiff());
+        String text = String.join("\n", preview.getWarnings()) + String.join(" ", transition(preview).get("conditionSemantics").toString());
+        assertFalse(text, text.toLowerCase().contains("narrow") || text.toLowerCase().contains("equivalent"));
+        assertEquals(1, warningsWith(preview, "does not prove").size());
+        assertEquals(1, warningsWith(preview, "OTHER").size());
+        assertEquals(Arrays.asList("OTHER", "PROJECT_ROLE", "GROUP"), kinds(preview));
+        assertEquals("OR", conditionTree(preview).getOperator());
+        assertEquals(Arrays.asList(2), conditionTree(preview).getChildren().get(1).getPath());
+    }
+
+    @Test
+    public void allElevenProjectsAndElevenSchemesAreListedForATreePlanButTheFlatPlanStaysLimitedToTen() {
+        when(inspector.consumers(any())).thenAnswer(call -> {
+            TreeSet<Long> schemes = new TreeSet<Long>();
+            List<String> lines = new ArrayList<String>();
+            TreeMap<String, String> projects = new TreeMap<String, String>();
+            for (int i = 1; i <= 11; i++) {
+                schemes.add((long) i);
+                lines.add("Scheme [" + i + "]" + (i == 11 ? " (scheme draft)" : "") + ": Bug");
+                projects.put("P" + (i < 10 ? "0" : "") + i, "Project " + i);
+            }
+            return new WorkflowInspector.Consumers(schemes, lines, projects);
+        });
+
+        ConfigureWorkflowResponse tree = previewTree("ACTIVE", 13, EXAMPLE);
+
+        ru.rasulov.workflow.api.dto.edit.WorkflowView.Consumers consumers = (ru.rasulov.workflow.api.dto.edit.WorkflowView.Consumers) tree.getConsumers();
+        assertEquals(11, consumers.getProjectCount());
+        assertEquals(11, consumers.getSchemeCount());
+        assertEquals(11, consumers.getProjects().size());
+        assertEquals(11, consumers.getSchemes().size());
+        assertEquals("P11 (Project 11)", consumers.getProjects().get(10));
+        assertTrue(consumers.getSchemes().get(10), consumers.getSchemes().get(10).contains("scheme draft"));
+        assertFalse(consumers.isTruncated());
+
+        ru.rasulov.workflow.api.dto.edit.WorkflowView.Consumers flat = (ru.rasulov.workflow.api.dto.edit.WorkflowView.Consumers)
+                configurer.configure(group("ACTIVE", 13, "Team-B")).getConsumers();
+        assertEquals(11, flat.getProjectCount());
+        assertEquals(10, flat.getProjects().size());
+        assertTrue(flat.isTruncated());
+    }
+
+    @Test
+    public void anExternalChangeOfTheTreeADraftARoleScriptRunnerOrAConsumerBeyondTheFirstTenMakesTheTreePlanStaleAndNothingIsWritten() {
+        java.util.concurrent.atomic.AtomicInteger eleventh = new java.util.concurrent.atomic.AtomicInteger();
+        when(inspector.consumers(any())).thenAnswer(call -> {
+            TreeSet<Long> schemes = new TreeSet<Long>();
+            TreeMap<String, String> projects = new TreeMap<String, String>();
+            for (int i = 1; i <= 10; i++) { schemes.add((long) i); projects.put("P" + i, "Project " + i); }
+            schemes.add(11L + eleventh.get());
+            projects.put("Z" + eleventh.get(), "Eleventh");
+            return new WorkflowInspector.Consumers(schemes, Arrays.asList("s"), projects);
+        });
+        ConditionNode root = treeOf(active, 15);
+        String[] plan = {expand(0, "OR", root), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)), role(1, false, "Developers")};
+        String before = DescriptorFacts.xml(active);
+
+        ConfigureWorkflowResponse reordered = previewTree("ACTIVE", 15, plan);
+        java.util.Collections.reverse(action(active, 15).getRestriction().getConditionsDescriptor().getConditions());
+        revision++;
+        assertEquals("PREVIEW_STALE", configurer.configure(apply(reordered)).getErrorCode());
+        java.util.Collections.reverse(action(active, 15).getRestriction().getConditionsDescriptor().getConditions());
+
+        ConfigureWorkflowResponse draftAppears = previewTree("ACTIVE", 15, plan);
+        isActive = true;
+        draft = copy(active);
+        revision++;
+        assertEquals("PREVIEW_STALE", configurer.configure(apply(draftAppears)).getErrorCode());
+        draft = null;
+        isActive = false;
+
+        ConfigureWorkflowResponse renamed = previewTree("ACTIVE", 15, plan);
+        for (ProjectRole r : allRoles) if (r.getId() == 10001L) when(r.getName()).thenReturn("Devs");
+        assertEquals("PREVIEW_STALE", configurer.configure(apply(renamed)).getErrorCode());
+        for (ProjectRole r : allRoles) if (r.getId() == 10001L) when(r.getName()).thenReturn("Developers");
+
+        ConfigureWorkflowResponse plugin = previewTree("ACTIVE", 15, plan);
+        scriptRunner = new ScriptRunnerStatus(true, false, "9.46.0", true, "disabled");
+        assertEquals("PREVIEW_STALE", configurer.configure(apply(plugin)).getErrorCode());
+        scriptRunner = new ScriptRunnerStatus(true, true, "9.46.0", true, null);
+
+        ConfigureWorkflowResponse consumer = previewTree("ACTIVE", 15, plan);
+        eleventh.incrementAndGet();
+        assertEquals("PREVIEW_STALE", configurer.configure(apply(consumer)).getErrorCode());
+
+        assertEquals(before, DescriptorFacts.xml(active));
+        verify(manager, never()).updateWorkflow(any(ApplicationUser.class), any(JiraWorkflow.class));
+        verify(manager, never()).createDraftWorkflow(any(ApplicationUser.class), anyString());
+        verify(manager, never()).overwriteActiveWorkflow(any(ApplicationUser.class), anyString());
+    }
+
+    @Test
+    public void aStaleRevisionIsAVersionConflictBeforeAnyPreviewAndNoPlanIsKept() {
+        ConfigureWorkflowRequest stale = RequestBodies.parse("{\"dryRun\":true,\"existing\":{\"workflow\":\"" + NAME + "\",\"version\":\"ACTIVE\",\"expectedRevision\":\"rev-99\"},"
+                + "\"transitionRules\":[" + rule(13, EXAMPLE) + "]}", ConfigureWorkflowRequest.class);
+
+        assertRefused(stale, "VERSION_CONFLICT");
+    }
+
+    @Test
+    public void aTreeIsNotMixedWithFlatAdditionsOrRemovalsAndOneBadTreeBlocksTheWholeRequest() {
+        String conditions = "\"addConditions\":{\"operator\":\"AND\",\"rules\":[{\"template\":\"group\",\"parameters\":{\"group\":\"Team-B\"}}]}";
+        String tree = "\"conditionTree\":{\"nodes\":[" + EXAMPLE + "]}";
+        assertRefused(rawRequest("[{\"actionId\":13," + tree + "," + conditions + "}]"), "VALIDATION_ERROR", "13", "conditionTree", "addConditions");
+        String removal = "\"removeConditions\":[{\"path\":[1],\"expectedFingerprint\":\"" + treeOf(active, 12, 1).getFingerprint() + "\"}]";
+        assertRefused(rawRequest("[{\"actionId\":12," + tree + "," + removal + "}]"), "VALIDATION_ERROR", "12", "conditionTree", "removeConditions");
+        String removal16 = "\"removeConditions\":[{\"path\":[1],\"expectedFingerprint\":\"" + treeOf(active, 16, 1).getFingerprint() + "\"}]";
+        assertRefused(rawRequest("[{\"actionId\":16," + removal16 + "},{\"actionId\":13," + tree + "," + conditions + "}]"), "VALIDATION_ERROR");
+
+        String good = rule(13, EXAMPLE), bad = rule(11, g(0, "AND"), assignee(1));
+        assertRefused(rawRequest("[" + good + "," + bad + "]"), "VALIDATION_ERROR", "Transition 11", "source");
+        assertRefused(rawRequest("[" + good + "," + rule(14, g(0, "OR"), role(1, false, "No Such Role"), assignee(1)) + "]"), "UNKNOWN_ROLE");
+        assertRefused(rawRequest("[" + good + "," + rule(11, g(0, "AND"), keep(1, treeOf(active, 11, 1)), keep(1, treeOf(active, 11, 2))) + "]"),
+                "VALIDATION_ERROR", "Transition 11");
+        assertRefused(rawRequest("[" + good + "," + rule(41, g(0, "AND"), keep(1, treeOf(active, 41, 1)), assignee(1)) + "]"), "UNSUPPORTED_DESCRIPTOR");
+        assertRefused(rawRequest("[" + good + "," + rule(13, g(0, "AND"), assignee(1)) + "]"), "VALIDATION_ERROR", "one");
+        assertRefused(rawRequest("[" + rule(18, expand(0, "AND", treeOf(active, 18)), keep(1, treeOf(active, 18, 1)), keep(1, treeOf(active, 18, 2)),
+                keep(1, treeOf(active, 18, 3)), keep(1, treeOf(active, 18, 4)), groupLeaf(1, "Team-A")) + "]"), "UNSUPPORTED_DESCRIPTOR");
+        assertRefused(rawRequest("[" + rule(1, g(0, "AND"), "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"hide_transition\",\"parameters\":{}}") + "]"),
+                "UNSUPPORTED_DESCRIPTOR", "initial");
+        assertEquals("WOULD_CHANGE", configurer.configure(rawRequest("[" + rule(1, g(0, "AND"), groupLeaf(1, "Team-A")) + "]")).getStatus());
+    }
+
+    @Test
+    public void withoutScriptRunnerARoleLeafIsRefusedButGroupsNativeLeavesAndAKeptOtherConditionStillWork() {
+        scriptRunner = new ScriptRunnerStatus(false, false, null, false, "ScriptRunner for Jira is not installed.");
+
+        assertRefused(treeRequest(true, "ACTIVE", rule(13, EXAMPLE)), "SCRIPTRUNNER_UNAVAILABLE");
+
+        ConditionNode root = treeOf(active, 15);
+        ConfigureWorkflowResponse preview = previewTree("ACTIVE", 15, expand(0, "OR", root), keep(1, treeOf(active, 15, 1)), keep(1, treeOf(active, 15, 2)),
+                groupLeaf(1, "Team-B"));
+        assertEquals("UPDATED_INACTIVE", configurer.configure(apply(preview)).getStatus());
+        ConfigureWorkflowResponse native3 = previewTree("ACTIVE", 13, g(0, "OR"), assignee(1), "{\"parent\":1,\"kind\":\"LEAF\",\"template\":\"only_reporter\",\"parameters\":{}}");
+        assertEquals("UPDATED_INACTIVE", configurer.configure(apply(native3)).getStatus());
+        assertEquals("(only_assignee OR only_reporter)", ConditionExpressions.of(saved("ACTIVE", 13)));
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
+
+    private static String g(int parent, String operator) {
+        return "{\"parent\":" + parent + ",\"kind\":\"GROUP\",\"operator\":\"" + operator + "\"}";
+    }
+
+    private static String source(ConditionNode node) {
+        return "{\"path\":" + node.getPath() + ",\"expectedFingerprint\":\"" + node.getFingerprint() + "\"}";
+    }
+
+    private static String expand(int parent, String operator, ConditionNode node) {
+        return "{\"parent\":" + parent + ",\"kind\":\"GROUP\",\"operator\":\"" + operator + "\",\"source\":" + source(node) + "}";
+    }
+
+    private static String keep(int parent, ConditionNode node) {
+        return "{\"parent\":" + parent + ",\"kind\":\"KEEP\",\"source\":" + source(node) + "}";
+    }
+
+    private static String assignee(int parent) {
+        return "{\"parent\":" + parent + ",\"kind\":\"LEAF\",\"template\":\"only_assignee\",\"parameters\":{}}";
+    }
+
+    private static String role(int parent, boolean invert, String name) {
+        return "{\"parent\":" + parent + ",\"kind\":\"LEAF\",\"template\":\"project_role\",\"parameters\":{\"roles\":[\"" + name + "\"]"
+                + (invert ? ",\"invert\":true" : "") + "}}";
+    }
+
+    private static String groupLeaf(int parent, String name) {
+        try {
+            return "{\"parent\":" + parent + ",\"kind\":\"LEAF\",\"template\":\"group\",\"parameters\":{\"group\":"
+                    + new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(name) + "}}";
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String rule(int actionId, String... nodes) {
+        return "{\"actionId\":" + actionId + ",\"conditionTree\":{\"nodes\":[" + String.join(",", nodes) + "]}}";
+    }
+
+    private ConfigureWorkflowRequest rawRequest(String rules) {
+        return RequestBodies.parse("{\"dryRun\":true,\"existing\":{\"workflow\":\"" + NAME + "\",\"version\":\"ACTIVE\",\"expectedRevision\":\"rev-" + revision
+                + "\"},\"transitionRules\":" + rules + "}", ConfigureWorkflowRequest.class);
+    }
+
+    private ConfigureWorkflowRequest treeRequest(boolean dryRun, String version, String... rules) {
+        return RequestBodies.parse("{\"dryRun\":" + dryRun + ",\"existing\":{\"workflow\":\"" + NAME + "\",\"version\":\"" + version
+                + "\",\"expectedRevision\":\"rev-" + revision + "\"},\"transitionRules\":[" + String.join(",", rules) + "]}", ConfigureWorkflowRequest.class);
+    }
+
+    private ConfigureWorkflowRequest removalRequest(int actionId, ConditionNode... nodes) {
+        List<String> addresses = new ArrayList<String>();
+        for (ConditionNode node : nodes) addresses.add(source(node));
+        return rawRequest("[{\"actionId\":" + actionId + ",\"removeConditions\":[" + String.join(",", addresses) + "]}]");
+    }
 
     private ConfigureWorkflowRequest group(String version, int actionId, String group) {
         return new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,version,"rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null,null,null,null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("group", groupParams(group)))),null)), null);
     }
 
     private ConfigureWorkflowRequest roles(String version, int actionId, boolean invert, String... roles) {
-        return new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,version,"rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null,null,null,null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList(roles), invert, null)))),null)), null);
+        return new ConfigureWorkflowRequest(true, null, new ConfigureWorkflowRequest.Existing(NAME,version,"rev-" + revision,null), null, Collections.singletonList(new ConfigureWorkflowRequest.TransitionRule(null, actionId, null,null,null,null, null, null, new ConfigureWorkflowRequest.Conditions("AND", Collections.singletonList(new ConfigureWorkflowRequest.Condition("project_role", new ConfigureWorkflowRequest.Parameters(null, null, Arrays.asList(roles), invert, null, null, null)))),null)), null);
     }
 
     private ConfigureWorkflowRequest rolesRequest(boolean dryRun, int actionId, String template,
@@ -947,7 +1492,7 @@ public class WorkflowConditionConfigurerImplTest {
     }
 
     private static ConfigureWorkflowRequest.Parameters groupParams(String group) {
-        return new ConfigureWorkflowRequest.Parameters(null, group, null, null, null);
+        return new ConfigureWorkflowRequest.Parameters(null, group, null, null, null, null, null);
     }
 
     private static ConfigureWorkflowRequest apply(ConfigureWorkflowResponse preview) {

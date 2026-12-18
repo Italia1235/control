@@ -47,10 +47,10 @@ public class ScreenContentsReaderImpl implements ScreenContentsReader {
     @Override
     public ScreenContentsResponse read(long screenId, String cursor) {
         guard.requireAdministrator();
-        if (screenId <= 0) throw new InvalidRequestException("screenId must be a positive integer from get_project_screens.");
+        if (screenId <= 0) throw new InvalidRequestException("screenId must be a positive integer from list_screens or get_project_screens.");
         FieldScreen screen = screens.getFieldScreen(screenId);
         if (screen == null) return ScreenContentsResponse.failed(ErrorCode.SCREEN_NOT_FOUND,
-                "Screen " + screenId + " was not found. Obtain screenId from get_project_screens; screen names are not unique.");
+                "Screen " + screenId + " was not found. Find the screenId with list_screens (by name) or get_project_screens; screen names are not unique.");
         ScreenView view = new ScreenView(screen.getId(), screen.getName(), screen.getDescription());
         List<Tab> tabs = new ArrayList<Tab>();
         int totalFields = 0;

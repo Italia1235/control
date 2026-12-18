@@ -21,6 +21,8 @@ public final class WorkflowConditionsView {
     public static final String HIDE_TRANSITION = "HIDE_TRANSITION";
     public static final String USERS = "USERS";
     public static final String USER_IN_FIELDS = "USER_IN_FIELDS";
+    /** The Control condition "issue in previous status" in the exact form that {@code configure_workflow} writes. */
+    public static final String PREVIOUS_STATUS = "PREVIOUS_STATUS";
     /** A nested or root group of conditions joined by AND or OR. */
     public static final String COMPOUND = "COMPOUND";
     /** Every other condition. */
@@ -61,16 +63,20 @@ public final class WorkflowConditionsView {
         private final int actionId;
         private final String name;
         private final ConditionNode root;
+        private final String expression;
 
         public TransitionConditions(int actionId, String name, ConditionNode root) {
             this.actionId = actionId;
             this.name = name;
             this.root = root;
+            this.expression = root == null ? null : ConditionExpressions.of(root);
         }
 
         @JsonProperty("actionId") public int getActionId() { return actionId; }
         @JsonProperty("name") public String getName() { return name; }
         @JsonProperty("root") public ConditionNode getRoot() { return root; }
+        /** The whole tree as one string with parentheses around every group; null when the transition has no conditions. */
+        @JsonProperty("expression") public String getExpression() { return expression; }
     }
 
     /** A role of a PROJECT_ROLE node; {@code name} is null when Jira has no such role any more. */
@@ -91,7 +97,9 @@ public final class WorkflowConditionsView {
      * One node. {@code position} counts from 1 inside its parent (the root is 1). GROUP fills {@code group};
      * PROJECT_ROLE fills {@code roleIds}, {@code roles} and {@code inverted}; COMPOUND fills {@code operator} and
      * {@code children}; OTHER fills {@code type}, {@code className} and {@code cannedScript}. USERS fills
-     * {@code userKeys}, USER_IN_FIELDS fills {@code fieldIds}, and both fill {@code inverted}.
+     * {@code userKeys}, USER_IN_FIELDS fills {@code fieldIds}, and both fill {@code inverted}. PREVIOUS_STATUS fills
+     * {@code statusId}, {@code statusName} (the current name of the status; null when Jira has no such status any more),
+     * {@code mode} ({@code IMMEDIATELY_PREVIOUS} or {@code ANY_PREVIOUS}) and {@code inverted}.
      */
     public static final class ConditionNode {
         private final int position;
@@ -107,6 +115,9 @@ public final class WorkflowConditionsView {
         private final String cannedScript;
         private final List<String> userKeys;
         private final List<String> fieldIds;
+        private final String statusId;
+        private final String statusName;
+        private final String mode;
         private final List<Integer> path;
         private final String fingerprint;
         private final String functionId;
@@ -116,12 +127,13 @@ public final class WorkflowConditionsView {
                               List<Long> roleIds, List<RoleRef> roles, Boolean inverted, String type, String className,
                               String cannedScript, List<String> userKeys, List<String> fieldIds) {
             this(position, kind, operator, children, group, roleIds, roles, inverted, type, className, cannedScript,
-                    userKeys, fieldIds, List.of(), null, null, null);
+                    userKeys, fieldIds, null, null, null, List.of(), null, null, null);
         }
 
         private ConditionNode(int position, String kind, String operator, List<ConditionNode> children, String group,
                               List<Long> roleIds, List<RoleRef> roles, Boolean inverted, String type, String className,
                               String cannedScript, List<String> userKeys, List<String> fieldIds,
+                              String statusId, String statusName, String mode,
                               List<Integer> path, String fingerprint, String functionId, OtherRuleDetails details) {
             this.position = position;
             this.kind = kind;
@@ -136,6 +148,9 @@ public final class WorkflowConditionsView {
             this.cannedScript = cannedScript;
             this.userKeys = userKeys == null ? null : Immutables.listOf(userKeys);
             this.fieldIds = fieldIds == null ? null : Immutables.listOf(fieldIds);
+            this.statusId = statusId;
+            this.statusName = statusName;
+            this.mode = mode;
             this.path = Immutables.listOf(path);
             this.fingerprint = fingerprint;
             this.functionId = functionId;
@@ -144,7 +159,7 @@ public final class WorkflowConditionsView {
 
         public ConditionNode withAddressing(List<Integer> path, String fingerprint, String functionId, OtherRuleDetails details) {
             return new ConditionNode(position, kind, operator, children, group, roleIds, roles, inverted, type, className,
-                    cannedScript, userKeys, fieldIds, path, fingerprint, functionId, details);
+                    cannedScript, userKeys, fieldIds, statusId, statusName, mode, path, fingerprint, functionId, details);
         }
 
         public static ConditionNode compound(int position, String operator, List<ConditionNode> children) {
@@ -179,6 +194,11 @@ public final class WorkflowConditionsView {
             return new ConditionNode(position, USER_IN_FIELDS, null, null, null, null, null, inverted, null, null, null, null, fieldIds);
         }
 
+        public static ConditionNode previousStatus(int position, String statusId, String statusName, String mode, boolean inverted) {
+            return new ConditionNode(position, PREVIOUS_STATUS, null, null, null, null, null, inverted, null, null, null, null, null,
+                    statusId, statusName, mode, List.of(), null, null, null);
+        }
+
         public static ConditionNode other(int position, String type, String className, String cannedScript) {
             return new ConditionNode(position, OTHER, null, null, null, null, null, null, type, className, cannedScript, null, null);
         }
@@ -200,6 +220,14 @@ public final class WorkflowConditionsView {
         @JsonProperty("type") public String getType() { return type; }
         @JsonProperty("className") public String getClassName() { return className; }
         @JsonProperty("cannedScript") public String getCannedScript() { return cannedScript; }
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("statusId") public String getStatusId() { return statusId; }
+        /** PREVIOUS_STATUS: the current name of the status; absent when Jira has no such status any more. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("statusName") public String getStatusName() { return statusName; }
+        /** PREVIOUS_STATUS: {@code IMMEDIATELY_PREVIOUS} or {@code ANY_PREVIOUS}. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("mode") public String getMode() { return mode; }
         @JsonProperty("path") public List<Integer> getPath() { return path; }
         @JsonProperty("fingerprint") public String getFingerprint() { return fingerprint; }
         @JsonInclude(JsonInclude.Include.NON_NULL)

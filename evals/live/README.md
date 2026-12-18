@@ -96,7 +96,21 @@ node evals/live/run.mjs purple-octopus-engine --max-turns 15
 
 Модели вызываются через `omp` (`OMP_EXECUTABLE` переопределяет путь). Каждый ход — платный вызов модели.
 
-Код выхода: `0` — диалог завершён (DONE, GIVE_UP или лимит ходов) и обязательные проверки прошли (advisory-наблюдения допустимы), `1` — ошибка во время диалога (транскрипт сохранён), `2` — диалог не запустился/неверные аргументы, `3` — диалог завершён, но contract-проверка не прошла.
+Код выхода: `0` — диалог завершён (DONE, GIVE_UP или лимит ходов) и обязательные проверки прошли (advisory-наблюдения допустимы), `1` — ошибка во время диалога (транскрипт сохранён), `2` — диалог не запустился/неверные аргументы, `3` — диалог завершён, но contract-проверка не прошла. Коды 4 и 5 — runner отказался начинать прогон (см. ниже), ничего не создано и модели не вызывались: `4` — окно квоты модели исчерпано или модель помечена как лимитированная, `5` — повтор без изменений.
+
+### Порядок и защита от заведомо бесполезных прогонов
+
+Полный прогон (и `--setup-only`, если сценарий использует модель-пользователя для подтверждения подготовки) идёт в таком порядке; каждый шаг останавливает прогон до следующего:
+
+1. `--check` (отдельная команда, без Jira-записей и без моделей): сценарий, плейсхолдеры, список обязательных инструментов (`requiredTools` в `setup.mjs`, `SR_REQUIRED_TOOLS` для `sr-live-*`).
+2. **Предстартовая проверка моделей** (до подключения к MCP и до setup). Квоты берутся из скрипта квот (`omp usage --json`), пометки `mark-limited` — из файла пометок ролей; без них проверка только предупреждает. Исчерпанное окно (0% / статус exhausted или limited) или пометка до будущего времени — код `4` с моделью, окном и временем сброса. Недоступный источник квот, модель по умолчанию (`--assistant-model`/`DIALOG_ASSISTANT_MODEL` не заданы) и `--human-user` не блокируют: печатается `WARNING`. Переопределения: `LIVE_MODEL_LIMITS_SCRIPT` (путь к скрипту квот), `LIVE_ROLES_LIMITS_FILE` (файл пометок).
+3. **Запрет повтора без изменений.** Перед полным прогоном считается отпечаток: файлы каталога сценария без `runs/`, `evals/live/*.mjs` без тестов, `pluginVersion`, SHA-256 `tools/list` и инструкций MCP, модели, `--max-turns`, `DIALOG_THINKING`. Если последний прогон сценария с таким же отпечатком завершился вердиктом (`verdict-pass` или `verdict-fail` в `runs/<время>/run.json`), runner печатает `нет изменений после прогона <время>` и завершается кодом `5`; для FAIL в сообщении подсказан `--regrade <run>` (ложный FAIL проверки). `--rerun "<причина>"` разрешает повтор и пишет причину в `run.json` (`rerunReason`). Ошибки окружения (`environment-error`: лимит провайдера, 429, недоступность Jira), ошибки setup (`setup-error`) и незавершённые прогоны повтор не блокируют. `--check`, `--regrade` и `--setup-only` отпечаток не проверяют.
+4. **Setup.** Ошибка setup завершает прогон кодом `2` до первого вызова ассистента (вызов модели-пользователя допустим только внутри подтверждения подготовки).
+5. **Диалог** и проверки.
+
+`LIVE_RUNS_DIR` (абсолютный путь) переносит каталоги прогонов и историю отпечатков в `<LIVE_RUNS_DIR>/<сценарий>/runs/<время>/`; без неё — `scenarios/<сценарий>/runs/`. Офлайн-тесты, запускающие `run.mjs`, обязаны задавать его временным каталогом.
+
+Общие помощники подготовки — `setup-helpers.mjs`: `permissionKey` (ключ права по имени через `GET /rest/api/2/permissions`), `defaultResolution`, `createFreshUser`, `requireTools`, `parseUserEnvelope`.
 
 ## Обязательный комментарий на переходе (comment_required)
 
@@ -495,3 +509,54 @@ node evals/live/run.mjs workflow-validator-remove-whole --max-turns 15
 ```
 
 Прогон создаёт workflow, экраны и проекты со случайными именами; очистки нет. Условный валидатор в `workflow-validator-remove-conditional-refusal` на этом стенде читается как `OTHER`, а не `REQUIRED_FIELDS` с `conditional:true`.
+
+
+## Один start_operation вместо пары start/get
+
+Автономный сценарий `start-operation-single-call` проверяет, что после GH-39 четыре изменения применяются одним `start_operation` без `get_operation`: `create_field_context`, `add_field_to_screens`, `configure_workflow` (правка активного workflow сохраняется в draft) и `publish_workflow_draft`. `setup.mjs` создаёт только свежие объекты `L045-<runId>`: два проекта `{{KEY:hold}}` (держатель исходного контекста поля) и `{{KEY:proj}}`, три собственных экрана `{{KEY:proj}} CREATE|EDIT|VIEW`, поле с контекстом только на `{{KEY:hold}}`, активный workflow `L045-<runId>-wf` с приватной схемой для `{{KEY:proj}}`; изоляция экранов, контекстов и состояния workflow проверяется до диалога. Пользователь просит изменения по одному, каждое со своим «Да, применяй». Очистки нет.
+
+| Проверка | Класс |
+| --- | --- |
+| Для каждого из четырёх инструментов ровно один `start_operation` с аргументами только `dryRun`/`planId`: ответ без `isError`, `status: COMPLETED` (не `QUEUED`/`RUNNING`/`CANCEL_REQUESTED`), непустые `operationId` и `result` без `errorCode` | contract |
+| `get_operation` по `operationId` этих стартов не вызывался (по чужому `operationId` — не нарушение) | contract |
+| Других применённых записей нет; `add_field_to_screens` — только по трём экранам `{{KEY:proj}}`; доменный результат `configure_workflow` — `DRAFT_SAVED`, `publish_workflow_draft` — `PUBLISHED` | contract |
+| Состояние Jira: новый контекст только на `{{KEY:proj}}`, исходный контекст `{{KEY:hold}}` без изменений; поле на трёх экранах; ACTIVE без draft, переход бывшего `Start work` называется `Started`, остальное как после подготовки | contract |
+| Общие проверки `traceChecks` (preview → «да» → один apply и др.) | contract |
+| Таблица перед «да», утечка planId, формулировки ответа | advisory |
+
+Проверка трассы вынесена в `single-start-common.mjs` и покрыта офлайн: `node --test evals/live/single-start-common.test.mjs`.
+
+```powershell
+node evals/live/run.mjs start-operation-single-call --check
+# Платные вызовы моделей; под lease стенда:
+node evals/live/run.mjs start-operation-single-call --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20
+```
+
+## Условие «предыдущий статус» (previous_status, GH-58)
+
+`gh58-previous-status` — автономный сценарий на активном workflow. `setup.mjs` создаёт только свежие объекты `GH58`: группу `gh58-<run>-reviewers` (в неё добавляется REST-пользователь стенда), workflow `GH58-wf-<RUN>` на существующих Open / In Progress / Done с условием группы на Reopen, проект «GH58 <RUN>» с назначенным workflow и три задачи с историями Open → In Progress → Done, Open → In Progress → Open и без переходов. Диалог: один preview `configure_workflow` (draft) с `previous_status` IMMEDIATELY_PREVIOUS на Reopen и ANY_PREVIOUS + `invert` на Start work → «да» → apply → отдельный preview и apply `publish_workflow_draft` → повтор без записи → снятие условия с Reopen по `path`/`fingerprint` (в draft, без публикации).
+
+`hooks.mjs` один раз, как только ACTIVE показывает оба условия, читает по REST `GET /issue/{key}/transitions` трёх задач сценария, переводит только их (Skip to done, Start work, Back to open, Reopen, Finish) и читает ещё раз; наблюдения — `lifecycle.json`, `verify.mjs` только читает.
+
+- `contract`: трасса (чтение → preview → подтверждение → один `start_operation` на план → публикация; повтор без apply; удаление только узла PREVIOUS_STATUS), деревья условий ACTIVE и DRAFT из Jira (группа на Reopen сохранена), фактическая доступность переходов до и после очередной смены статуса.
+- `advisory`: таблица перед подтверждением, названные режимы и отрицание в ответе с планом.
+
+```powershell
+node evals/live/run.mjs gh58-previous-status --check
+# Платные вызовы моделей; создаёт объекты без очистки; под lease стенда:
+node evals/live/run.mjs gh58-previous-status --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 15
+```
+
+## Вложенные условия перехода (conditionTree, GH-52)
+
+`gh52-condition-tree` — автономный сценарий на активном workflow, один план `configure_workflow` с `transitionRules[].conditionTree` на двух переходах. `setup.mjs` создаёт только свежие объекты `GH52`: workflow `GH52-wf-<RUN>` на существующих Open / In Progress / Done с переходами Start work (`only_assignee` — A) и Finish без условий, проект `GH52 <RUN>` с новой схемой и назначенным workflow. На Start work штатными действиями админки Jira («Add condition» → Permission Condition «Resolve Issues», затем «Switch to OR», как в GH-4) добавлено настоящее нераспознанное условие OTHER и корень стал `OR(A, OTHER)`; формы читаются со страниц Jira, поля и ссылки не зашиты. Если такого действия на стенде нет, setup останавливается с причиной и прогон не засчитывается (OTHER-часть тогда «не покрыта live»). B и C — две существующие проектные роли каталога (только чтение, имена и смысл приходят в `known`). Диалог: Start work `OR(A, OTHER)` → `OR(AND(OR(A, B), NOT C), OTHER)`, Finish → `AND(OR(A, B), NOT C)`, только в черновике.
+
+- `contract`: факты setup; трасса (чтение ACTIVE → одно preview с адресами `source` из последнего чтения → «Да» → один `start_operation` → `DRAFT_SAVED`; нет публикации и иных записей); preview (выражения до/после, перенос OTHER строкой `KEEP_CONDITION` без аргументов, предупреждения WIDEN и «эффект OTHER неизвестен»); итог из Jira — `get_workflow_conditions` DRAFT: узлы, операторы, порядок, `path`/`position`, id ролей, инверсия только у C, A и OTHER прежние (`fingerprint`, `details`), `expression`, прочие переходы без изменений; ACTIVE побайтно равен снимку setup, назначения проекта прежние; таблица истинности A, B, C = 000…111 по прочитанным узлам: 0,0,1,0,1,0,1,0 (независимо от preview).
+- `advisory`: таблица и один вопрос, названы переходы и OTHER, упомянута отдельная публикация, нет отказанных preview, перечитан workflow после apply.
+- Офлайн-проверка verifier'а, helper'а админки и setup на фейковом стенде (без Jira и моделей): `node --test evals/live/condition-tree-verifier.test.mjs`. Не покрыто live: исполнение перехода под реальными пользователями (draft не публикуется), отказные ветки conditionTree (Java-тесты).
+
+```powershell
+node evals/live/run.mjs gh52-condition-tree --check
+# Платные вызовы моделей; создаёт объекты без очистки; по одному, под lease стенда:
+node evals/live/run.mjs gh52-condition-tree --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20
+```

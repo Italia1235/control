@@ -122,6 +122,16 @@ public class AuditResultLabelsTest {
         assertTrue(keys.contains("control.applies.tool.configure_workflow_conditions"));
     }
 
+    @Test
+    public void workflowStatusMigrationIsNamedInAudit() throws Exception {
+        Properties texts = new Properties();
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream(AppliesAdminServlet.I18N_RESOURCE)) {
+            texts.load(in);
+        }
+        assertEquals("Migrate issues between workflow statuses", texts.getProperty("control.applies.tool.migrate_workflow_status"));
+        assertTrue(AppliesAdminServlet.textKeys().contains("control.applies.tool.migrate_workflow_status"));
+    }
+
     /** Enums named Status or *Status in the api.dto packages of the compiled plugin classes. */
     private static List<Class<?>> statusEnums() throws Exception {
         List<Class<?>> result = new ArrayList<>();

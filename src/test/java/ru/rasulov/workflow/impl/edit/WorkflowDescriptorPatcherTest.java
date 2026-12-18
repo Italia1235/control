@@ -552,7 +552,10 @@ public class WorkflowDescriptorPatcherTest {
     @Test
     public void replacingAnActiveStepOrRemovingAnOccupiedStepNeedsMigration() {
         Set<Integer> inActive = new TreeSet<Integer>(Arrays.asList(1, 2, 3, 4));
-        assertEquals(EditErrorCode.MIGRATION_REQUIRED, refused(workflow(), inActive, replaceStatus(2, "10001")).getCode());
+        EditFailure replaced = refused(workflow(), inActive, replaceStatus(2, "10001"));
+        assertEquals(EditErrorCode.MIGRATION_REQUIRED, replaced.getCode());
+        assertTrue(replaced.getMessage(), replaced.getMessage().contains("migrate_workflow_status"));
+        assertTrue(replaced.getMessage(), replaced.getMessage().contains("copy_workflow"));
         try {
             WorkflowDescriptorPatcher.apply(workflow(), Collections.singletonList(removeStatus(4)), inActive,
                     Collections.singletonMap(4, 7L), catalog());
@@ -560,6 +563,7 @@ public class WorkflowDescriptorPatcherTest {
         } catch (EditFailure failure) {
             assertEquals(EditErrorCode.MIGRATION_REQUIRED, failure.getCode());
             assertTrue(failure.getMessage().contains("7"));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("migrate_workflow_status"));
         }
     }
 
@@ -691,5 +695,139 @@ public class WorkflowDescriptorPatcherTest {
         WorkflowDescriptor reloaded = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(saved);
         assertEquals(DescriptorFacts.definition(d), DescriptorFacts.definition(reloaded));
         assertFalse(DescriptorFacts.definition(workflow()).equals(DescriptorFacts.definition(reloaded)));
+    }
+
+    // ---- step properties (GH-59) --------------------------------------------------------------------------------
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void stepPropertiesAddUpdateRemovePreserveOtherMetaAndDistinguishEmptyFromAbsent() throws Exception {
+        WorkflowDescriptor d = workflow();
+        DescriptorFacts.meta(DescriptorFacts.step(d, 1)).put("acme.keep", "stay");
+        DescriptorFacts.meta(DescriptorFacts.step(d, 1)).put("acme.old", "v1");
+        DescriptorFacts.meta(DescriptorFacts.step(d, 2)).put("acme.other", "step2");
+        Map<Integer, String> actionsBefore = xmlByAction(d);
+
+        WorkflowDescriptorPatcher.Result result = apply(d, NONE,
+                addStepProperty(1, "1", "acme.empty", ""),
+                updateStepProperty(1, "1", "acme.old", "v2"),
+                removeStepProperty(1, "1", "jira.issue.editable"));
+
+        Map<String, String> step1 = DescriptorFacts.meta(DescriptorFacts.step(d, 1));
+        assertEquals("1", step1.get("jira.status.id"));
+        assertEquals("stay", step1.get("acme.keep"));
+        assertTrue(step1.containsKey("acme.empty"));
+        assertEquals("", step1.get("acme.empty"));
+        assertEquals("v2", step1.get("acme.old"));
+        assertFalse(step1.containsKey("jira.issue.editable"));
+        assertEquals("step2", DescriptorFacts.meta(DescriptorFacts.step(d, 2)).get("acme.other"));
+        assertEquals("team-a", DescriptorFacts.meta(d).get("acme.owner"));
+        assertEquals(actionsBefore, xmlByAction(d));
+        assertTrue(result.diff().contains("ADD_STEP_PROPERTY: step 1 'Open' (status 1) 'acme.empty' absent -> ''"));
+        assertTrue(result.diff().contains("UPDATE_STEP_PROPERTY: step 1 'Open' (status 1) 'acme.old' 'v1' -> 'v2'"));
+        assertTrue(result.diff().contains("REMOVE_STEP_PROPERTY: step 1 'Open' (status 1) 'jira.issue.editable' 'false' -> absent"));
+
+        String saved = com.atlassian.jira.workflow.WorkflowUtil.convertDescriptorToXML(d);
+        WorkflowDescriptor reloaded = com.atlassian.jira.workflow.WorkflowUtil.convertXMLtoWorkflowDescriptor(saved);
+        assertTrue(DescriptorFacts.meta(DescriptorFacts.step(reloaded, 1)).containsKey("acme.empty"));
+        assertEquals("", DescriptorFacts.meta(DescriptorFacts.step(reloaded, 1)).get("acme.empty"));
+    }
+
+    @Test
+    public void stepPropertiesRefuseInvalidOperationsWithExactErrorCodes() {
+        // ADD existing with different value -> PROPERTY_EXISTS
+        assertEquals(EditErrorCode.PROPERTY_EXISTS,
+                refused(workflow(), NONE, addStepProperty(1, "1", "jira.issue.editable", "true")).getCode());
+        // UPDATE / REMOVE missing -> UNKNOWN_PROPERTY
+        assertEquals(EditErrorCode.UNKNOWN_PROPERTY,
+                refused(workflow(), NONE, updateStepProperty(2, "3", "jira.issue.editable", "false")).getCode());
+        assertEquals(EditErrorCode.UNKNOWN_PROPERTY,
+                refused(workflow(), NONE, removeStepProperty(2, "3", "jira.issue.editable")).getCode());
+        // Protected keys on all three ops -> PROTECTED_PROPERTY
+        for (String key : Arrays.asList("jira.status.id", "jira.updated.date", "jira.update.author.name", "jira.update.author.key")) {
+            assertEquals(key + " ADD", EditErrorCode.PROTECTED_PROPERTY,
+                    refused(workflow(), NONE, addStepProperty(1, "1", key, "x")).getCode());
+            assertEquals(key + " UPDATE", EditErrorCode.PROTECTED_PROPERTY,
+                    refused(workflow(), NONE, updateStepProperty(1, "1", key, "x")).getCode());
+            assertEquals(key + " REMOVE", EditErrorCode.PROTECTED_PROPERTY,
+                    refused(workflow(), NONE, removeStepProperty(1, "1", key)).getCode());
+        }
+        // statusId mismatch -> STEP_STATUS_MISMATCH
+        assertEquals(EditErrorCode.STEP_STATUS_MISMATCH,
+                refused(workflow(), NONE, addStepProperty(2, "1", "jira.issue.editable", "false")).getCode());
+        // Nonexistent stepId and newly added ADD_STATUS step -> UNKNOWN_STEP
+        assertEquals(EditErrorCode.UNKNOWN_STEP,
+                refused(workflow(), NONE, addStepProperty(99, "1", "jira.issue.editable", "false")).getCode());
+        assertEquals(EditErrorCode.UNKNOWN_STEP,
+                refused(workflow(), NONE, addStatus("10001", "rev"),
+                        addStepProperty(5, "10001", "jira.issue.editable", "false")).getCode());
+        // Duplicate (stepId, propertyKey), propertyValue on REMOVE, missing propertyValue on ADD/UPDATE, extra fields, conflict with REPLACE/REMOVE_STATUS -> VALIDATION_ERROR
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, addStepProperty(2, "3", "acme.x", "1"),
+                        updateStepProperty(2, "3", "acme.x", "2")).getCode());
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, new WorkflowChange("REMOVE_STEP_PROPERTY", null, 1, "1", null, null, null,
+                        null, null, null, null, null, null, null, "jira.issue.editable", "false")).getCode());
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, addStepProperty(2, "3", "acme.x", null)).getCode());
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, updateStepProperty(1, "1", "jira.issue.editable", null)).getCode());
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, new WorkflowChange("ADD_STEP_PROPERTY", null, 2, "3", null, "extra", null,
+                        null, null, null, null, null, null, null, "acme.x", "1")).getCode());
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, replaceStatus(2, "10001"),
+                        addStepProperty(2, "3", "jira.issue.editable", "false")).getCode());
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, removeStatus(4),
+                        addStepProperty(4, "6", "jira.issue.editable", "false")).getCode());
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, addStepProperty(2, "3", " acme.x ", "1")).getCode());
+        assertEquals(EditErrorCode.VALIDATION_ERROR,
+                refused(workflow(), NONE, addStepProperty(2, "3", "", "1")).getCode());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void stepPropertiesValidateEditableAndPermissionFormats() {
+        for (String bad : Arrays.asList("False", "TRUE", "no", "", " false")) {
+            assertEquals("editable=" + bad, EditErrorCode.VALIDATION_ERROR,
+                    refused(workflow(), NONE, addStepProperty(2, "3", "jira.issue.editable", bad)).getCode());
+        }
+        for (String badKey : Arrays.asList("jira.permission.edit.groupX", "jira.permission.nosuch.group",
+                "jira.permission.edit", "jira.permission.edit.applicationRole", "jira.permission.edit.userCF",
+                "jira.permission.", "jira.permission.edit.group.")) {
+            assertEquals("key=" + badKey, EditErrorCode.VALIDATION_ERROR,
+                    refused(workflow(), NONE, addStepProperty(2, "3", badKey, "v")).getCode());
+        }
+
+        WorkflowDescriptor d = workflow();
+        DescriptorFacts.meta(DescriptorFacts.step(d, 2)).put("jira.permission.edit.userCF", "customfield_10000");
+        WorkflowDescriptorPatcher.Result ok = apply(d, NONE,
+                addStepProperty(2, "3", "jira.permission.subtasks.comment.projectrole.1", "10000"),
+                addStepProperty(2, "3", "jira.permission.edit.denied", "anything"),
+                removeStepProperty(2, "3", "jira.permission.edit.userCF"));
+        assertEquals("10000", DescriptorFacts.meta(DescriptorFacts.step(d, 2)).get("jira.permission.subtasks.comment.projectrole.1"));
+        assertEquals("anything", DescriptorFacts.meta(DescriptorFacts.step(d, 2)).get("jira.permission.edit.denied"));
+        assertFalse(DescriptorFacts.meta(DescriptorFacts.step(d, 2)).containsKey("jira.permission.edit.userCF"));
+        assertTrue(ok.warnings().toString(), ok.warnings().stream().anyMatch(w -> w.contains("denied")));
+    }
+
+    @Test
+    public void stepPropertiesNoOpOnSameValueDoesNotChangeDescriptorAndWarns() {
+        WorkflowDescriptor d = workflow();
+        String before = DescriptorFacts.definition(d);
+
+        WorkflowDescriptorPatcher.Result addSame = apply(d, NONE,
+                addStepProperty(1, "1", "jira.issue.editable", "false"));
+        assertEquals(before, DescriptorFacts.definition(d));
+        assertTrue(addSame.diff().isEmpty());
+        assertFalse(addSame.warnings().isEmpty());
+
+        WorkflowDescriptorPatcher.Result updateSame = apply(d, NONE,
+                updateStepProperty(1, "1", "jira.issue.editable", "false"));
+        assertEquals(before, DescriptorFacts.definition(d));
+        assertTrue(updateSame.diff().isEmpty());
+        assertFalse(updateSame.warnings().isEmpty());
     }
 }

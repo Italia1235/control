@@ -68,6 +68,10 @@ const fixtures = {
     {name: 'summary'}, {name: 'Delivery region', typeKey: 'cascadingselect', options: [{value: 'Europe', children: [{value: 'West'}]}]},
   ]},
   create_project: {action: 'create', templateKey: PROJECT_MANAGEMENT, dryRun: true, name: 'Delivery', key: 'DEL', lead: 'alex'},
+  set_project_role_actors: {dryRun: true, project: 'PPU', changes: [
+    {action: 'ADD', role: 'Tester', group: 'ppu-qa'},
+    {action: 'REMOVE', role: '10100', userKey: 'uk-u1'},
+  ]},
   set_project_issue_types: {dryRun: true, project: 'ABC', issueTypes: ['Task', 'Bug'], mappings: [
     {from: 'Story', to: 'Task', statusMappings: [{from: 'Review', to: 'Done'}]},
   ]},
@@ -95,6 +99,7 @@ const required = {
   create_screen_scheme: ['dryRun', 'name', 'screens'],
   create_screen: ['dryRun', 'name', 'fields'],
   create_project: ['action', 'templateKey', 'dryRun', 'name', 'key', 'lead'],
+  set_project_role_actors: ['dryRun', 'project', 'changes'],
   set_project_issue_types: ['dryRun', 'project', 'issueTypes'],
   create_issue_types: ['dryRun', 'issueTypes'],
   create_resolution: ['dryRun', 'name'],
@@ -452,6 +457,7 @@ const reads = {
   get_project_screens: {project: 'ABC'},
   list_screens: {query: 'comment', limit: 20},
   list_project_leads: {query: 'alex'},
+  get_project_roles: {project: 'PPU', role: 'Tester', user: 'alice', startAt: 0, limit: 50},
   get_resolutions: {query: 'Delivered'},
   get_operation: {operationId: 'operation-1'},
 };
@@ -517,4 +523,31 @@ test('add_field_to_screens ensurePlacement: closed placement object, 200 screens
   const schema = tools.find(tool => tool.name === name).input_schema;
   for (const keyword of ['anyOf', 'oneOf', 'allOf', 'not', 'if', 'then', 'else']) assert.equal(keyword in schema, false, keyword);
   assert.equal(schema.additionalProperties, false);
+});
+
+test('get_project_roles and set_project_role_actors enforce bounds, closed shapes, and single subject selector per change row', () => {
+  accepts('get_project_roles', {project: 'PPU'});
+  accepts('get_project_roles', {project: '10001', role: 'Tester', userKey: 'uk-1', startAt: 0, limit: 100});
+  for (const bad of [{}, {project: ''}, {project: 'PPU', limit: 0}, {project: 'PPU', limit: 101}, {project: 'PPU', startAt: -1}, {project: 'PPU', extra: 1}]) {
+    rejects('get_project_roles', bad);
+  }
+  const roleChanges = changes => ({dryRun: true, project: 'PPU', changes});
+  accepts('set_project_role_actors', roleChanges([{action: 'ADD', role: 'Tester', subject: 'alice'}]));
+  accepts('set_project_role_actors', roleChanges([{action: 'ADD', role: 'Tester', user: 'alice'}]));
+  accepts('set_project_role_actors', roleChanges([{action: 'REMOVE', role: '10100', userKey: 'uk-1'}]));
+  accepts('set_project_role_actors', roleChanges([{action: 'REMOVE', role: 'Tester', group: 'ppu-qa'}]));
+  accepts('set_project_role_actors', roleChanges(Array.from({length: 50}, () => ({action: 'ADD', role: 'Tester', group: 'ppu-qa'}))));
+  for (const badChanges of [
+    [],
+    Array.from({length: 51}, () => ({action: 'ADD', role: 'Tester', group: 'ppu-qa'})),
+    [{action: 'ADD', role: 'Tester'}],
+    [{action: 'ADD', role: 'Tester', user: 'alice', group: 'ppu-qa'}],
+    [{action: 'ADD', role: 'Tester', subject: 'alice', userKey: 'uk-1'}],
+    [{action: 'REPLACE', role: 'Tester', group: 'ppu-qa'}],
+    [{action: 'ADD', role: '', group: 'ppu-qa'}],
+    [{action: 'ADD', role: 'Tester', group: ''}],
+    [{action: 'ADD', role: 'Tester', group: 'ppu-qa', extra: true}],
+  ]) {
+    rejects('set_project_role_actors', roleChanges(badChanges));
+  }
 });

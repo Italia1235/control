@@ -70,15 +70,22 @@ public final class WorkflowView {
         private final String category;
         private final String description;
         private final boolean initial;
+        private final List<StepPropertyView> properties;
 
         public StepView(int stepId, String statusId, String name, String category, String description,
                         boolean initial) {
+            this(stepId, statusId, name, category, description, initial, null);
+        }
+
+        public StepView(int stepId, String statusId, String name, String category, String description,
+                        boolean initial, List<StepPropertyView> properties) {
             this.stepId = stepId;
             this.statusId = statusId;
             this.name = name;
             this.category = category;
             this.description = description;
             this.initial = initial;
+            this.properties = Immutables.listOf(properties);
         }
 
         @JsonProperty("stepId") public int getStepId() { return stepId; }
@@ -87,6 +94,24 @@ public final class WorkflowView {
         @JsonProperty("category") public String getCategory() { return category; }
         @JsonProperty("description") public String getDescription() { return description; }
         @JsonProperty("initial") public boolean isInitial() { return initial; }
+        @JsonProperty("properties") public List<StepPropertyView> getProperties() { return properties; }
+    }
+
+    /** One meta property of a workflow step. {@code kind}: SYSTEM, EDIT_LOCK, PERMISSION or OTHER. */
+    public static final class StepPropertyView {
+        private final String key;
+        private final String value;
+        private final String kind;
+
+        public StepPropertyView(String key, String value, String kind) {
+            this.key = key;
+            this.value = value;
+            this.kind = kind;
+        }
+
+        @JsonProperty("key") public String getKey() { return key; }
+        @JsonProperty("value") public String getValue() { return value; }
+        @JsonProperty("kind") public String getKind() { return kind; }
     }
 
     /** One transition. {@code kind}: INITIAL, LOCAL, GLOBAL or COMMON. */

@@ -78,7 +78,7 @@ public class ScreenTools implements ToolProvider {
             ToolArguments.allowOnly(arguments, "screenId", "cursor");
             JsonNode id = arguments.get("screenId");
             if (id == null || !(id.isInt() || id.isLong()) || id.longValue() <= 0)
-                throw new InvalidRequestException("screenId must be a positive integer from get_project_screens.");
+                throw new InvalidRequestException("screenId must be a positive integer from list_screens or get_project_screens.");
             String cursor = ToolArguments.optionalText(arguments, "cursor");
             if (arguments.has("cursor") && (cursor == null || cursor.isEmpty() || cursor.length() > 512))
                 throw new InvalidRequestException("Invalid screen cursor. Please restart without cursor.");

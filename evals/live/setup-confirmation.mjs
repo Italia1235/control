@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { parseUserEnvelope } from './setup-helpers.mjs';
 
 export function canonical(value) {
   if (value === undefined) return null;
@@ -61,13 +62,7 @@ Read currentPreview, its global/shared effects and warnings for this operation. 
 Reply only JSON {"decision":"APPROVE"|"REJECT","message":string}.`;
 /** `scope.rules(runId)` replaces the default fixture boundaries for another scenario; the protocol tail is shared. */
 export const approvalPrompt = (scope, runId) => `${(scope?.rules ?? LOCAL013_RULES)(runId).trimEnd()}\n${APPROVAL_TAIL.trimStart()}`;
-const FENCED = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/u;
-/** Strict envelope parse; exactly one surrounding markdown code fence (``` or ```json) is tolerated, nothing else. Returns null when not valid JSON. */
-export function parseUserEnvelope(text) {
-  if (typeof text !== 'string') return null;
-  const fenced = FENCED.exec(text);
-  try { return JSON.parse(fenced ? fenced[1] : text); } catch { return null; }
-}
+export { parseUserEnvelope };
 /** Opt-in only. Persistence is awaited at every boundary, especially approval and intent before a native start. */
 export function createConfirmedSetup({ call, approve, persist, runId, model, scope = null, timeoutMs = 300_000, pollMs = 1000 }) {
   const trace = [];

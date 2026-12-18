@@ -179,9 +179,20 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
         return f;
     }
     public WorkflowDescriptor savedConditions(String mode){return (mode.equals("inactive")?main:drafts).get(CW);}
+    // ---- GH-58: the previous_status condition -----------------------------------------------------------------------
+    public static final String PS=ConditionFixtures.PREVIOUS;
+    /** The previous_status workflow in one of three save modes, see {@link #removalWorld(String)}. */
+    public static WorkflowConfigurationFixture previousStatusWorld(String mode) {
+        WorkflowConfigurationFixture f=new WorkflowConfigurationFixture();
+        f.screen(9,"Form",List.of());
+        f.putWorkflow(PS,ConditionFixtures.previousStatusWorkflow(),!mode.equals("inactive"));
+        if(mode.equals("draft"))f.drafts.put(PS,copy(f.main.get(PS)));
+        return f;
+    }
+    public WorkflowDescriptor savedPrevious(String mode){return (mode.equals("inactive")?main:drafts).get(PS);}
     /** The conditions of a version exactly as get_workflow_conditions reports them. */
     public ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView conditions(String name,String version){
-        return new WorkflowConditionReaderImpl(journalFixture.guard,inspector,gate,roles).read(name,version);
+        return new WorkflowConditionReaderImpl(journalFixture.guard,inspector,gate,roles,catalog).read(name,version);
     }
     /** The node at {@code path} of a transition as get_workflow_conditions reports it: path and fingerprint are never computed by the tests. */
     public ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode conditionNode(String name,String version,int actionId,int... path){

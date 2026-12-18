@@ -14,9 +14,11 @@ import ru.rasulov.workflow.api.dto.configure.WorkflowDefinition;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -30,10 +32,10 @@ import static ru.rasulov.workflow.impl.edit.PostFunctionFixtures.*;
 public class PostFunctionConfigureTest {
 
     private static final PostFunction REPORTER_FN = new PostFunction("assign_to_reporter", null);
-    private static final PostFunction CURRENT_FN = new PostFunction("assign_to_current_user", new PostFunctionParameters(null, null));
+    private static final PostFunction CURRENT_FN = new PostFunction("assign_to_current_user", new PostFunctionParameters(null, null, null, null, null, null));
 
     private static PostFunction update(String field, String value) {
-        return new PostFunction("update_issue_field", new PostFunctionParameters(field, value));
+        return new PostFunction("update_issue_field", new PostFunctionParameters(field, value, null, null, null, null));
     }
 
     private static TransitionRule rule(int id, PostFunction... functions) {
@@ -450,9 +452,9 @@ public class PostFunctionConfigureTest {
         try (WorkflowConfigurationFixture f = fixture(false)) {
             refused(f, request(f, rule(10, new PostFunction("create_comment", null))), "VALIDATION_ERROR", "template");
             refused(f, request(f, rule(10, new PostFunction(null, null))), "VALIDATION_ERROR");
-            refused(f, request(f, rule(10, new PostFunction("assign_to_reporter", new PostFunctionParameters("priority", "3")))),
+            refused(f, request(f, rule(10, new PostFunction("assign_to_reporter", new PostFunctionParameters("priority", "3", null, null, null, null)))),
                     "VALIDATION_ERROR", "assign_to_reporter");
-            refused(f, request(f, rule(10, new PostFunction("assign_to_current_user", new PostFunctionParameters(null, "x")))),
+            refused(f, request(f, rule(10, new PostFunction("assign_to_current_user", new PostFunctionParameters(null, "x", null, null, null, null)))),
                     "VALIDATION_ERROR", "assign_to_current_user");
         }
     }
@@ -463,7 +465,7 @@ public class PostFunctionConfigureTest {
             f.putWorkflow("W", ConditionFixtures.workflow(), false);
             ConfigureWorkflowRequest request = f.existing("W", "ACTIVE", List.of(new TransitionRule(null, 13, null,null,null,null, null, null,
                     new ConfigureWorkflowRequest.Conditions("AND", List.of(new ConfigureWorkflowRequest.Condition("group",
-                            new ConfigureWorkflowRequest.Parameters(null, "admins", null, null, null)))), List.of(REPORTER_FN))));
+                            new ConfigureWorkflowRequest.Parameters(null, "admins", null, null, null, null, null)))), List.of(REPORTER_FN))));
             ConfigureWorkflowResponse preview = f.preview(request);
             assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
             assertEquals("UPDATED_INACTIVE", f.apply(preview).getStatus());
@@ -815,6 +817,245 @@ public class PostFunctionConfigureTest {
             assertEquals(6, shown.size());
             assertEquals("ASSIGN_TO_REPORTER", shown.get(2).get("kind"));
             assertTrue(preview.getWarnings().toString(), preview.getWarnings().stream().noneMatch(w -> w.startsWith("Removing post-functions")));
+        }
+    }
+
+    // ---- GH-37: copy_existing ------------------------------------------------------------------------------------------
+
+    private static WorkflowConfigurationFixture copyWorld(String mode) {
+        WorkflowConfigurationFixture f = new WorkflowConfigurationFixture();
+        f.putWorkflow("W", copyWorkflow(), !mode.equals("inactive"));
+        if (mode.equals("draft")) f.drafts.put("W", WorkflowConfigurationFixture.copy(f.main.get("W")));
+        return f;
+    }
+
+    private static PostFunction copy(WorkflowConfigurationFixture f, String mode, int from, int position, Map<String, String> overrides) {
+        String fingerprint = f.postFunction("W", WorkflowConfigurationFixture.version(mode), from, position).getFingerprint();
+        return copyWith(from, position, fingerprint, overrides);
+    }
+
+    private static PostFunction copyWith(Integer from, Integer position, String fingerprint, Map<String, String> overrides) {
+        List<ConfigureWorkflowRequest.ArgOverride> list = null;
+        if (overrides != null) {
+            list = new ArrayList<ConfigureWorkflowRequest.ArgOverride>();
+            for (Map.Entry<String, String> e : overrides.entrySet()) list.add(new ConfigureWorkflowRequest.ArgOverride(e.getKey(), e.getValue()));
+        }
+        return new PostFunction("copy_existing", new PostFunctionParameters(null, null, from, position, fingerprint, list));
+    }
+
+    private static Map<String, String> argsOf(WorkflowDescriptor d, int actionId, int index) {
+        Map<String, String> args = new LinkedHashMap<String, String>();
+        for (Map.Entry<?, ?> e : ((Map<?, ?>) DescriptorFacts.postFunctions(action(d, actionId).getUnconditionalResult()).get(index).getArgs()).entrySet())
+            args.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+        return args;
+    }
+
+    @Test
+    public void theScriptFunctionIsCopiedToThreeTransitionsBeforeTheHistoryWithTheReplacedArgumentOnly() throws Exception {
+        for (String mode : MODES) {
+            try (WorkflowConfigurationFixture f = copyWorld(mode)) {
+                WorkflowDescriptor source = sourceOf(f, mode);
+                Map<String, String> original = argsOf(source, 31, 1);
+                Map<Integer, String> untouched = others(source, 32);
+                untouched.keySet().removeAll(List.of(33, 34));
+                Map<String, String> overrides = Map.of("field", "customfield_10220");
+                ConfigureWorkflowResponse preview = f.preview(in(f, mode,
+                        rule(32, copy(f, mode, 31, 2, overrides)), rule(33, copy(f, mode, 31, 2, overrides)), rule(34, copy(f, mode, 31, 2, null))));
+                assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+                List<String> added = lines(preview, "ADD_POST_FUNCTION: ");
+                String head = " copy_existing GroovyFunctionPlugin CustomScriptFunction copied from 31 position 2 at position 2, right before GenerateChangeHistoryFunction";
+                assertEquals(added.toString(), List.of("ADD_POST_FUNCTION: 32" + head + "; argOverrides field 'customfield_11900' -> 'customfield_10220'",
+                        "ADD_POST_FUNCTION: 33" + head + "; argOverrides field 'customfield_11900' -> 'customfield_10220'",
+                        "ADD_POST_FUNCTION: 34" + head), added);
+                assertNoScript(preview);
+                assertEquals(3, preview.getWarnings().stream().filter(w -> w.contains("the copied post-function GroovyFunctionPlugin runs on every execution of the transition, as on transition 31")).count());
+                ConfigureWorkflowResponse done = f.apply(preview);
+                assertEquals(done.getMessage(), applied(mode), done.getStatus());
+
+                WorkflowDescriptor saved = savedOf(f, mode);
+                Set<String> ids = new HashSet<String>();
+                ids.add(original.get("FIELD_FUNCTION_ID"));
+                for (int id : new int[]{32, 33, 34}) {
+                    assertEquals(Arrays.asList(STATUS_CLASS, SR_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(action(saved, id)));
+                    Map<String, String> copied = argsOf(saved, id, 1);
+                    assertTrue("a new function id", ids.add(copied.remove("FIELD_FUNCTION_ID")));
+                    Map<String, String> expected = new LinkedHashMap<String, String>(original);
+                    expected.remove("FIELD_FUNCTION_ID");
+                    if (id != 34) expected.put("field", "customfield_10220");
+                    assertEquals(expected, copied);
+                    assertEquals("class", DescriptorFacts.postFunctions(action(saved, id).getUnconditionalResult()).get(1).getType());
+                    assertTransitionViewEqualsTheReader(preview, f, mode, id);
+                }
+                assertEquals("the source is as it was", DescriptorFacts.xml(action(source, 31)), DescriptorFacts.xml(action(saved, 31)));
+                Map<Integer, String> after = others(saved, 32);
+                after.keySet().removeAll(List.of(33, 34));
+                assertEquals(untouched, after);
+                assertRoundTrip(saved);
+            }
+        }
+    }
+
+    private static void assertNoScript(ConfigureWorkflowResponse response) {
+        String all = String.valueOf(response.getDiff()) + response.getWarnings() + response.getMessage() + response.getTransitions();
+        assertFalse("the script text is never shown: " + all, all.contains("TOP-SECRET-BODY"));
+    }
+
+    @Test
+    public void theValueOfASensitiveArgumentIsNeverShown() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            ConfigureWorkflowResponse preview = f.preview(request(f, rule(32, copy(f, "inactive", 21, 2, Map.of("apiToken", "new-token-2")))));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            assertEquals(preview.getDiff().toString(), 1, lines(preview, "ADD_POST_FUNCTION: 32 copy_existing GroovyFunctionPlugin CustomScriptFunction copied from 21 position 2 at position 2, right before GenerateChangeHistoryFunction; argOverrides apiToken '[REDACTED]' -> '[REDACTED]'").size());
+            String all = String.valueOf(preview.getDiff()) + preview.getWarnings() + preview.getMessage();
+            assertFalse(all, all.contains("old-token-1") || all.contains("new-token-2"));
+            assertNoScript(preview);
+            ConfigureWorkflowResponse refused = f.preview(request(f, rule(32, copy(f, "inactive", 21, 2, Map.of("nope", "x")))));
+            assertEquals("VALIDATION_ERROR", refused.getErrorCode());
+            assertNoScript(refused);
+            assertFalse(refused.getMessage(), refused.getMessage().contains("old-token-1"));
+            for (String key : new String[]{"FIELD_ADDITIONAL_SCRIPT", "field_additional_script", "myScriptBody", "Field_Condition"}) {
+                ConfigureWorkflowResponse code = f.preview(request(f, rule(32, copy(f, "inactive", 21, 2, Map.of(key, "NEW-CODE")))));
+                assertEquals(key, "VALIDATION_ERROR", code.getErrorCode());
+                assertTrue(code.getMessage(), code.getMessage().contains(key));
+                String shown = code.getMessage() + code.getDiff() + code.getWarnings();
+                assertFalse(shown, shown.contains("TOP-SECRET") || shown.contains("NEW-CODE"));
+            }
+            ConfigureWorkflowResponse plain = f.preview(request(f, rule(32, copy(f, "inactive", 21, 2, Map.of("field", "customfield_10220")))));
+            assertEquals(plain.getMessage(), "WOULD_CHANGE", plain.getStatus());
+            String shown = String.valueOf(plain.getDiff()) + plain.getWarnings();
+            assertFalse(shown, shown.contains("TOP-SECRET"));
+        }
+    }
+
+    @Test
+    public void aScriptFileSourceShowsItsPathAndNeverAScriptBody() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            ConfigureWorkflowResponse preview = f.preview(request(f, rule(32, copy(f, "inactive", 20, 2, null))));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            assertEquals(preview.getDiff().toString(), 1, lines(preview, "ADD_POST_FUNCTION: 32 copy_existing GroovyFunctionPlugin CustomScriptFunction script ru/m1440/global/postfunctions/assigne_from_field.groovy copied from 20 position 2 at position 2").size());
+        }
+    }
+
+    @Test
+    public void aWrongAddressOfTheSourceIsRefusedWithoutAPlan() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            String right = f.postFunction("W", "ACTIVE", 31, 2).getFingerprint();
+            String other = "a".repeat(64);
+            refused(f, request(f, rule(32, copyWith(31, 2, other, null))), "VALIDATION_ERROR", "not the one that was read", "get_workflow_postfunctions");
+            refused(f, request(f, rule(32, copyWith(31, 3, right, null))), "VALIDATION_ERROR", "not the one that was read");
+            refused(f, request(f, rule(32, copyWith(31, 0, right, null))), "VALIDATION_ERROR", "outside 1..5");
+            refused(f, request(f, rule(32, copyWith(31, 6, right, null))), "VALIDATION_ERROR", "outside 1..5");
+            refused(f, request(f, rule(32, copyWith(31, 2, right.toUpperCase(), null))), "VALIDATION_ERROR", "64 lowercase hex");
+            refused(f, request(f, rule(32, copyWith(31, 2, "not-hex", null))), "VALIDATION_ERROR", "64 lowercase hex");
+            refused(f, request(f, rule(32, copyWith(999, 2, right, null))), "UNKNOWN_TRANSITION", "999");
+        }
+    }
+
+    @Test
+    public void onlyAPlainScriptFunctionOfALocalOrGlobalTransitionIsASource() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            String zeros = "0".repeat(64);
+            refused(f, request(f, rule(32, copyWith(41, 1, zeros, null))), "UNSUPPORTED_DESCRIPTOR", "common");
+            refused(f, request(f, rule(32, copyWith(1, 1, zeros, null))), "UNSUPPORTED_DESCRIPTOR", "initial");
+            refused(f, request(f, rule(32, copyWith(14, 2, zeros, null))), "UNSUPPORTED_DESCRIPTOR", "conditional");
+            refused(f, request(f, rule(32, copy(f, "inactive", 31, 1, null))), "UNSUPPORTED_DESCRIPTOR", "UpdateIssueStatusFunction");
+            refused(f, request(f, rule(32, copy(f, "inactive", 11, 2, null))), "VALIDATION_ERROR", "resolution");
+            refused(f, request(f, rule(32, copy(f, "inactive", 10, 2, null))), "VALIDATION_ERROR", "assign_to_reporter");
+            refused(f, request(f, rule(32, copy(f, "inactive", 10, 3, null))), "VALIDATION_ERROR", "update_issue_field");
+            refused(f, request(f, rule(41, copy(f, "inactive", 31, 2, null))), "UNSUPPORTED_DESCRIPTOR");
+        }
+    }
+
+    @Test
+    public void argOverridesChangeOnlyExistingArgumentsThatAreNotTheScriptOrItsIdentity() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            refused(f, request(f, rule(32, copy(f, "inactive", 31, 2, Map.of("field", "x", "nope", "y")))), "VALIDATION_ERROR", "nope", "field");
+            for (String key : new String[]{"class.name", "canned-script", "FIELD_FUNCTION_ID", "FIELD_NOTES", "FIELD_SCRIPT_FILE_OR_SCRIPT", "full.module.key", "scriptPath", "FIELD_ADDITIONAL_SCRIPT", "field_additional_script", "myScriptBody"}) {
+                refused(f, request(f, rule(32, copy(f, "inactive", 31, 2, Map.of(key, "x")))), "VALIDATION_ERROR", key);
+            }
+            refused(f, request(f, rule(32, copy(f, "inactive", 31, 2, Map.of("field", "x".repeat(1001))))), "VALIDATION_ERROR", "1000");
+            refused(f, request(f, rule(32, copy(f, "inactive", 31, 2, Map.of("field", "bad\u0001text")))), "VALIDATION_ERROR", "XML");
+            String right = f.postFunction("W", "ACTIVE", 31, 2).getFingerprint();
+            List<ConfigureWorkflowRequest.ArgOverride> twice = List.of(new ConfigureWorkflowRequest.ArgOverride("field", "a"), new ConfigureWorkflowRequest.ArgOverride("field", "b"));
+            refused(f, request(f, rule(32, new PostFunction("copy_existing", new PostFunctionParameters(null, null, 31, 2, right, twice)))), "VALIDATION_ERROR", "more than once", "field");
+            List<ConfigureWorkflowRequest.ArgOverride> empty = List.of(new ConfigureWorkflowRequest.ArgOverride("", "a"));
+            refused(f, request(f, rule(32, new PostFunction("copy_existing", new PostFunctionParameters(null, null, 31, 2, right, empty)))), "VALIDATION_ERROR", "nonempty key");
+        }
+    }
+
+    @Test
+    public void aChangeOfTheSourceAfterThePreviewIsStaleAndAPreviewWithTheOldFingerprintIsRefused() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            PostFunction copy = copy(f, "inactive", 31, 2, Map.of("field", "customfield_10220"));
+            ConfigureWorkflowResponse preview = f.preview(request(f, rule(32, copy)));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            f.mutateWorkflowSource("W", d -> DescriptorFacts.postFunctions(action(d, 31).getUnconditionalResult()).get(1).getArgs().put("field", "customfield_77777"));
+            ConfigureWorkflowResponse result = f.apply(preview);
+            assertEquals(result.getMessage(), "PREVIEW_STALE", result.getErrorCode());
+            assertTrue(f.nativeCalls.isEmpty());
+            refused(f, request(f, rule(32, copy)), "VALIDATION_ERROR", "not the one that was read");
+        }
+    }
+
+    @Test
+    public void aCopyThatAlreadyStandsIsNotDuplicatedAndARearrangementIsRefused() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            ConfigureWorkflowResponse same = f.preview(request(f, rule(31, copy(f, "inactive", 31, 2, null))));
+            assertEquals(same.getMessage(), "UNCHANGED", same.getStatus());
+            assertNull(same.getPlanId());
+
+            saved(f, request(f, rule(32, copy(f, "inactive", 31, 2, null))));
+            ConfigureWorkflowResponse again = f.preview(request(f, rule(32, copy(f, "inactive", 31, 2, null))));
+            assertEquals(again.getMessage(), "UNCHANGED", again.getStatus());
+            assertNull(again.getPlanId());
+            ConfigureWorkflowResponse mixed = f.preview(request(f, rule(32, copy(f, "inactive", 31, 2, null), REPORTER_FN)));
+            assertEquals(mixed.getMessage(), "WOULD_CHANGE", mixed.getStatus());
+            assertEquals(mixed.getDiff().toString(), 1, lines(mixed, "UNCHANGED_POST_FUNCTION: 32 copy_existing GroovyFunctionPlugin CustomScriptFunction copied from 31 position 2").size());
+            assertEquals(1, lines(mixed, "ADD_POST_FUNCTION: 32 assign_to_reporter").size());
+            assertEquals("the copy is not added a second time", 5, classes(action(f.main.get("W"), 32)).size());
+
+            ConfigureWorkflowRequest.RemovePostFunction removal = f.removePostFunction("W", "ACTIVE", 32, 2);
+            refused(f, request(f, replacing(32, List.of(removal), copy(f, "inactive", 31, 2, null))), "VALIDATION_ERROR", "rearrangement");
+        }
+    }
+
+    @Test
+    public void twoCopiesOfOneSourceWithDifferentOverridesGetDifferentIdsAndAnIdClashIsRefused() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            saved(f, request(f, rule(32, copy(f, "inactive", 31, 2, Map.of("field", "customfield_1")), copy(f, "inactive", 31, 2, Map.of("field", "customfield_2")))));
+            Map<String, String> first = argsOf(f.main.get("W"), 32, 1), second = argsOf(f.main.get("W"), 32, 2);
+            assertEquals(Arrays.asList(STATUS_CLASS, SR_CLASS, SR_CLASS, HISTORY_CLASS, REINDEX_CLASS, EVENT_CLASS), classes(action(f.main.get("W"), 32)));
+            assertEquals("customfield_1", first.get("field"));
+            assertEquals("customfield_2", second.get("field"));
+            assertTrue(first.get("FIELD_FUNCTION_ID") + " vs " + second.get("FIELD_FUNCTION_ID"), !first.get("FIELD_FUNCTION_ID").equals(second.get("FIELD_FUNCTION_ID")));
+            // a third one in a separate plan, and the same request again is not duplicated
+            saved(f, request(f, rule(32, copy(f, "inactive", 31, 2, Map.of("field", "customfield_3")))));
+            assertEquals(3, classes(action(f.main.get("W"), 32)).stream().filter(SR_CLASS::equals).count());
+            ConfigureWorkflowResponse again = f.preview(request(f, rule(32, copy(f, "inactive", 31, 2, Map.of("field", "customfield_3")))));
+            assertEquals(again.getMessage(), "UNCHANGED", again.getStatus());
+            // the same id with another argument: not equal, so not UNCHANGED, and the id is taken
+            f.mutateWorkflowSource("W", d -> DescriptorFacts.postFunctions(action(d, 32).getUnconditionalResult()).get(1).getArgs().put("field", "customfield_other"));
+            refused(f, request(f, rule(32, copy(f, "inactive", 31, 2, Map.of("field", "customfield_1")))), "VALIDATION_ERROR", "function id");
+        }
+    }
+
+    @Test
+    public void theShapeOfTheRequestIsChecked() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            String right = f.postFunction("W", "ACTIVE", 31, 2).getFingerprint();
+            refused(f, request(f, rule(32, copyWith(null, 2, right, null))), "VALIDATION_ERROR", "fromActionId");
+            refused(f, request(f, rule(32, copyWith(31, null, right, null))), "VALIDATION_ERROR", "position");
+            refused(f, request(f, rule(32, copyWith(31, 2, null, null))), "VALIDATION_ERROR", "expectedFingerprint");
+            refused(f, request(f, rule(32, new PostFunction("copy_existing", null))), "VALIDATION_ERROR", "fromActionId");
+            refused(f, request(f, rule(32, new PostFunction("copy_existing", new PostFunctionParameters("priority", "3", 31, 2, right, null)))), "VALIDATION_ERROR", "fieldId");
+            refused(f, request(f, rule(32, new PostFunction("assign_to_reporter", new PostFunctionParameters(null, null, 31, null, null, null)))), "VALIDATION_ERROR", "copy_existing");
+            refused(f, request(f, rule(32, new PostFunction("update_issue_field", new PostFunctionParameters("priority", "3", null, null, null, List.of(new ConfigureWorkflowRequest.ArgOverride("field", "x")))))), "VALIDATION_ERROR", "copy_existing");
+            when(f.gate.status()).thenReturn(new ru.rasulov.workflow.api.dto.edit.ScriptRunnerStatus(false, false, null, false, "not installed"));
+            refused(f, request(f, rule(32, copyWith(31, 2, right, null))), "SCRIPTRUNNER_UNAVAILABLE", "not installed");
+        }
+        try (WorkflowConfigurationFixture f = new WorkflowConfigurationFixture()) {
+            refused(f, new ConfigureWorkflowRequest(true, f.createGraph("Fresh"), null, null, List.of(new TransitionRule("start", null, null, null, null, null,
+                    null, null, null, List.of(copyWith(31, 2, "0".repeat(64), null)))), null), "VALIDATION_ERROR", "existing");
         }
     }
 }
