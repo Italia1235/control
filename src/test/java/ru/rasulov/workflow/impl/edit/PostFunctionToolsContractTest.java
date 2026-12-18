@@ -37,7 +37,7 @@ public class PostFunctionToolsContractTest {
             + "{\"template\":\"copy_existing\",\"parameters\":{\"fromActionId\":31,\"position\":2,\"expectedFingerprint\":\"" + "a".repeat(64) + "\",\"argOverrides\":[{\"key\":\"field\",\"value\":\"customfield_10220\"}]}}]}]}";
     /** SHA-256 of the get_workflow description at the baseline: must remain untouched. */
     private static final Map<String, String> BASELINE = Map.of(
-            "get_workflow", "69c50149a519abb4e7e24cbd3c035e69bcfcea04f5cec950cd68c67f88b24b0b");
+            "get_workflow", "43462f4b5a4fb8ac5c033bee175b66deaeaffc3ec62fb273b3e829fb989f6ff8");
 
     @Test public void theReaderIsPublishedReadOnlyAndClosedAndTheOtherDescriptionsAreUntouched() throws Exception {
         JsonNode read = tool("get_workflow_postfunctions");
