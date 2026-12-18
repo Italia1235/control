@@ -50,4 +50,12 @@ public class ToolsDocumentationTest {
         }
         assertTrue("TOOLS.md headings that are not published tools: " + unknown, unknown.isEmpty());
     }
+
+    @Test
+    public void toolsMdDocumentsWorkflowStepProperties() {
+        for (String token : new String[]{"jira.issue.editable", "jira.permission.", "STEP_STATUS_MISMATCH",
+                "PROTECTED_PROPERTY"}) {
+            assertTrue(token + " missing from TOOLS.md", toolsMd.contains(token));
+        }
+    }
 }

@@ -1,9 +1,12 @@
 package ru.rasulov.common.api.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import ru.rasulov.common.api.dto.Immutables;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** A project in the {@code list_projects} answer. Issue types are expanded only for an unambiguous project match. */
 public final class ProjectResponse {
@@ -13,14 +16,17 @@ public final class ProjectResponse {
     private final boolean issueTypesIncluded;
     private final int issueTypesTotal;
     private final List<String> issueTypes;
+    private final Map<String, String> issueTypeTranslations;
 
     public ProjectResponse(String key, String name, boolean issueTypesIncluded, int issueTypesTotal,
-                           List<String> issueTypes) {
+                           List<String> issueTypes, Map<String, String> issueTypeTranslations) {
         this.key = key;
         this.name = name;
         this.issueTypesIncluded = issueTypesIncluded;
         this.issueTypesTotal = issueTypesTotal;
         this.issueTypes = Immutables.listOf(issueTypes);
+        this.issueTypeTranslations = issueTypeTranslations.isEmpty() ? Collections.emptyMap()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(issueTypeTranslations));
     }
 
     @JsonProperty("key")
@@ -47,5 +53,11 @@ public final class ProjectResponse {
     @JsonProperty("issueTypes")
     public List<String> getIssueTypes() {
         return issueTypes;
+    }
+
+    @JsonProperty("issueTypeTranslations")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public Map<String, String> getIssueTypeTranslations() {
+        return issueTypeTranslations;
     }
 }

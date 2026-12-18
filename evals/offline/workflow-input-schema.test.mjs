@@ -491,6 +491,31 @@ test('ScriptRunner user conditions accept user keys and field IDs as unique stri
   }
 });
 
+test('previous_status accepts both modes with a string status ID and an optional boolean invert and nothing else', () => {
+  const previousStatus = parameters => conditionPreview({template: 'previous_status', parameters});
+  for (const mode of ['IMMEDIATELY_PREVIOUS', 'ANY_PREVIOUS']) {
+    accepts(previousStatus({statusId: '10001', mode}));
+    accepts(previousStatus({statusId: '10001', mode, invert: true}));
+    accepts(previousStatus({statusId: '10001', mode, invert: false}));
+    accepts(existingPreview({addConditions: {operator: 'AND', rules: [
+      {template: 'group', parameters: {group: 'jira-administrators'}}, {template: 'previous_status', parameters: {statusId: '1', mode}}]}}));
+  }
+  accepts(previousStatus({statusId: '1'.repeat(18), mode: 'ANY_PREVIOUS'}));
+  for (const mode of ['LAST', 'any_previous', 'IMMEDIATELY_PREVIOUS ', '', null, 5, ['ANY_PREVIOUS']]) {
+    rejects(previousStatus({statusId: '10001', mode}));
+  }
+  for (const statusId of ['', '1'.repeat(19), 10001, null, ['1']]) {
+    rejects(previousStatus({statusId, mode: 'ANY_PREVIOUS'}));
+  }
+  for (const invert of ['true', 1, null, 'on']) rejects(previousStatus({statusId: '10001', mode: 'ANY_PREVIOUS', invert}));
+  for (const [key, value] of [['statusName', 'Open'], ['className', 'com.acme.Condition'], ['args', {a: 'b'}]]) {
+    rejects(previousStatus({statusId: '10001', mode: 'ANY_PREVIOUS', [key]: value}));
+  }
+  // Keys of the other templates (group, roles, userKeys, fieldIds) are shared by the flat schema; the server refuses them
+  // for previous_status, and statusId/mode for the other templates (WorkflowConfigurationPlannerTest, VALIDATION_ERROR).
+  rejects(conditionPreview({template: 'previous_status'}));
+});
+
 test('condition rule trees and parameters are closed and only support additive AND', () => {
   for (const [key, value] of [['className', 'com.acme.Condition'], ['args', {a: 'b'}], ['script', 'return true'],
     ['functionId', 'x'], ['FIELD_FUNCTION_ID', 'x'], ['operator', 'OR'], ['type', 'OR'], ['condition', {}]]) {
@@ -653,9 +678,19 @@ test('schema limits accept each boundary and reject every one-over-limit request
 const postFunctionPreview = (...postFunctions) => existingPreview({addPostFunctions: postFunctions});
 const updateField = (fieldId = 'priority', value = '3') => ({template: 'update_issue_field', parameters: {fieldId, value}});
 
-test('addPostFunctions accepts the three templates and nothing else', () => {
+test('addPostFunctions accepts the four templates and nothing else', () => {
   accepts(postFunctionPreview(updateField(), {template: 'assign_to_reporter'}, {template: 'assign_to_current_user', parameters: {}}));
   for (const fieldId of ['priority', 'summary', 'description', 'environment']) accepts(postFunctionPreview(updateField(fieldId, 'text')));
+  const fingerprint = 'a'.repeat(64);
+  const copy = parameters => ({template: 'copy_existing', parameters: {fromActionId: 41, position: 3, expectedFingerprint: fingerprint, ...parameters}});
+  accepts(postFunctionPreview(copy({}), copy({argOverrides: [{key: 'field', value: 'customfield_10220'}]})));
+  // The format of the fingerprint (64 lowercase hex) and a repeated key are server rules (PostFunctionConfigureTest): the schema has no pattern.
+  accepts(postFunctionPreview(copy({expectedFingerprint: 'A'.repeat(64)}), copy({argOverrides: [{key: 'field', value: 'a'}, {key: 'field', value: 'b'}]})));
+  for (const invalid of [copy({fromActionId: 0}), copy({position: 0}), copy({fromActionId: '41'}), copy({expectedFingerprint: 'abc'}), copy({expectedFingerprint: 'a'.repeat(65)}),
+    copy({argOverrides: [{key: 'field', value: 1}]}), copy({argOverrides: [{key: 'field', value: 'x'.repeat(1001)}]}), copy({argOverrides: [{key: '', value: 'x'}]}),
+    copy({argOverrides: [{key: 'field'}]}), copy({argOverrides: [{value: 'x'}]}), copy({argOverrides: [{key: 'field', value: 'x', extra: 1}]}),
+    copy({argOverrides: {field: 'x'}}), copy({argOverrides: ['field']}), copy({argOverrides: 'field'}), copy({extra: 1}),
+    copy({argOverrides: Array.from({length: 13}, (_, i) => ({key: `k${i}`, value: 'v'}))})]) rejects(postFunctionPreview(invalid));
   for (const fieldId of ['resolution', 'assignee', 'reporter', 'customfield_10000', '']) rejects(postFunctionPreview(updateField(fieldId)));
   for (const invalid of [
     {template: 'create_comment'}, {template: ''}, {parameters: {}}, {template: 'assign_to_reporter', script: 'x'},
@@ -685,7 +720,7 @@ test('get_workflow_postfunctions is a read-only reader with the schema of the ot
 test('get_workflow description is unchanged and the three rule readers document stable addressing and OTHER details guardrails', async () => {
   const {createHash} = await import('node:crypto');
   const sha = name => createHash('sha256').update(validatorTool(name).description, 'utf8').digest('hex');
-  assert.equal(sha('get_workflow'), '69c50149a519abb4e7e24cbd3c035e69bcfcea04f5cec950cd68c67f88b24b0b');
+  assert.equal(sha('get_workflow'), '43462f4b5a4fb8ac5c033bee175b66deaeaffc3ec62fb273b3e829fb989f6ff8');
   for (const name of ['get_workflow_validators', 'get_workflow_conditions', 'get_workflow_postfunctions']) {
     const desc = validatorTool(name).description;
     for (const token of ['fingerprint', 'functionId', 'details', 'otherDetailsTruncated', 'Never recommend removing']) {

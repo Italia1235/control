@@ -33,8 +33,12 @@ public final class FieldContextsResponse {
     public static FieldContextsResponse read(FieldView field, List<ContextView> contexts) {
         return new FieldContextsResponse(Status.READ, null, "Field contexts read. Scope is projects × issue types; no configuration was changed.", field, contexts, null, null);
     }
-    public static FieldContextsResponse failed(ErrorCode code, String message, FieldView field, List<FieldView> candidates) {
-        return new FieldContextsResponse(Status.FAILED, code, message, field, Collections.<ContextView>emptyList(), candidates, null);
+    public static FieldContextsResponse failed(ErrorCode code, String message, FieldView field) {
+        return new FieldContextsResponse(Status.FAILED, code, message, field, null, null, null);
+    }
+    public static FieldContextsResponse fieldFailed(ErrorCode code, String message, List<FieldView> candidates,
+                                                    List<String> suggestions) {
+        return new FieldContextsResponse(Status.FAILED, code, message, null, null, candidates, suggestions);
     }
     public static FieldContextsResponse projectFailed(ErrorCode code, String message, FieldView field, List<String> suggestions) {
         return new FieldContextsResponse(Status.FAILED, code, message, field, Collections.<ContextView>emptyList(), null, suggestions);
@@ -50,16 +54,24 @@ public final class FieldContextsResponse {
 
     public static final class FieldView {
         private final String id, name, typeKey, typeName;
+        private final String translatedName;
         private final TypeClass typeClass;
         private final boolean managed;
         private final boolean locked;
         public FieldView(String id, String name, String typeKey, String typeName, TypeClass typeClass,
                          boolean managed, boolean locked) {
+            this(id, name, typeKey, typeName, typeClass, managed, locked, null);
+        }
+        public FieldView(String id, String name, String typeKey, String typeName, TypeClass typeClass,
+                         boolean managed, boolean locked, String translatedName) {
             this.id = id; this.name = name; this.typeKey = typeKey; this.typeName = typeName;
+            this.translatedName = translatedName;
             this.typeClass = typeClass; this.managed = managed; this.locked = locked;
         }
         @JsonProperty("id") public String getId() { return id; }
         @JsonProperty("name") public String getName() { return name; }
+        @JsonProperty("translatedName") @JsonInclude(JsonInclude.Include.NON_NULL)
+        public String getTranslatedName() { return translatedName; }
         @JsonProperty("typeKey") public String getTypeKey() { return typeKey; }
         @JsonProperty("typeName") public String getTypeName() { return typeName; }
         @JsonProperty("typeClass") public TypeClass getTypeClass() { return typeClass; }

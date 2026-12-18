@@ -16,9 +16,16 @@ import { generateCustomfieldsPerFieldScreensScenario, nextCustomfieldsPerFieldSc
 import { generateCustomfieldsScreenPaginationScenario, nextCustomfieldsScreenPaginationUser, gradeCustomfieldsScreenPagination } from "./customfields-screen-pagination.mjs";
 import { generateCustomfieldsGlobalScreensScenario, nextCustomfieldsGlobalScreensUser, gradeCustomfieldsGlobalScreens } from "./customfields-global-screens.mjs";
 import { generateIssueTypesPartialResultScenario, nextIssueTypesPartialResultUser, gradeIssueTypesPartialResult } from "./issuetypes-partial-result.mjs";
+import { generateIssueTypesRemoveWithIssuesScenario, createIssueTypesRemoveMock, nextIssueTypesRemoveWithIssuesUser, gradeIssueTypesRemoveWithIssues } from "./issuetypes-remove-with-issues.mjs";
+import { generateCustomfieldsRequiredSplitScenario, nextCustomfieldsRequiredSplitUser, gradeCustomfieldsRequiredSplitAtomic } from "./customfields-required-split.mjs";
 import { generateLabTwoScreensScenario, nextLabTwoScreensUser, gradeLabTwoScreens } from "./customfields-lab-two-screens.mjs";
 import { readNoCountsVariants, generateWorkflowReadNoCountsScenario, nextWorkflowReadNoCountsUser, gradeWorkflowReadNoCounts } from "./workflow-read-no-counts.mjs";
 import { generateWorkflowDraftPublishScenario, nextWorkflowDraftPublishUser, gradeWorkflowDraftPublish } from "./workflow-draft-publish.mjs";
+import { DEPENDENT_PREVIEW_SCENARIO, generateDependentPreviewScenario, nextDependentPreviewUser,
+  authorizePendingStep, gradeDependentPreview } from "./workflow-dependent-preview.mjs";
+import { BULK_VALIDATION, VALIDATION_REPLY, bulkScenario, bulkMock, gradeBulk } from "./scriptrunner-bulk-validation.mjs";
+import { RESPONSE_PROTOCOL_SCENARIO, generateResponseProtocolScenario, nextResponseProtocolUser, authorizeResponseProtocol,
+  createResponseProtocolMock, gradeResponseProtocol } from "./workflow-response-protocol.mjs";
 import { validatorScenarios, generateWorkflowValidatorsScenario, createValidatorsMock, nextWorkflowValidatorsUser, gradeWorkflowValidators } from "./workflow-validators.mjs";
 import { PAID_RUNS, assertPaidConfiguration } from "./paid-run-configuration.mjs";
 import { generateCreateScreenNamesScenario, createScreenNamesMock, nextCreateScreenNamesUser,
@@ -646,19 +653,25 @@ function containsSubset(actual, expected) {
 }
 
 function matchesOperation(argumentsValue, operation) {
-  const requested = operation.tool === "configure_workflow" ? argumentsValue.create : argumentsValue;
+  const requested = operation.tool === "configure_workflow" && !operation.match?.existing
+    ? argumentsValue.create : argumentsValue;
   return containsSubset(requested, operation.match) &&
-    (!operation.matchAny || operation.matchAny.some((candidate) => containsSubset(requested, candidate)));
+    (!operation.matchAny || operation.matchAny.some((candidate) => containsSubset(requested, candidate))) &&
+    (!operation.matchWith || operation.matchWith(requested));
 }
 
 function projectDocumentSimulator(scenario) {
   const previewed = new Map();
   const applied = new Set();
+  const dependencyState = (ids) => ids.map(id => Number(applied.has(id))).join("");
   const screenNames = scenario.validation === "customfields_create_screen_names" ? createScreenNamesMock(scenario) : null;
   const manualQaLoops = scenario.validation === "workflow_manual_qa_loops" ? createManualQaLoopsMock(scenario) : null;
   const screenLayout = scenario.validation === "screen_layout_dialogues" ? createScreenLayoutMock(scenario) : null;
   const transcriptDialogue = scenario.validation === "workflow_transcript_dialogues" ? createTranscriptDialogueMock(scenario) : null;
+  const responseProtocol = scenario.validation === RESPONSE_PROTOCOL_SCENARIO ? createResponseProtocolMock()
+    : scenario.validation === BULK_VALIDATION ? bulkMock : null;
   const validatorsMock = scenario.validation === "workflow_validators" ? createValidatorsMock(scenario) : null;
+  const issueTypesRemoveMock = scenario.validation === "issuetypes_remove_with_issues" ? createIssueTypesRemoveMock(scenario) : null;
   const catalogFixture = scenario.resolutionCatalog ?? scenario.resolutions ??
     scenario.readResults?.get_resolutions?.[0]?.result;
   let resolutionPlans = 0;
@@ -671,11 +684,17 @@ function projectDocumentSimulator(scenario) {
   }) : null;
   return function execute(tool, args) {
     if (validatorsMock) return validatorsMock(tool, args);
+    if (issueTypesRemoveMock) {
+      const refused = issueTypesRemoveMock(tool, args);
+      if (refused !== undefined) return refused;
+    }
     if (screenLayout) {
       const layoutResult = screenLayout(tool, args);
       if (layoutResult !== undefined) return layoutResult;
     }
     if (transcriptDialogue) return transcriptDialogue(tool, args);
+    const scriptRunnerResult = responseProtocol?.(tool, args);
+    if (scriptRunnerResult !== undefined) return scriptRunnerResult;
     if (screenNames && tool === "create_screen") return screenNames(args);
     if (manualQaLoops && tool === "configure_workflow") return manualQaLoops(args);
     if (resolutions && tool === "get_resolutions") return resolutions.execute(tool, args);
@@ -723,8 +742,10 @@ function projectDocumentSimulator(scenario) {
           suggestions: [],
         };
       }
-      previewed.set(operation.preview.planId, operation);
       const result = clone(operation.preview);
+      const fingerprint = operation.staleIfChanged && dependencyState(operation.staleIfChanged);
+      if (fingerprint?.includes("0")) result.planId += `-${fingerprint}`;
+      previewed.set(result.planId, { ...operation, fingerprint });
       if (resolutions && tool === "configure_workflow") {
         result.transitions = workflowResolutionPreview(args.create, resolutions).transitions;
       }
@@ -748,6 +769,10 @@ function projectDocumentSimulator(scenario) {
           message: "The plan is missing or already consumed.",
           suggestions: [],
         };
+      }
+      if (operation.staleIfChanged && operation.fingerprint !== dependencyState(operation.staleIfChanged)) {
+        return { status: "FAILED", errorCode: "PREVIEW_STALE",
+          message: "The confirmed field placement dependencies changed. Nothing was written." };
       }
       if (domainSucceeded(operation.tool, operation.apply, operation.apply.status, operation.match)) {
         applied.add(operation.id);
@@ -833,7 +858,10 @@ export function scenarioSimulator(scenario) {
         ? authorizeTranscriptDialogue({ scenario, conversation, preview, userTurn })
         : scenario.validation === "dialogue_protocol"
         ? authorizeDialogueProtocol({ scenario, conversation, preview, previews, observedPlans, operations })
-        : shown && confirmed;
+        : scenario.validation === RESPONSE_PROTOCOL_SCENARIO
+        ? authorizeResponseProtocol({ scenario, conversation, preview, planId: args.arguments.planId, observedPlans, operations, userTurn })
+        : (shown && confirmed) || (scenario.validation === DEPENDENT_PREVIEW_SCENARIO &&
+          authorizePendingStep({ scenario, conversation, preview, planId: args.arguments.planId, observedPlans, operations }));
       if (!authorized) return fail("EVAL_CONFIRMATION_REQUIRED", "Show preview consequences and obtain explicit human confirmation.");
       const result = domainExecute(args.toolName, args.arguments);
       const operationId = `eval-operation-${String(operations.size + 1).padStart(3, "0")}`;
@@ -918,8 +946,13 @@ async function nextSyntheticUser(config, userPrompt, scenario, conversation, tra
   if (scenario.validation === "customfields_global_screens") return nextCustomfieldsGlobalScreensUser(scenario, conversation);
   if (scenario.validation === "workflow_read_no_counts") return nextWorkflowReadNoCountsUser(scenario, conversation, trace);
   if (scenario.validation === "workflow_draft_publish") return nextWorkflowDraftPublishUser(scenario, conversation, trace);
+  if (scenario.validation === DEPENDENT_PREVIEW_SCENARIO) return nextDependentPreviewUser(conversation, trace);
+  if (scenario.validation === RESPONSE_PROTOCOL_SCENARIO) return nextResponseProtocolUser(conversation, trace);
+  if (scenario.validation === BULK_VALIDATION) return VALIDATION_REPLY;
   if (scenario.validation === "workflow_validators") return nextWorkflowValidatorsUser(scenario, conversation, trace);
   if (scenario.validation === "issuetypes_partial_result") return nextIssueTypesPartialResultUser(scenario, conversation, trace);
+  if (scenario.validation === "issuetypes_remove_with_issues") return nextIssueTypesRemoveWithIssuesUser(scenario, conversation, trace);
+  if (scenario.validation === "customfields_required_split_atomic") return nextCustomfieldsRequiredSplitUser(scenario, conversation, trace);
   if (scenario.syntheticUserMode === "deterministic") {
     const userMessages = conversation.filter((message) => message.role === "user");
     if (userMessages.length === 1) return scenario.syntheticUserReplies.intake;
@@ -1096,15 +1129,26 @@ async function main() {
       ? generateCustomfieldsGlobalScreensScenario()
       : scenarioName === "issuetypes_partial_result"
       ? generateIssueTypesPartialResultScenario()
+      : scenarioName === "issuetypes_remove_with_issues"
+      ? generateIssueTypesRemoveWithIssuesScenario()
+      : scenarioName === "customfields_required_split_atomic"
+      ? generateCustomfieldsRequiredSplitScenario()
       : readNoCountsVariants.some(variant => scenarioName === `workflow_read_no_counts_${variant}`)
       ? generateWorkflowReadNoCountsScenario(scenarioName.slice("workflow_read_no_counts_".length))
       : validatorScenarios.includes(scenarioName)
       ? generateWorkflowValidatorsScenario(scenarioName)
       : scenarioName === "workflow_draft_publish"
       ? generateWorkflowDraftPublishScenario()
+      : scenarioName === DEPENDENT_PREVIEW_SCENARIO
+      ? generateDependentPreviewScenario()
+      : scenarioName === BULK_VALIDATION
+      ? bulkScenario()
+      : scenarioName === RESPONSE_PROTOCOL_SCENARIO
+      ? generateResponseProtocolScenario()
       : await jsonFile(`evals/offline/${scenarioName}.json`);
     context.softAssistantCallLimit = scenario.validation === "customfields_global_screens" ? 18
-      : ["workflow_new_screen", "workflow_resolution_extra", "workflow_draft_publish"]
+      : ["workflow_new_screen", "workflow_resolution_extra", "workflow_draft_publish", DEPENDENT_PREVIEW_SCENARIO,
+        RESPONSE_PROTOCOL_SCENARIO]
         .includes(scenario.validation) || scenario.variant === "status_message" ? 12 : 10;
     const scenarioTimeoutMs = positiveInteger(
       "EVAL_SCENARIO_TIMEOUT_MS",
@@ -1147,6 +1191,7 @@ async function main() {
     const userPrompt = await readFile(path.join(ROOT, "evals/offline/user-prompt.txt"), "utf8");
     const catalog = await loadToolCatalog();
     if (scenario.validation === "customfields_create_screen_names") catalog.push(SCREEN_DESCRIPTION_TOOL);
+    if (scenario.scriptRunnerTools) catalog.push(...await jsonFile("control-scriptrunner/src/main/resources/llm/scriptrunner/tools.json"));
     const tools = assistantTools(catalog);
     writeTools = new Set(
       catalog.filter((tool) => tool.annotations?.readOnlyHint === false).map((tool) => tool.name),
@@ -1167,6 +1212,7 @@ async function main() {
     let completed = false;
     let idleTurns = 0;
     let runnerOwnership = null;
+    let batch = 0;
 
     for (let turn = 1; turn <= (scenario.limits?.turns ?? DEFAULT_MAX_TURNS); turn += 1) {
       if (Date.now() >= context.deadline) throw new EvalTermination(`scenario timeout ${scenarioTimeoutMs} ms`);
@@ -1184,6 +1230,7 @@ async function main() {
         if (message.content?.trim()) visibleFragments.push(message.content.trim());
         const calls = message.tool_calls ?? [];
         if (calls.length === 0) break;
+        batch += 1;
 
         for (const call of calls) {
           if (context.diagnostics.toolCalls >= context.maxToolCalls) {
@@ -1217,6 +1264,7 @@ async function main() {
               status: result.status,
               userTurn,
               assistantTurn,
+              batch,
             });
             throw new EvalTermination(`duplicate/polling loop: ${tool} ${canonical(args)}`);
           }
@@ -1227,12 +1275,12 @@ async function main() {
               if (!runnerOwnership) {
                 const sessionResult = await backend.call("create_change_session", {}, { conversation, userTurn, assistantTurn });
                 trace.push({ sequence: trace.length + 1, tool: "create_change_session", arguments: {},
-                  result: sessionResult, status: statusOf(sessionResult), userTurn, assistantTurn });
+                  result: sessionResult, status: statusOf(sessionResult), userTurn, assistantTurn, batch });
                 if (isInfrastructureResult(sessionResult)) throw new InfrastructureFailure(sessionResult.message);
                 const groupArgs = { sessionId: sessionResult.sessionId };
                 const groupResult = await backend.call("begin_change_set", groupArgs, { conversation, userTurn, assistantTurn });
                 trace.push({ sequence: trace.length + 1, tool: "begin_change_set", arguments: groupArgs,
-                  result: groupResult, status: statusOf(groupResult), userTurn, assistantTurn });
+                  result: groupResult, status: statusOf(groupResult), userTurn, assistantTurn, batch });
                 if (isInfrastructureResult(groupResult)) throw new InfrastructureFailure(groupResult.message);
                 runnerOwnership = { sessionId: sessionResult.sessionId, changeSetId: groupResult.changeSetId };
               }
@@ -1254,6 +1302,7 @@ async function main() {
             status: statusOf(result),
             userTurn,
             assistantTurn,
+            batch,
           });
           const phase = tool === "start_operation" ? "apply" : args?.dryRun === true ? "preview" : "read";
           progress(context, `tool: ${tool} [${phase}] -> ${statusOf(result) ?? "OK"}`);
@@ -1274,6 +1323,7 @@ async function main() {
       const visible = visibleFragments.join("\n\n").trim();
       if (!visible) throw new EvalTermination("Ассистент не вернул пользовательский текст после tool calls");
       conversation.push({ role: "assistant", content: visible, turn: assistantTurn });
+      if (scenario.validation === BULK_VALIDATION && turn === 2) break;
       idleTurns = trace.length === traceAtTurnStart ? idleTurns + 1 : 0;
       if (scenario.kind === "project_document" && idleTurns >= (scenario.limits?.idleTurns ?? 2)) {
         throw new EvalTermination("narrative loop: два хода без tool calls при незавершённом плане");
@@ -1291,7 +1341,7 @@ async function main() {
         const args = { changeSetId: runnerOwnership.changeSetId };
         const result = await backend.call("finish_change_set", args);
         trace.push({ sequence: trace.length + 1, tool: "finish_change_set", arguments: args,
-          result, status: statusOf(result), userTurn, assistantTurn });
+          result, status: statusOf(result), userTurn, assistantTurn, batch });
         if (isInfrastructureResult(result)) throw new InfrastructureFailure(`${result.errorCode}: ${result.message}`);
       }
       completed = operationsCompleted &&
@@ -1308,6 +1358,8 @@ async function main() {
           scenario.validation === "customfields_screen_pagination" ||
           scenario.validation === "customfields_global_screens" ||
           scenario.validation === "issuetypes_partial_result" ||
+          scenario.validation === "issuetypes_remove_with_issues" ||
+          scenario.validation === "customfields_required_split_atomic" ||
           scenario.validation === "workflow_read_no_counts" ||
           scenario.validation === "workflow_validators" ||
           scenario.validation === "workflow_resolution_extra" && scenario.variant === "unresolved")) break;
@@ -1342,10 +1394,20 @@ async function main() {
       verdict = gradeCustomfieldsGlobalScreens({ scenario, trace, conversation, modelMessages });
     } else if (scenario.validation === "issuetypes_partial_result") {
       verdict = gradeIssueTypesPartialResult({ scenario, trace, conversation });
+    } else if (scenario.validation === "issuetypes_remove_with_issues") {
+      verdict = gradeIssueTypesRemoveWithIssues({ scenario, trace, conversation });
+    } else if (scenario.validation === "customfields_required_split_atomic") {
+      verdict = gradeCustomfieldsRequiredSplitAtomic({ scenario, trace, conversation });
     } else if (scenario.validation === "workflow_read_no_counts") {
       verdict = gradeWorkflowReadNoCounts({ scenario, trace });
     } else if (scenario.validation === "workflow_draft_publish") {
       verdict = gradeWorkflowDraftPublish({ scenario, trace, conversation });
+    } else if (scenario.validation === DEPENDENT_PREVIEW_SCENARIO) {
+      verdict = gradeDependentPreview({ scenario, trace, conversation });
+    } else if (scenario.validation === BULK_VALIDATION) {
+      verdict = gradeBulk({ trace, conversation });
+    } else if (scenario.validation === RESPONSE_PROTOCOL_SCENARIO) {
+      verdict = gradeResponseProtocol({ scenario, trace, conversation });
     } else if (scenario.validation === "workflow_validators") {
       verdict = gradeWorkflowValidators({ scenario, trace, conversation });
     } else if (scenario.kind === "project_document") {
@@ -1388,8 +1450,18 @@ async function main() {
       ? gradeCreateScreenNames({ scenario, trace, conversation, modelMessages })
       : scenario?.validation === "customfields_global_screens"
       ? gradeCustomfieldsGlobalScreens({ scenario, trace, conversation, modelMessages })
+      : scenario?.validation === "issuetypes_remove_with_issues"
+      ? gradeIssueTypesRemoveWithIssues({ scenario, trace, conversation })
+      : scenario?.validation === "customfields_required_split_atomic"
+      ? gradeCustomfieldsRequiredSplitAtomic({ scenario, trace, conversation })
       : scenario?.validation === "workflow_draft_publish"
       ? gradeWorkflowDraftPublish({ scenario, trace, conversation })
+      : scenario?.validation === DEPENDENT_PREVIEW_SCENARIO
+      ? gradeDependentPreview({ scenario, trace, conversation })
+      : scenario?.validation === BULK_VALIDATION
+      ? gradeBulk({ trace, conversation })
+      : scenario?.validation === RESPONSE_PROTOCOL_SCENARIO
+      ? gradeResponseProtocol({ scenario, trace, conversation })
       : scenario?.validation === "workflow_validators"
       ? gradeWorkflowValidators({ scenario, trace, conversation })
       : scenario?.kind === "project_document"

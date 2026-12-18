@@ -2,6 +2,45 @@
 
 Before upgrading, wait until running operations finish. After upgrading, reconnect your MCP client so it reloads the tool catalog.
 
+## 1.4.0 — 2026-12-18
+
+### Fixes
+
+- A repeated tool-call line in an MCP client can now be told from a repeated execution: the server writes one trace line per MCP message to the `ru.rasulov.control.mcp.trace` log (turn it on at INFO in Jira's Logging and profiling), carries the same ids in the `_meta` of every tool result, and issues an `Mcp-Session-Id` to clients that send none. The trace holds ids, tool names and a hash of the arguments, never argument values, results or plan ids.
+- Model rules: a reply that approves and asks for a change ("ok, but change X") approves only the table that was shown, an unchanged Groovy block or setup instruction is not repeated in later messages, a reindex recommendation from a preview stays in the final report, and the ScriptRunner knowledge search is not repeated while its kbVersion is unchanged.
+
+### Workflows
+
+- New `migrate_workflow_status` moves the issues of one step of an active workflow to another step of the same workflow (all projects, native migration, no transitions, no Undo), after a preview that shows the issue count and projects. With `configure_workflow` and `publish_workflow_draft` it replaces a status of an active workflow in place, keeping the workflow name and its project assignments: add the new status and publish, move the issues, remove the empty step and publish; each step has its own confirmation. `REPLACE_STATUS` of an active step is still refused, and the refusals of `REPLACE_STATUS` and `REMOVE_STATUS` and the `get_workflow` capabilities now point to the new tool.
+- `configure_workflow` `addPostFunctions` template `copy_existing` copies an existing post-function (for example a ScriptRunner one) from another transition of the same workflow: the source is addressed by `fromActionId`, `position` and the `fingerprint` from `get_workflow_postfunctions`, `argOverrides` replaces only arguments the source already has (such as `field`), the copy is inserted before the history function, the preview shows `copied from <actionId> position <n>` without the script text, and a change of the source after the preview is `PREVIEW_STALE`; Control installs no script.
+- `configure_workflow` can now write nested AND/OR groups of transition conditions: the new `transitionRules[].conditionTree` takes the whole target tree as flat rows (`GROUP`, `LEAF`, `KEEP`), keeps every existing condition (including unrecognized ones, with their arguments) only when it is carried over by its path and fingerprint from `get_workflow_conditions`, and refuses a tree that drops, repeats, reorders or moves one. The preview lists each operation with source and final paths and the expression before and after, warns that adding an OR alternative, changing AND to OR or wrapping conditions in OR can widen access, and shows every project and scheme that uses the workflow. `get_workflow_conditions` returns a new `expression` for every transition: the whole tree on one line, every group in parentheses, `NOT` only before an inverted leaf.
+- `configure_workflow` can add the condition "issue in previous status" (`previous_status`: `statusId`, `mode` IMMEDIATELY_PREVIOUS for the status the issue came from or ANY_PREVIOUS for a status it has ever left, optional `invert`) to a transition; `get_workflow_conditions` reads it as `PREVIOUS_STATUS` and `removeConditions` removes it. The condition is checked by the Control plugin itself, so while Control is disabled the transition is unavailable.
+- `get_workflow` now returns sorted step meta `properties` (`{key, value, kind}`: `SYSTEM`, `EDIT_LOCK`, `PERMISSION`, `OTHER`) on each step and reports step property changes in `draftDiff`; `publish_workflow_draft` includes the same lines in `changes.changedStepProperties`.
+- `configure_workflow` (`existing.changes`) adds `ADD_STEP_PROPERTY`, `UPDATE_STEP_PROPERTY` and `REMOVE_STEP_PROPERTY` (addressed by `stepId` + `statusId`) for editing workflow step properties such as `jira.issue.editable` and `jira.permission.*` (`denied`, `group`, `projectrole` resolving names to role ID, `user`, `assignee`, `reporter`, `lead`) with protected-key guards, `STEP_PROPERTY` preview objects and `EDIT_*`/`PERMISSION_*` warnings.
+
+### Screen schemes
+
+- `get_screen_contents` and its errors now point to `list_screens` for finding the `screenId` of a screen the user named (including transition and standalone screens), alongside `get_project_screens`.
+
+### ScriptRunner
+
+- New read-only tool `get_script_source` shows the source of a ScriptRunner script to an administrator: a `.groovy` or `.java` file from the script roots (`scriptPath`) or the whole script of a workflow validator, condition or post-function (by the `fingerprint` from `get_workflow_validators`, `get_workflow_conditions` or `get_workflow_postfunctions`); secrets are replaced by `[REDACTED]`, the text is cut at 100,000 characters (`truncated`), and paths outside the script roots, links that lead out of them and files over 4 MiB are refused.
+- Administrators can use `get_behaviours` to inspect existing ScriptRunner Behaviours, their mappings, configured field rules, and potential overlaps. Optional details show redacted script previews without reading files, running scripts, or changing settings.
+- Administrators can use `configure_behaviour` to preview and apply Control-managed ScriptRunner Behaviours from typed Create/Edit form rules (visibility, required, read-only, and empty-only defaults by field value, status, or project role) with Field Configuration and overlap conflict checks, `PREVIEW_STALE` protection, and verified compensation.
+- Optional, off by default: administrators can keep a short-lived log of ScriptRunner draft checks in Control settings to help improve those checks. It is temporary and will be removed in a later version.
+
+### Reliable outcomes
+
+- `start_operation` now waits up to 10 seconds for the operation it started and returns its terminal state and domain result, so a quick apply no longer needs a separate `get_operation`. A slower operation is answered as before with its `operationId` and `QUEUED`/`RUNNING`; repeating the start with the same `planId` still returns the same operation with `alreadyStarted:true`.
+
+### MCP clients
+
+- The server instructions end with a `TOOL INDEX` of every tool and its arguments, and tell Code Mode clients (opencode) to choose tools from it instead of searching the catalog by general words, and to look up only the exact tools they need.
+
+### Projects
+
+- Added `get_project_roles` (read-only lookup of project roles, paginated actors, direct/group/effective membership without email) and `set_project_role_actors` (preview-confirmed targeted ADD/REMOVE of users and groups in a single project with stale detection, warnings, and post-write confirmation).
+
 ## 1.3.0 — 2026-12-10
 
 ### ScriptRunner

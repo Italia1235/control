@@ -21,7 +21,7 @@ public final class LookupLimits {
     /** Names of logins, groups and project roles together that one {@code lookup_principals} call may check. */
     public static final int MAX_PRINCIPAL_LOOKUP_ITEMS = 10;
 
-    /** Names or keys offered as suggestions when a project or an issue type is not found. */
+    /** Maximum number of similar entries offered when an exact lookup fails. */
     public static final int MAX_SUGGESTIONS = 5;
 
     private LookupLimits() {

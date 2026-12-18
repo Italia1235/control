@@ -11,10 +11,13 @@ import ru.rasulov.common.api.dto.ProjectResponse;
 import javax.inject.Inject;
 import javax.inject.Named;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Lets the caller find a project from the user's words: active projects whose key or name contains the query, sorted
@@ -55,16 +58,22 @@ public class ProjectCatalog {
         List<ProjectResponse> shown = new ArrayList<ProjectResponse>();
         boolean includeIssueTypes = matching.size() == 1;
         for (Project project : matching.subList(0, Math.min(size, matching.size()))) {
-            List<IssueType> projectTypes = new ArrayList<IssueType>(project.getIssueTypes());
-            List<String> issueTypes = new ArrayList<String>();
+            Collection<IssueType> projectTypes = project.getIssueTypes();
+            List<String> issueTypes = includeIssueTypes ? new ArrayList<>(projectTypes.size()) : Collections.emptyList();
+            Map<String, String> translations = includeIssueTypes ? new LinkedHashMap<>() : Collections.emptyMap();
             if (includeIssueTypes) {
                 for (IssueType issueType : projectTypes) {
-                    issueTypes.add(issueType.getName());
+                    String name = issueType.getName();
+                    issueTypes.add(name);
+                    String translatedName = issueType.getNameTranslation();
+                    if (translatedName != null && !translatedName.isEmpty() && !translatedName.equals(name)) {
+                        translations.put(name, translatedName);
+                    }
                 }
                 Collections.sort(issueTypes, String.CASE_INSENSITIVE_ORDER);
             }
             shown.add(new ProjectResponse(project.getKey(), project.getName(), includeIssueTypes,
-                    projectTypes.size(), issueTypes));
+                    projectTypes.size(), issueTypes, translations));
         }
         return new ProjectListResponse(matching.size(), shown);
     }

@@ -28,7 +28,7 @@ The model only decides which tool to call; the client makes the call. The Jira t
 - Jira 10.3.x, Java 17. Tested on single-node Jira; Jira 9 and clustered Data Center have not been tested.
 - A Jira administrator account with Personal Access Tokens enabled.
 - An MCP client with Streamable HTTP transport and custom headers (Claude Code, Cursor, VS Code, omp; Claude Desktop via `mcp-remote`).
-- Optional: ScriptRunner for Jira — for validators, the project role and user conditions; Jira Service Management with Assets — for Assets fields.
+- Optional: ScriptRunner for Jira — for validators, the project role and user conditions, Behaviours; Jira Service Management with Assets — for Assets fields.
 
 The user-facing texts are in Russian: tool titles shown by the client and parts of the preview texts. Tool descriptions and model rules are in English.
 
@@ -109,7 +109,7 @@ Do not add the server with a token using `--scope project`: `.mcp.json` is usual
 
 The Claude.ai and ChatGPT web connectors will not work: they need a public URL with OAuth.
 
-**Long operations.** An apply runs in the background on the server: `start_operation` returns an `operationId` right away, and a dropped connection or a closed client does not stop the operation. Progress and outcome are read with `get_operation` by that `operationId`, including after reconnecting. If the `start_operation` response is lost, repeat the identical call with the same `planId`: the server returns the operation already started (`alreadyStarted:true`) instead of creating a new one.
+**Long operations.** An apply runs in the background on the server: `start_operation` waits up to 10 seconds and then returns the result or an `operationId`, and a dropped connection or a closed client does not stop the operation. Progress and outcome are read with `get_operation` by that `operationId`, including after reconnecting. If the `start_operation` response is lost, repeat the identical call with the same `planId`: the server returns the operation already started (`alreadyStarted:true`) instead of creating a new one.
 
 ### Token security
 
@@ -120,20 +120,20 @@ The Claude.ai and ChatGPT web connectors will not work: they need a public URL w
 
 ## What you can ask for
 
-Example requests; all 57 tools are listed in [TOOLS.md](TOOLS.md).
+Example requests; all 63 tools are listed in [TOOLS.md](TOOLS.md).
 
 | Area | Examples |
 | --- | --- |
-| Projects | "Create project POPS from the Kanban template, lead alex" · "Keep only issue types A, B, C in the project" |
+| Projects | "Create project POPS from the Kanban template, lead alex" · "Keep only issue types A, B, C in the project" · "Who is in the Developers role in PAY?" · "Add alex to the Developers role" |
 | Issue types and resolutions | "Create issue types Order, Request, Consultation" · "Create resolution 'Order fulfilled'" |
 | Custom fields | "Create three fields: text, multi-select and Assets" · "Add an option to the list" |
 | Screens | "Add fields A and B to screens X and Y" · "Put Severity after Assignee" · "Remove the field from the create screen" |
 | Screen schemes | "Use screen X for create in PAY" · "Let PAY use the ABC screen scheme" · "Give PAY its own copy of the shared screens" |
 | Required fields and field configurations | "Make Severity required in PAY" · "Give PAY its own field configuration" |
-| Workflows | "Create a workflow from this diagram (or photo)" · "Assign it to the project" · "Give PAY its own copy of the shared workflows" · "Require a comment on the Done transition" |
-| Statuses | "Rename a status / change its category" |
+| Workflows | "Create a workflow from this diagram (or photo)" · "Assign it to the project" · "Give PAY its own copy of the shared workflows" · "Require a comment on the Done transition" · "Allow Approve for the assignee OR a project lead, but not interns" · "Allow Reopen only if the issue came from Review" · "Make issues in Closed non-editable" · "Copy the post-function from Start to Restart" |
+| Statuses | "Rename a status / change its category" · "Move all issues from In Review to Review in the active workflow" |
 | Reading | "Which screens and workflows does PAY use?" · "Find the comment screen" · "Which priorities does PAY have?" |
-| ScriptRunner | "Write a listener that links a new MIG issue to its duplicate" · "Check this post-function script" — the model drafts Groovy with verified HAPI cards and checks it; you install the script yourself |
+| ScriptRunner | "Write a listener that links a new MIG issue to its duplicate" · "Check this post-function script" — the model drafts Groovy with verified HAPI cards and checks it; you install the script yourself · "Show the script of this validator" · "Which Behaviours touch PAY?" · "On create, show Term and make it required when Contract type = NDA" |
 
 ## How changes work
 

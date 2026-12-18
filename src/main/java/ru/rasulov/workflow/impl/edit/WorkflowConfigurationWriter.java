@@ -63,8 +63,8 @@ public final class WorkflowConfigurationWriter {
                 },s->s==null?null:s.getId());
                 if(created==null) unavailable(p,key,"Status creation returned no ID.");
                 String id=step(p,key).get("id").toString();
-                Object expected=map("id",id,"name",status.getName(),"description",WorkflowConfigurationPlanner.normalizedDescription(status.getDescription()),"category",status.getCategory());
-                verify(p,key,expected,()->WorkflowConfigurationPlanner.statusFacts(statusById(id)));
+                Object expected=map("id",id,"name",status.getName(),"description",PlannerSupport.normalizedDescription(status.getDescription()),"category",status.getCategory());
+                verify(p,key,expected,()->PlannerSupport.statusFacts(statusById(id)));
                 p.readers.remove("status-create:"+key);
                 p.expect(intent.dependency,p.graph==null?List.of(expected):expected);
                 statusIds.put(key,id);

@@ -7,6 +7,7 @@ import com.atlassian.plugin.spring.scanner.annotation.imports.ComponentImport;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import ru.rasulov.common.api.exception.InvalidRequestException;
+import ru.rasulov.common.impl.drafts.DraftArchive;
 import ru.rasulov.common.impl.tools.ToolArguments;
 import ru.rasulov.common.impl.tools.ToolCall;
 import ru.rasulov.common.impl.tools.ToolProvider;
@@ -28,7 +29,8 @@ public final class KnowledgeTools implements ToolProvider {
     private static final Set<String> DEFAULT_TYPES = Set.of("recipe", "pitfall", "example", "checklist", "reference");
     private static final List<String> DRAFT_KINDS = KnowledgeCorpus.KINDS.stream().filter(k -> !k.equals("select")).toList();
     private static final Set<String> DRAFT_KIND_SET = Set.copyOf(DRAFT_KINDS);
-    private static final Set<String> DRAFT_TOP_KEYS = Set.of("kind", "target", "kbVersion", "source", "config");
+    private static final Set<String> DRAFT_TOP_KEYS = Set.of("kind", "target", "kbVersion", "source", "config",
+            "draftId", "taskSummary");
     private static final Set<String> TARGET_KEYS = Set.of("jira", "scriptRunner");
     private static final Set<String> POSITIONS = Set.of("before_save", "after_save");
     private static final Set<String> BEHAVIOUR_HOOKS = Set.of("initialiser", "field_change");
@@ -67,13 +69,16 @@ public final class KnowledgeTools implements ToolProvider {
 
     private final Supplier<Instance> instance;
     private final KnowledgeCorpus corpus;
+    private final DraftArchive archive;
 
     @Inject
-    public KnowledgeTools(@ComponentImport PluginAccessor plugins, @ComponentImport BuildUtilsInfo build) {
-        this(() -> instance(plugins, build.getVersion()), KnowledgeCorpus.load());
+    public KnowledgeTools(@ComponentImport PluginAccessor plugins, @ComponentImport BuildUtilsInfo build,
+                          DraftArchive archive) {
+        this(() -> instance(plugins, build.getVersion()), KnowledgeCorpus.load(), archive);
     }
 
-    KnowledgeTools(Supplier<Instance> instance, KnowledgeCorpus corpus) {
+    KnowledgeTools(Supplier<Instance> instance, KnowledgeCorpus corpus, DraftArchive archive) {
+        this.archive = archive;
         this.instance = instance;
         this.corpus = corpus;
     }
@@ -143,6 +148,14 @@ public final class KnowledgeTools implements ToolProvider {
         String kbVersion = requireNonBlankText(arguments.get("kbVersion"), "kbVersion");
         String source = requireDraftSource(arguments.get("source"));
         DraftVerifier.DraftConfig config = parseDraftConfig(kind, arguments.get("config"));
+        if (arguments.has("draftId") && !requireNonBlankText(arguments.get("draftId"), "draftId")
+                .matches("[A-Za-z0-9_-]{1,128}")) {
+            throw new InvalidRequestException("INVALID_ARGUMENT: invalid draftId.");
+        }
+        if (arguments.has("taskSummary") && requireNonBlankText(arguments.get("taskSummary"), "taskSummary")
+                .length() > 512) {
+            throw new InvalidRequestException("INVALID_ARGUMENT: taskSummary exceeds 512 UTF-16 units.");
+        }
 
         if (!corpus.version().equals(kbVersion)) {
             throw new InvalidRequestException("KB_VERSION_CHANGED: repeat search_scriptrunner_knowledge before checking draft.");
@@ -151,8 +164,10 @@ public final class KnowledgeTools implements ToolProvider {
         Set<String> availableIds = corpus.available(kind, resolved.context().target()).stream()
                 .map(card -> card.text().id()).collect(Collectors.toSet());
         DraftVerifier.Result result = DraftVerifier.verify(kind, source, config, availableIds::contains);
-        return new CheckDraft(resolved.context(), result.status(),
+        CheckDraft checked = new CheckDraft(resolved.context(), result.status(),
                 result.errors(), result.warnings(), result.questions(), result.notCheckable());
+        archive.record(arguments, checked);
+        return checked;
     }
 
     private ResolvedContext resolveExplicitDraftContext(String kind, KnowledgeCorpus.Target requested) {

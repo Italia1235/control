@@ -28,10 +28,13 @@ import java.util.List;
  *   <li>{@code ping}; {@code tools/list}; {@code tools/call};</li>
  *   <li>notifications and answers from the client need no reply.</li>
  * </ul>
- * Stateless (no session id) and always answers with plain JSON, never a stream: works in a cluster and with the
- * simplest client. Refusals and failed domain executions are tool results with {@code isError}; their diagnostic
- * payload is preserved. Lifecycle tools return operation receipts: a successful read of a failed operation is not
- * itself an execution error. Unknown methods/tools and malformed envelopes are JSON-RPC errors.
+ * Keeps no sessions and always answers with plain JSON, never a stream: works in a cluster and with the simplest
+ * client. A session id ({@code Mcp-Session-Id}) is only passed in by the endpoint, to correlate the trace lines. Each
+ * message with a method leaves one INFO line in the {@code ru.rasulov.control.mcp.trace} logger (see {@link McpTrace}),
+ * and the result of {@code tools/call} names that line in its {@code _meta}. Refusals and failed domain executions are
+ * tool results with {@code isError}; their diagnostic payload is preserved. Lifecycle tools return operation receipts:
+ * a successful read of a failed operation is not itself an execution error. Unknown methods/tools and malformed
+ * envelopes are JSON-RPC errors.
  */
 @Named
 public class McpServer {
@@ -76,43 +79,63 @@ public class McpServer {
 
     /**
      * @param body the POSTed JSON: one message, or an array of them (batching of the 2025-03-26 protocol)
+     * @param sessionId the {@code Mcp-Session-Id} of the request, only for the trace; {@code null} when there is none
      * @return the JSON to answer with, or {@code null} when there is nothing to answer (only notifications or answers)
      * @throws ru.rasulov.common.api.exception.AccessException the caller is anonymous or not a Jira administrator
      */
-    public String handle(String body) {
+    public String handle(String body, String sessionId) {
         administratorGuard.requireAdministrator();
-        if (body != null && body.length() > McpLimits.MAX_REQUEST_CHARS) {
-            return write(error(null, INVALID_REQUEST, "The request is too large (" + body.length() + " characters; "
-                    + "the limit is " + McpLimits.MAX_REQUEST_CHARS + "). Send a smaller request."));
+        long started = System.nanoTime();
+        String attempt = McpTrace.newId();
+        String session = McpTrace.token(sessionId);
+        int chars = body == null ? 0 : body.length();
+        if (chars > McpLimits.MAX_REQUEST_CHARS) {
+            return refuse("too_large", attempt, session, chars, started, error(null, INVALID_REQUEST,
+                    "The request is too large (" + chars + " characters; the limit is "
+                            + McpLimits.MAX_REQUEST_CHARS + "). Send a smaller request."));
         }
         JsonNode message;
         try {
             message = MAPPER.readTree(body == null ? "" : body);
         } catch (IOException e) {
-            return write(error(null, PARSE_ERROR, "The body is not JSON."));
+            return refuse("parse", attempt, session, chars, started, error(null, PARSE_ERROR, "The body is not JSON."));
         }
         if (message == null || message.isMissingNode()) {
-            return write(error(null, PARSE_ERROR, "The body is empty."));
+            return refuse("parse", attempt, session, chars, started, error(null, PARSE_ERROR, "The body is empty."));
         }
         if (message.isArray() && message.size() > McpLimits.MAX_BATCH_MESSAGES) {
-            return write(error(null, INVALID_REQUEST, "A batch holds at most " + McpLimits.MAX_BATCH_MESSAGES
-                    + " messages; it has " + message.size() + "."));
+            return refuse("batch_limit", attempt, session, chars, started, error(null, INVALID_REQUEST,
+                    "A batch holds at most " + McpLimits.MAX_BATCH_MESSAGES + " messages; it has "
+                            + message.size() + "."));
         }
         if (message.isArray()) {
             ArrayNode answers = MAPPER.createArrayNode();
+            int index = 0;
             for (JsonNode each : message) {
-                JsonNode answer = respondTo(each);
+                JsonNode answer = respondTo(each, attempt, session, ++index, message.size());
                 if (answer != null) {
                     answers.add(answer);
                 }
             }
             return answers.size() == 0 ? null : write(answers);
         }
-        JsonNode answer = respondTo(message);
+        JsonNode answer = respondTo(message, attempt, session, 1, 1);
         return answer == null ? null : write(answer);
     }
 
-    private JsonNode respondTo(JsonNode message) {
+    /** A call without a session: the trace line says {@code session=-}. */
+    public String handle(String body) {
+        return handle(body, null);
+    }
+
+    private String refuse(String reason, String attempt, String session, int chars, long started, JsonNode answer) {
+        if (McpTrace.enabled()) {
+            McpTrace.rejected(attempt, session, reason, chars, started);
+        }
+        return write(answer);
+    }
+
+    private JsonNode respondTo(JsonNode message, String attempt, String session, int index, int size) {
         if (!message.isObject()) {
             return error(null, INVALID_REQUEST, "A message is a JSON object.");
         }
@@ -124,15 +147,35 @@ public class McpServer {
                     : error(id, INVALID_REQUEST, "A message has a 'method'.");
         }
         boolean notification = id == null || id.isNull();
+        long started = System.nanoTime();
+        String dispatchId = McpTrace.newId();
+        McpTrace.Message traced = new McpTrace.Message(method.textValue(), McpTrace.rpcId(id));
+        JsonNode answer = null;
+        String outcome = "no_reply";
         try {
-            JsonNode result = dispatch(method.textValue(), message.get("params"));
-            return notification ? null : result(id, result);
+            JsonNode result = dispatch(method.textValue(), message.get("params"), traced);
+            if ("tools/call".equals(method.textValue())) {
+                ObjectNode meta = ((ObjectNode) result).putObject("_meta");
+                meta.put(McpTrace.META_DISPATCH, dispatchId);
+                meta.put(McpTrace.META_ATTEMPT, attempt);
+            }
+            if (!notification) {
+                answer = result(id, result);
+                outcome = result != null && result.path("isError").asBoolean() ? "tool_error" : "ok";
+            }
         } catch (RpcException e) {
-            return notification ? null : error(id, e.code, e.getMessage());
+            if (!notification) {
+                answer = error(id, e.code, e.getMessage());
+                outcome = "rpc_error";
+            }
         }
+        if (McpTrace.enabled()) {
+            McpTrace.dispatched(dispatchId, attempt, session, index, size, traced, outcome, started);
+        }
+        return answer;
     }
 
-    private JsonNode dispatch(String method, JsonNode params) {
+    private JsonNode dispatch(String method, JsonNode params, McpTrace.Message traced) {
         switch (method) {
             case "initialize":
                 return initialize(params);
@@ -143,7 +186,7 @@ public class McpServer {
                 list.put("tools", catalog.mcpTools());
                 return list;
             case "tools/call":
-                return callTool(params);
+                return callTool(params, traced);
             default:
                 if (method.startsWith("notifications/")) {
                     return null;
@@ -171,11 +214,15 @@ public class McpServer {
         return result;
     }
 
-    private JsonNode callTool(JsonNode params) {
+    private ObjectNode callTool(JsonNode params, McpTrace.Message traced) {
+        if (McpTrace.enabled()) {
+            traced.args = McpTrace.fingerprint(params == null ? null : params.get("arguments"));
+        }
         if (!present(params, "name") || !params.get("name").isTextual()) {
             throw new RpcException(INVALID_PARAMS, "tools/call needs the 'name' of a tool.");
         }
         String name = params.get("name").textValue();
+        traced.tool = name;
         ToolCall tool = registry.find(name);
         if (tool == null || !catalog.isPublished(name)) {
             throw new RpcException(INVALID_PARAMS, "Unknown tool: " + name);
@@ -194,6 +241,9 @@ public class McpServer {
             }
             // The model never sees undo or rollback details: REST and journal consumers keep them, this view does not.
             JsonNode payload = withoutUndoDetails(MAPPER.valueToTree(tool.call(arguments)));
+            if (("start_operation".equals(name) || "get_operation".equals(name)) && payload.path("operationId").isTextual()) {
+                traced.operationId = payload.get("operationId").textValue();
+            }
             String text = MAPPER.writeValueAsString(payload);
             if (catalog.isDomainMutation(name)) {
                 return toolResult(text, domainFailed(payload));

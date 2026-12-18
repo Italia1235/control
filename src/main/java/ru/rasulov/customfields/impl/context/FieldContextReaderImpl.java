@@ -66,16 +66,17 @@ public class FieldContextReaderImpl implements FieldContextReader {
     public FieldContextsResponse read(String fieldSelector, String projectSelector, Long contextId, boolean includeOptions) {
         ApplicationUser user = guard.requireAdministrator();
         if (contextId != null && contextId <= 0) return FieldContextsResponse.failed(ErrorCode.VALIDATION_ERROR,
-                "contextId must be a positive integer from get_field_contexts.", null, null);
+                "contextId must be a positive integer from get_field_contexts.", null);
         if (includeOptions && contextId == null) return FieldContextsResponse.failed(ErrorCode.VALIDATION_ERROR,
-                "includeOptions needs a contextId: read the contexts first, then ask for the options of one context.", null, null);
+                "includeOptions needs a contextId: read the contexts first, then ask for the options of one context.", null);
         CustomField field;
         try {
             field = selector.resolve(fieldSelector);
         } catch (FieldSelector.Failure e) {
             List<FieldView> candidates = new ArrayList<FieldView>();
             for (CustomField candidate : e.getCandidates()) candidates.add(view(candidate, user));
-            return FieldContextsResponse.failed(ErrorCode.valueOf(e.getCode().name()), e.getMessage(), null, candidates);
+            return FieldContextsResponse.fieldFailed(ErrorCode.valueOf(e.getCode().name()), e.getMessage(),
+                    candidates, e.getSuggestions());
         }
         FieldView view = view(field, user);
         Project project;
@@ -99,7 +100,7 @@ public class FieldContextReaderImpl implements FieldContextReader {
             contexts.add(context(field, view.getTypeClass(), scheme, scopeProjects, contextId != null, observed, includeOptions));
         }
         if (!contextFound) return FieldContextsResponse.failed(ErrorCode.UNKNOWN_CONTEXT,
-                "Context " + contextId + " does not belong to field " + field.getId() + ".", view, null);
+                "Context " + contextId + " does not belong to field " + field.getId() + ".", view);
         return FieldContextsResponse.read(view, contexts);
     }
 
@@ -118,8 +119,11 @@ public class FieldContextReaderImpl implements FieldContextReader {
         ManagedConfigurationItem item = managed.getManagedCustomField(field);
         boolean isManaged = item != null && item.isManaged();
         boolean locked = item != null && !managed.doesUserHavePermission(user, item);
-        return new FieldView(field.getId(), field.getName(), key, type == null ? null : type.getName(),
-                FieldContextTypes.typeClass(key), isManaged, locked);
+        String name = field.getUntranslatedName();
+        String displayedName = field.getName();
+        return new FieldView(field.getId(), name, key, type == null ? null : type.getName(),
+                FieldContextTypes.typeClass(key), isManaged, locked,
+                Objects.equals(name, displayedName) ? null : displayedName);
     }
 
 

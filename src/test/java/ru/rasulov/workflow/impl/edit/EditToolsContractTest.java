@@ -73,12 +73,16 @@ public class EditToolsContractTest {
                 + "\"targetClientKey\":\"t\",\"screen\":{\"action\":\"SET\",\"screenId\":4},"
                 + "\"resolution\":{\"action\":\"SET\",\"value\":\"1\"}}]}}", ConfigureWorkflowRequest.class);
         JsonNode written = MAPPER.readTree(GETTER_BLIND.writeValueAsString(request.existing().changes().get(0)));
-        // newStatus is legal only on ADD_STATUS, so it is proven by a second change of that op.
+        // newStatus is legal only on ADD_STATUS, propertyKey/propertyValue on *_STEP_PROPERTY.
         ConfigureWorkflowRequest addStatus = MAPPER.readValue("{\"dryRun\":true,\"existing\":{\"workflow\":\"W\",\"version\":\"ACTIVE\","
                 + "\"expectedRevision\":\"r\",\"changes\":[{\"op\":\"ADD_STATUS\",\"newStatus\":{\"name\":\"N\",\"category\":\"TO_DO\",\"description\":\"d\"}}]}}",
                 ConfigureWorkflowRequest.class);
+        ConfigureWorkflowRequest addProp = MAPPER.readValue("{\"dryRun\":true,\"existing\":{\"workflow\":\"W\",\"version\":\"ACTIVE\","
+                + "\"expectedRevision\":\"r\",\"changes\":[{\"op\":\"ADD_STEP_PROPERTY\",\"stepId\":1,\"statusId\":\"1\",\"propertyKey\":\"jira.issue.editable\",\"propertyValue\":\"false\"}]}}",
+                ConfigureWorkflowRequest.class);
         Set<String> union = new TreeSet<String>(names(written));
         union.addAll(names(MAPPER.readTree(GETTER_BLIND.writeValueAsString(addStatus.existing().changes().get(0)))));
+        union.addAll(names(MAPPER.readTree(GETTER_BLIND.writeValueAsString(addProp.existing().changes().get(0)))));
         assertEquals(schema, union);
         assertEquals("SET", request.existing().changes().get(0).getResolution().getAction());
     }
@@ -91,8 +95,10 @@ public class EditToolsContractTest {
         }
         assertTrue(edit.contains("UPDATED_INACTIVE"));
         assertTrue(edit.contains("DRAFT_SAVED"));
+        assertTrue(edit.contains("UNKNOWN_USER"));
         assertTrue(edit.contains("publish_workflow_draft"));
         assertTrue(edit.contains("get_workflow"));
+        assertTrue(tool("get_workflow").get("description").textValue().contains("properties"));
         String rename = tool("rename_workflow").get("description").textValue();
         for (RenameWorkflowResponse.ErrorCode code : RenameWorkflowResponse.ErrorCode.values()) {
             if (code != RenameWorkflowResponse.ErrorCode.VALIDATION_ERROR
@@ -116,7 +122,8 @@ public class EditToolsContractTest {
         assertEquals("token", configured.path("planId").asText());
 
         WorkflowView view = new WorkflowView("W", "ACTIVE", "rev", 5L, "d", false, true, false,
-                Arrays.asList(new WorkflowView.StepView(1, "1", "Open", "new", "", true)),
+                Arrays.asList(new WorkflowView.StepView(1, "1", "Open", "new", "", true,
+                        Arrays.asList(new WorkflowView.StepPropertyView("jira.status.id", "1", "SYSTEM")))),
                 Arrays.asList(new WorkflowView.TransitionView(11, "LOCAL", "Start", Arrays.asList(1), Arrays.asList(2),
                         "7", new WorkflowView.Rule("SET", "1", "Fixed", null), new ArrayList<String>(),
                         new WorkflowView.EventInfo(13L, "Generic Event"))),
@@ -130,7 +137,9 @@ public class EditToolsContractTest {
         assertEquals(new TreeSet<String>(Arrays.asList("eventTypeId", "eventTypeName")),
                 names(json.get("transitions").get(0).get("event")));
         assertEquals(new TreeSet<String>(Arrays.asList("stepId", "statusId", "name", "category", "description",
-                "initial")), names(json.get("steps").get(0)));
+                "initial", "properties")), names(json.get("steps").get(0)));
+        assertEquals(new TreeSet<String>(Arrays.asList("key", "value", "kind")),
+                names(json.get("steps").get(0).get("properties").get(0)));
         assertNotNull(MAPPER.readTree(GETTER_BLIND.writeValueAsString(RenameWorkflowResponse.stale())).get("errorCode"));
         assertNotNull(MAPPER.readTree(GETTER_BLIND.writeValueAsString(UpdateStatusResponse.stale())).get("errorCode"));
 

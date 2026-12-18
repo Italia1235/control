@@ -3,7 +3,7 @@ id: contract.listener
 type: contract
 title: Jira Data Center — ScriptRunner listener
 summary: 'Событие, условие, действие: 5-блочный контракт Custom Listener с двумя примерами и правилами адаптации.'
-revision: 7
+revision: 8
 kinds: [listener]
 status: verified
 verifiedOn: [{kind: listener, jira: '10.3.24', scriptRunner: '9.47.0', date: '2026-12-01', evidence: LOCAL-023-HAPI-1}]
@@ -70,6 +70,7 @@ Users.runAs(event.user.name) {
 | Своя запись вызывает `Issue Updated` | Бесконечная рекурсия | Сравнивай актуальное состояние перед `issue.update`; не глуши dispatch молча |
 | Подписка сразу на `Issue Assigned` и `Issue Updated` | Двойной эффект на одном апдейте | Подписывайся на одно событие или ограничивай `event.eventTypeId` |
 | Повторная доставка / гонка | Нет гарантии exactly-once | Делай эффект идемпотентным и честно оговаривай риск |
+| `ComponentAccessor`/`IssueService` при наличии HAPI | `PREFER_HAPI` | Сверься с `reference.matrix.hapi-boundary`; назначение — `issue.update { setAssignee(user) }` |
 
 ## Граница применимости
 Listener реагирует **после** события и не запрещает переход (для запрета нужен `validator`, для формы — `behaviour`; не используй workflow bindings). Для этой Jira проверяй фактическое событие перехода через `get_workflow` (`transitions[].event`), доступные события через `list_issue_events`, связи через `list_issue_link_types`, а ID роли (или явную проверку логина/группы) через `lookup_principals`; фильтруй проект по ключу, тип — по `issue.issueType.name`. Сначала дай полный Groovy, затем событие подписки и ограничения; неизвестный ID/логин оставь `null` с выходом, не подставляй `admin`. Написание не устанавливает и не проверяет код в Jira. Оба блока — авторские примеры по API, не результаты прежней стендовой проверки. `LOCAL-023-HAPI-1` относится к отдельному `example.listener.set-select-on-update`.

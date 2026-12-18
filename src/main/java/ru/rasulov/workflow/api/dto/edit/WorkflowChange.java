@@ -27,6 +27,16 @@ public final class WorkflowChange {
     private final TransitionResolution resolution;
     private final String transitionKey;
     private final StatusDefinition newStatus;
+    private final String propertyKey;
+    private final String propertyValue;
+
+    public WorkflowChange(String op, Integer actionId, Integer stepId, String statusId, String clientKey,
+                          String name, String description, TransitionSource source, Integer targetStepId,
+                          String targetClientKey, ScreenPatch screen, TransitionResolution resolution,
+                          String transitionKey, StatusDefinition newStatus) {
+        this(op, actionId, stepId, statusId, clientKey, name, description, source, targetStepId, targetClientKey,
+                screen, resolution, transitionKey, newStatus, null, null);
+    }
 
     @JsonCreator
     public WorkflowChange(@JsonProperty("op") String op, @JsonProperty("actionId") Integer actionId,
@@ -39,7 +49,9 @@ public final class WorkflowChange {
                           @JsonProperty("screen") ScreenPatch screen,
                           @JsonProperty("resolution") TransitionResolution resolution,
                           @JsonProperty("transitionKey") String transitionKey,
-                          @JsonProperty("newStatus") StatusDefinition newStatus) {
+                          @JsonProperty("newStatus") StatusDefinition newStatus,
+                          @JsonProperty("propertyKey") String propertyKey,
+                          @JsonProperty("propertyValue") String propertyValue) {
         this.op = op;
         this.actionId = actionId;
         this.stepId = stepId;
@@ -57,6 +69,8 @@ public final class WorkflowChange {
         // Omission means empty; leave the shared create.statuses DTO/serialization unchanged.
         this.newStatus = newStatus != null && newStatus.getDescription() == null
                 ? new StatusDefinition(newStatus.getName(), newStatus.getCategory(), "") : newStatus;
+        this.propertyKey = propertyKey;
+        this.propertyValue = propertyValue;
     }
 
     @JsonProperty("op") public String getOp() { return op; }
@@ -73,4 +87,6 @@ public final class WorkflowChange {
     @JsonProperty("resolution") public TransitionResolution getResolution() { return resolution; }
     @JsonProperty("transitionKey") public String getTransitionKey() { return transitionKey; }
     @JsonProperty("newStatus") public StatusDefinition getNewStatus() { return newStatus; }
+    @JsonProperty("propertyKey") public String getPropertyKey() { return propertyKey; }
+    @JsonProperty("propertyValue") public String getPropertyValue() { return propertyValue; }
 }

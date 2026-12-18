@@ -3,6 +3,8 @@ package ru.rasulov.common.impl.lookup;
 import com.atlassian.jira.issue.issuetype.IssueType;
 import com.atlassian.jira.permission.GlobalPermissionKey;
 import com.atlassian.jira.project.Project;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Before;
 import org.junit.Test;
 import ru.rasulov.common.api.LookupLimits;
@@ -57,6 +59,29 @@ public class LookupServiceTest {
         assertTrue(exact.getProjects().get(0).isIssueTypesIncluded());
         assertEquals(Arrays.asList("Bug", "Task"), exact.getProjects().get(0).getIssueTypes());
         assertEquals(Arrays.asList("HRX", "PAY", "SHOP"), keys(all));
+    }
+
+    @Test
+    public void oneProjectSuppliesBothActualTypeNamesAndTheirTranslations() {
+        IssueType bug = issueType("10004", "Bug", false);
+        IssueType task = issueType("10002", "Task", false);
+        IssueType epic = issueType("10005", "Epic", false);
+        when(bug.getNameTranslation()).thenReturn("Ошибка");
+        when(task.getNameTranslation()).thenReturn("Задача");
+        when(epic.getNameTranslation()).thenReturn("Epic");
+        Project linuxApp = project(1, "LINUXAPP", "Linux app", task, bug, epic);
+        Project linuxOs = project(2, "LINUXOS", "Linux OS", bug);
+        when(w.projectManager.getProjects()).thenReturn(Arrays.asList(linuxApp, linuxOs));
+
+        ObjectMapper json = new ObjectMapper();
+        JsonNode project = json.valueToTree(w.lookup.listProjects("LINUXAPP", null).getProjects().get(0));
+        assertTrue(project.path("issueTypesIncluded").asBoolean());
+        assertEquals(json.valueToTree(Arrays.asList("Bug", "Epic", "Task")), project.path("issueTypes"));
+        assertEquals("Ошибка", project.path("issueTypeTranslations").path("Bug").asText());
+        assertEquals("Задача", project.path("issueTypeTranslations").path("Task").asText());
+        assertFalse(project.path("issueTypeTranslations").has("Epic"));
+        JsonNode ambiguous = json.valueToTree(w.lookup.listProjects("Linux", 1).getProjects().get(0));
+        assertFalse(ambiguous.has("issueTypeTranslations"));
     }
 
     @Test
@@ -135,6 +160,33 @@ public class LookupServiceTest {
         assertEquals(3, filtered.getIssueTypes().size());
         assertEquals("Type 290", filtered.getIssueTypes().get(0).getName());
         assertEquals(LookupLimits.MAX_REFERENCE_LIST_SIZE, tooMany.getIssueTypes().size());
+    }
+
+    @Test
+    public void russianQueriesFindActualTypesByLocalizedNameOrDescription() {
+        IssueType task = issueType("10002", "Task", false);
+        IssueType bug = issueType("10004", "Bug", false);
+        when(task.getNameTranslation()).thenReturn("Задача");
+        when(bug.getNameTranslation()).thenReturn("Ошибка");
+        when(bug.getDescription()).thenReturn("A software defect.");
+        when(bug.getDescTranslation()).thenReturn("Дефект программы.");
+        when(w.issueTypeManager.getIssueTypes()).thenReturn(Arrays.asList(task, bug));
+
+        IssueTypeListResponse tasks = w.lookup.listIssueTypes("Задача", null);
+        assertEquals(1, tasks.getTotal());
+        assertEquals("Task", tasks.getIssueTypes().get(0).getName());
+        assertEquals("Задача", tasks.getIssueTypes().get(0).getTranslatedName());
+        ObjectMapper json = new ObjectMapper();
+        for (String query : Arrays.asList("Ошибка", "  ШИБК  ", "дЕФЕКТ", "BUG", "software defect", "10004")) {
+            IssueTypeListResponse bugs = w.lookup.listIssueTypes(query, null);
+            assertEquals(query, 1, bugs.getTotal());
+            JsonNode match = json.valueToTree(bugs.getIssueTypes().get(0));
+            assertEquals("10004", match.path("id").asText());
+            assertEquals("Bug", match.path("name").asText());
+            assertEquals("Ошибка", match.path("translatedName").asText());
+            assertEquals("A software defect.", match.path("description").asText());
+            assertEquals("Дефект программы.", match.path("translatedDescription").asText());
+        }
     }
 
     // --- who may look ------------------------------------------------------------------------------------------

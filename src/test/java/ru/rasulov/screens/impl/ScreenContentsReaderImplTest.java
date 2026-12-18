@@ -153,6 +153,13 @@ public class ScreenContentsReaderImplTest {
         assertEquals(Status.FAILED, r.getStatus());
         assertEquals(ErrorCode.SCREEN_NOT_FOUND, r.getErrorCode());
         assertTrue(r.getMessage().contains("get_project_screens"));
+        assertTrue(r.getMessage().contains("list_screens"));
+        try {
+            f.reader.read(0L, null);
+            fail();
+        } catch (InvalidRequestException e) {
+            assertTrue(e.getMessage().contains("list_screens"));
+        }
         Fixture denied = new Fixture();
         RuntimeException refusal = new RuntimeException("denied");
         when(denied.guard.requireAdministrator()).thenThrow(refusal);

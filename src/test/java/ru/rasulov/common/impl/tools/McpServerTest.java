@@ -7,15 +7,24 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Before;
 import org.junit.Test;
+import org.slf4j.Logger;
 import ru.rasulov.common.api.dto.ProjectRef;
 import ru.rasulov.common.api.exception.AccessException;
 import ru.rasulov.common.api.exception.BusyException;
 import ru.rasulov.common.api.exception.InvalidRequestException;
 import ru.rasulov.common.impl.AdministratorGuard;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -388,6 +397,343 @@ public class McpServerTest {
             assertFalse(tool + ": " + text, text.toLowerCase().contains("undo"));
             assertFalse(tool + ": " + text, text.contains("rollback"));
             assertTrue(tool + ": " + text, text.contains("\"status\":\"COMPLETED\"") && text.contains("\"name\":\"a\""));
+        }
+    }
+
+    // --- trace (GH-11) ---------------------------------------------------------------------------------------------
+
+    private static final String TRACE_LOGGER = "ru.rasulov.control.mcp.trace";
+    private static void assertNotEquals(String unexpected, String actual) {
+        assertFalse("must differ: " + actual, unexpected.equals(actual));
+    }
+
+    private static final Pattern UUID_RE =
+            Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final Pattern HASH_RE = Pattern.compile("sha256:[0-9a-f]{16}");
+    private static final List<String> DISPATCH_KEYS = Arrays.asList("dispatch", "attempt", "session", "rpcId", "batch",
+            "method", "tool", "args", "outcome", "ms");
+
+    /**
+     * Collects what is logged to the trace logger while the test runs. The unit-test classpath has no SLF4J provider,
+     * so the logger of {@link McpTrace} is swapped for one that records every message and its level.
+     */
+    private static final class TraceCapture implements AutoCloseable {
+        final List<String> lines = new ArrayList<String>();
+        final List<String> levels = new ArrayList<String>();
+        private final Logger previous;
+
+        TraceCapture() {
+            Logger recording = mock(Logger.class, invocation -> {
+                String method = invocation.getMethod().getName();
+                if (method.startsWith("is") && method.endsWith("Enabled")) {
+                    return "isInfoEnabled".equals(method);
+                }
+                if (invocation.getArguments().length > 0 && invocation.getArguments()[0] instanceof String) {
+                    lines.add((String) invocation.getArguments()[0]);
+                    levels.add(method.toUpperCase(Locale.ROOT));
+                }
+                return null;
+            });
+            previous = McpTrace.useLogger(recording);
+        }
+
+        void clear() {
+            lines.clear();
+            levels.clear();
+        }
+
+        @Override
+        public void close() {
+            McpTrace.useLogger(previous);
+        }
+    }
+
+    private static Map<String, String> fields(String line) {
+        Map<String, String> fields = new LinkedHashMap<String, String>();
+        for (String part : line.substring("mcp ".length()).split(" ")) {
+            int eq = part.indexOf('=');
+            fields.put(part.substring(0, eq), part.substring(eq + 1));
+        }
+        return fields;
+    }
+
+    private static String sha16(String text) throws Exception {
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder("sha256:");
+        for (int i = 0; i < 8; i++) {
+            hex.append(String.format("%02x", hash[i]));
+        }
+        return hex.toString();
+    }
+
+    private static Map<String, String> only(TraceCapture capture) {
+        assertEquals(capture.lines.toString(), 1, capture.lines.size());
+        assertEquals("INFO", capture.levels.get(0));
+        assertTrue(capture.lines.get(0), capture.lines.get(0).startsWith("mcp dispatch="));
+        return fields(capture.lines.get(0));
+    }
+
+    private String argsFingerprint(TraceCapture capture, String arguments) throws Exception {
+        capture.clear();
+        call("list_projects", arguments);
+        String args = only(capture).get("args");
+        assertTrue(args, HASH_RE.matcher(args).matches());
+        return args;
+    }
+
+    private ToolCatalog catalogForTest() {
+        Plugin plugin = mock(Plugin.class);
+        PluginInformation information = mock(PluginInformation.class);
+        when(information.getVersion()).thenReturn("1.2.3");
+        when(plugin.getPluginInformation()).thenReturn(information);
+        PluginAccessor accessor = mock(PluginAccessor.class);
+        when(accessor.getPlugin(ToolCatalog.PLUGIN_KEY)).thenReturn(plugin);
+        return new ToolCatalog(accessor);
+    }
+
+    @Test
+    public void ac1_oneInfoLineWithTheFieldsInOrderForAToolCall() throws Exception {
+        assertEquals("the name an administrator raises to INFO", TRACE_LOGGER, McpTrace.LOGGER);
+        try (TraceCapture capture = new TraceCapture()) {
+            call("list_projects", "{\"a\":1}");
+
+            Map<String, String> line = only(capture);
+            assertEquals(DISPATCH_KEYS, new ArrayList<String>(line.keySet()));
+            assertTrue(UUID_RE.matcher(line.get("dispatch")).matches());
+            assertTrue(UUID_RE.matcher(line.get("attempt")).matches());
+            assertEquals("-", line.get("session"));
+            assertEquals("7", line.get("rpcId"));
+            assertEquals("1/1", line.get("batch"));
+            assertEquals("tools/call", line.get("method"));
+            assertEquals("list_projects", line.get("tool"));
+            assertTrue(HASH_RE.matcher(line.get("args")).matches());
+            assertEquals("ok", line.get("outcome"));
+            assertTrue(line.get("ms"), line.get("ms").matches("\\d+"));
+        }
+    }
+
+    @Test
+    public void ac1_outcomesOfToolErrorsRpcErrorsPingAndNotifications() throws Exception {
+        try (TraceCapture capture = new TraceCapture()) {
+            for (String tool : new String[] {"list_issue_types", "list_statuses", "configure_workflow"}) {
+                capture.clear();
+                call(tool, "{}");
+                assertEquals(tool, "tool_error", only(capture).get("outcome"));
+                assertEquals(tool, tool, only(capture).get("tool"));
+            }
+
+            capture.clear();
+            call("no_such_tool", "{}");
+            assertEquals("rpc_error", only(capture).get("outcome"));
+
+            capture.clear();
+            send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}");
+            Map<String, String> ping = only(capture);
+            assertEquals("ping", ping.get("method"));
+            assertEquals("-", ping.get("tool"));
+            assertEquals("-", ping.get("args"));
+            assertEquals("ok", ping.get("outcome"));
+            assertEquals("2", ping.get("rpcId"));
+
+            capture.clear();
+            send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+            Map<String, String> notification = only(capture);
+            assertEquals("-", notification.get("rpcId"));
+            assertEquals("no_reply", notification.get("outcome"));
+            assertEquals("notifications/initialized", notification.get("method"));
+        }
+    }
+
+    @Test
+    public void ac2_aBatchGetsOneAttemptAndOneDispatchPerMessage() throws Exception {
+        try (TraceCapture capture = new TraceCapture()) {
+            send("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"},"
+                    + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_projects\"}},"
+                    + "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]");
+
+            assertEquals(capture.lines.toString(), 3, capture.lines.size());
+            Map<String, String> first = fields(capture.lines.get(0));
+            Map<String, String> second = fields(capture.lines.get(1));
+            Map<String, String> third = fields(capture.lines.get(2));
+            assertEquals("1/3", first.get("batch"));
+            assertEquals("2/3", second.get("batch"));
+            assertEquals("3/3", third.get("batch"));
+            assertEquals(first.get("attempt"), second.get("attempt"));
+            assertEquals(first.get("attempt"), third.get("attempt"));
+            assertEquals(3, new HashSet<String>(Arrays.asList(first.get("dispatch"), second.get("dispatch"),
+                    third.get("dispatch"))).size());
+            assertEquals("ping", first.get("method"));
+            assertEquals("list_projects", second.get("tool"));
+            assertEquals("no_reply", third.get("outcome"));
+        }
+    }
+
+    @Test
+    public void ac3_aTransportRepeatAndANewDecisionAreToldApart() throws Exception {
+        try (TraceCapture capture = new TraceCapture()) {
+            String body = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"list_projects\","
+                    + "\"arguments\":{\"a\":1}}}";
+            server.handle(body, "s-1");
+            server.handle(body, "s-1");
+            server.handle(body.replace("\"id\":5", "\"id\":6"), "s-1");
+
+            assertEquals(capture.lines.toString(), 3, capture.lines.size());
+            Map<String, String> first = fields(capture.lines.get(0));
+            Map<String, String> repeat = fields(capture.lines.get(1));
+            Map<String, String> next = fields(capture.lines.get(2));
+            for (Map<String, String> line : Arrays.asList(first, repeat, next)) {
+                assertEquals("s-1", line.get("session"));
+                assertEquals("list_projects", line.get("tool"));
+                assertEquals(first.get("args"), line.get("args"));
+            }
+            assertEquals("5", first.get("rpcId"));
+            assertEquals("5", repeat.get("rpcId"));
+            assertNotEquals(first.get("attempt"), repeat.get("attempt"));
+            assertNotEquals(first.get("dispatch"), repeat.get("dispatch"));
+            assertEquals("6", next.get("rpcId"));
+            assertNotEquals(first.get("attempt"), next.get("attempt"));
+        }
+    }
+
+    @Test
+    public void ac4_theArgumentsFingerprintIsCanonical() throws Exception {
+        try (TraceCapture capture = new TraceCapture()) {
+            String nested = argsFingerprint(capture, "{\"a\":1,\"b\":{\"x\":1,\"y\":2}}");
+            assertEquals(nested, argsFingerprint(capture, "{\"b\":{\"y\":2,\"x\":1},\"a\":1}"));
+            assertNotEquals(argsFingerprint(capture, "{\"a\":1}"), argsFingerprint(capture, "{\"a\":2}"));
+            assertNotEquals(argsFingerprint(capture, "{\"a\":[1,2]}"), argsFingerprint(capture, "{\"a\":[2,1]}"));
+            assertNotEquals(nested, argsFingerprint(capture, "{\"a\":1,\"b\":{\"x\":1,\"y\":3}}"));
+            assertEquals(argsFingerprint(capture, null), argsFingerprint(capture, "{}"));
+            assertEquals(sha16("{}"), argsFingerprint(capture, "{}"));
+        }
+    }
+
+    @Test
+    public void ac5_theTraceHoldsNoArgumentValuesResultsPlansOrExceptionText() throws Exception {
+        Map<String, ToolCall> tools = new LinkedHashMap<String, ToolCall>();
+        tools.put("get_resolutions", arguments -> "RESULT-MARKER-3");
+        tools.put("configure_workflow", arguments -> {
+            throw new IllegalStateException("EXCEPTION-MARKER-5");
+        });
+        McpServer marked = new McpServer(guard, catalogForTest(),
+                new ToolRegistry(Collections.singletonList((ToolProvider) () -> tools)));
+        try (TraceCapture capture = new TraceCapture()) {
+            String arguments = "{\"script\":\"SECRET-MARKER-1\",\"planId\":\"PLAN-MARKER-2\"}";
+            String ok = marked.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":"
+                    + "{\"name\":\"get_resolutions\",\"arguments\":" + arguments + "}}");
+            marked.handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":"
+                    + "{\"name\":\"configure_workflow\",\"arguments\":" + arguments + "}}");
+
+            assertTrue(ok, ok.contains("RESULT-MARKER-3"));
+            assertEquals(capture.lines.toString(), 2, capture.lines.size());
+            String all = String.join("\n", capture.lines);
+            for (String marker : new String[] {"SECRET-MARKER-1", "PLAN-MARKER-2", "RESULT-MARKER-3",
+                    "EXCEPTION-MARKER-5", "planId", "script"}) {
+                assertFalse(marker + " leaked: " + all, all.contains(marker));
+            }
+        }
+    }
+
+    @Test
+    public void ac5_clientValuesThatCouldBreakALogLineAreHashed() throws Exception {
+        String longValue = String.join("", Collections.nCopies(129, "a"));
+        String[] unsafe = {"a b", "x\r\ny", longValue};
+        try (TraceCapture capture = new TraceCapture()) {
+            for (String value : unsafe) {
+                String quoted = MAPPER.writeValueAsString(value);
+                capture.clear();
+                server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", value);
+                assertEquals(sha16(value), only(capture).get("session"));
+                assertFalse(capture.lines.get(0).contains("\n") || capture.lines.get(0).contains("\r"));
+
+                capture.clear();
+                send("{\"jsonrpc\":\"2.0\",\"id\":" + quoted + ",\"method\":\"ping\"}");
+                assertEquals(sha16(value), only(capture).get("rpcId"));
+                assertFalse(capture.lines.get(0).contains("\n") || capture.lines.get(0).contains("\r"));
+
+                capture.clear();
+                send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":" + quoted + "}}");
+                Map<String, String> unknown = only(capture);
+                assertEquals(sha16(value), unknown.get("tool"));
+                assertEquals("rpc_error", unknown.get("outcome"));
+                assertFalse(capture.lines.get(0).contains("\n") || capture.lines.get(0).contains("\r"));
+            }
+            capture.clear();
+            send("{\"jsonrpc\":\"2.0\",\"id\":\"req-1.a:b/c_d\",\"method\":\"ping\"}");
+            assertEquals("a safe string id stays comparable as it is", "req-1.a:b/c_d", only(capture).get("rpcId"));
+
+            capture.clear();
+            send("{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}");
+            assertEquals(sha16("1.5"), only(capture).get("rpcId"));
+        }
+    }
+
+    @Test
+    public void ac6_aToolCallResultCarriesTheIdsOfItsTraceLine() throws Exception {
+        try (TraceCapture capture = new TraceCapture()) {
+            for (String tool : new String[] {"list_projects", "list_issue_types"}) {
+                capture.clear();
+                JsonNode result = call(tool, "{}").get("result");
+                Map<String, String> line = only(capture);
+                JsonNode meta = result.get("_meta");
+                assertNotNull(tool, meta);
+                assertEquals(line.get("dispatch"), meta.get("ru.rasulov.control/dispatch").textValue());
+                assertEquals(line.get("attempt"), meta.get("ru.rasulov.control/attempt").textValue());
+                assertEquals(tool.equals("list_projects") ? "ok" : "tool_error", line.get("outcome"));
+                assertEquals(tool.equals("list_issue_types"), result.get("isError").booleanValue());
+                assertEquals("text", result.get("content").get(0).get("type").textValue());
+            }
+            for (String message : new String[] {
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"}) {
+                assertNull(message, send(message).get("result").get("_meta"));
+            }
+            JsonNode error = call("no_such_tool", "{}");
+            assertNull(error.get("result"));
+            assertNull(error.get("error").get("_meta"));
+        }
+    }
+
+    @Test
+    public void ac7_anOperationIdOfTheResultIsTracedOnlyForTheOperationTools() throws Exception {
+        try (TraceCapture capture = new TraceCapture()) {
+            call("get_operation", "{\"operationId\":\"ignored\",\"planId\":\"PLAN-MARKER-2\"}");
+            String line = capture.lines.get(0);
+            assertTrue(line, line.endsWith(" operationId=op"));
+            assertFalse(line, line.contains("PLAN-MARKER-2") || line.contains("planId"));
+
+            capture.clear();
+            call("list_projects", "{}");
+            assertFalse(capture.lines.get(0), capture.lines.get(0).contains("operationId"));
+        }
+    }
+
+    @Test
+    public void ac8_aRequestRefusedBeforeParsingIsOneLineWithoutTheBody() throws Exception {
+        String[] bodies = {String.join("", Collections.nCopies(McpLimits.MAX_REQUEST_CHARS + 1, "x")),
+                "BODY-MARKER{", "", pings(McpLimits.MAX_BATCH_MESSAGES + 1)};
+        String[] reasons = {"too_large", "parse", "parse", "batch_limit"};
+        try (TraceCapture capture = new TraceCapture()) {
+            for (int i = 0; i < bodies.length; i++) {
+                capture.clear();
+                String answer = server.handle(bodies[i], "s-8");
+
+                assertNotNull(answer);
+                assertNotNull(MAPPER.readTree(answer).get("error"));
+                assertEquals(capture.lines.toString(), 1, capture.lines.size());
+                assertEquals("INFO", capture.levels.get(0));
+                assertTrue(capture.lines.get(0), capture.lines.get(0).startsWith("mcp dispatch=- attempt="));
+                Map<String, String> line = fields(capture.lines.get(0));
+                assertEquals(Arrays.asList("dispatch", "attempt", "session", "rejected", "chars", "ms"),
+                        new ArrayList<String>(line.keySet()));
+                assertTrue(UUID_RE.matcher(line.get("attempt")).matches());
+                assertEquals("s-8", line.get("session"));
+                assertEquals(reasons[i], line.get("rejected"));
+                assertEquals(String.valueOf(bodies[i].length()), line.get("chars"));
+                assertTrue(line.get("ms").matches("\\d+"));
+                assertFalse(capture.lines.get(0), capture.lines.get(0).contains("BODY-MARKER"));
+            }
         }
     }
 }

@@ -1,13 +1,19 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { startFakeJira } from './live-dryrun/fake-jira.mjs';
 
 const exec = promisify(execFile);
 const scenario = 'workflow-comment-l1-inactive';
+// Run folders of these tests go to a temporary directory, never into evals/live/scenarios/*/runs/.
+const runsDirectory = mkdtempSync(path.join(tmpdir(), 'control-comment-runs-'));
+after(() => rmSync(runsDirectory, { recursive: true, force: true }));
 const environment = () => {
-  const env = { ...process.env, JIRA_TOKEN: 'offline-fixture-token' };
+  const env = { ...process.env, JIRA_TOKEN: 'offline-fixture-token', LIVE_RUNS_DIR: runsDirectory };
   delete env.LOCAL005_EVIDENCE_FILE;
   return env;
 };

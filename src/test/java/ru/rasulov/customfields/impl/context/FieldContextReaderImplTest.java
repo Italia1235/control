@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.junit.Test;
+import ru.rasulov.common.api.LookupLimits;
 import ru.rasulov.common.api.dto.field.AssetsFieldSettings;
 import ru.rasulov.common.impl.AdministratorGuard;
 import ru.rasulov.common.impl.lookup.ProjectResolver;
@@ -414,6 +415,7 @@ public class FieldContextReaderImplTest {
         assertEquals("UNKNOWN_FIELD", f.read("missing", null).path("errorCode").asText());
         CustomField second = mock(CustomField.class);
         when(second.getId()).thenReturn("customfield_456");
+        when(second.getUntranslatedName()).thenReturn("Severity");
         when(second.getName()).thenReturn("Severity");
         when(second.getCustomFieldType()).thenReturn(f.type);
         when(f.fields.getCustomFieldObjectsByNameIgnoreCase("Severity")).thenReturn(Arrays.asList(second, f.field));
@@ -424,6 +426,79 @@ public class FieldContextReaderImplTest {
         assertEquals(2, ambiguous.path("candidates").size());
         assertEquals("customfield_123", ambiguous.path("candidates").get(0).path("id").asText());
         assertEquals(TypeKeys.SYSTEM_PLUGIN + ":textfield", ambiguous.path("candidates").get(1).path("typeKey").asText());
+    }
+
+    @Test
+    public void resolvesOriginalAndLocalizedNamesAndSuggestsIdsWithoutSelectingPartialMatches() throws Exception {
+        Fixture f = new Fixture("textfield");
+        when(f.field.getUntranslatedName()).thenReturn("Developer");
+        when(f.field.getName()).thenReturn("Разработчик");
+        when(f.fields.getCustomFieldObjectsByNameIgnoreCase("dEVELOPER")).thenReturn(Collections.singletonList(f.field));
+        for (String label : Arrays.asList("dEVELOPER", " рАЗРАБОТЧИК ", "customfield_123")) {
+            JsonNode result = f.read(label, null);
+            assertEquals("READ", result.path("status").asText());
+            assertEquals("customfield_123", result.path("field").path("id").asText());
+            assertEquals("Developer", result.path("field").path("name").asText());
+            assertEquals("Разработчик", result.path("field").path("translatedName").asText());
+        }
+
+        JsonNode partial = f.read("разработ", null);
+        assertEquals("UNKNOWN_FIELD", partial.path("errorCode").asText());
+        assertEquals("customfield_123: Developer (Разработчик)", partial.path("suggestions").get(0).asText());
+        assertFalse(f.read("unrelated", null).has("suggestions"));
+
+        CustomField second = mock(CustomField.class);
+        when(second.getId()).thenReturn("customfield_456");
+        when(second.getUntranslatedName()).thenReturn("Engineer");
+        when(second.getName()).thenReturn("Разработчик");
+        when(f.fields.getCustomFieldObjects()).thenReturn(Arrays.asList(second, f.field));
+
+        JsonNode ambiguous = f.read("Разработчик", null);
+        assertEquals("AMBIGUOUS_FIELD", ambiguous.path("errorCode").asText());
+        assertEquals(2, ambiguous.path("candidates").size());
+        assertEquals("customfield_123", ambiguous.path("candidates").get(0).path("id").asText());
+        assertEquals("customfield_456", ambiguous.path("candidates").get(1).path("id").asText());
+        assertEquals("Engineer", ambiguous.path("candidates").get(1).path("name").asText());
+    }
+
+    @Test
+    public void originalNameTakesPrecedenceOverAnotherFieldsTranslation() throws Exception {
+        Fixture f = new Fixture("textfield");
+        CustomField translated = mock(CustomField.class);
+        when(translated.getUntranslatedName()).thenReturn("Impact");
+        when(translated.getName()).thenReturn("Severity");
+        when(f.fields.getCustomFieldObjects()).thenReturn(Arrays.asList(translated, f.field));
+
+        JsonNode result = f.read("Severity", null);
+
+        assertEquals("READ", result.path("status").asText());
+        assertEquals("customfield_123", result.path("field").path("id").asText());
+        verify(f.fields, never()).getCustomFieldObjects();
+    }
+
+    @Test
+    public void unknownNameReturnsOnlyTheFirstSuggestionsInIdOrder() throws Exception {
+        Fixture f = new Fixture("textfield");
+        List<CustomField> catalog = new ArrayList<>();
+        List<String> expected = new ArrayList<>();
+        int firstId = 200;
+        int lastSuggestedId = firstId + LookupLimits.MAX_SUGGESTIONS - 1;
+        for (int id = lastSuggestedId + 1; id >= firstId; id--) {
+            CustomField candidate = mock(CustomField.class);
+            when(candidate.getId()).thenReturn("customfield_" + id);
+            when(candidate.getUntranslatedName()).thenReturn("Developer " + id);
+            when(candidate.getName()).thenReturn("Разработчик " + id);
+            catalog.add(candidate);
+        }
+        when(f.fields.getCustomFieldObjects()).thenReturn(catalog);
+        for (int id = firstId; id <= lastSuggestedId; id++) {
+            expected.add("customfield_" + id + ": Developer " + id + " (Разработчик " + id + ")");
+        }
+
+        JsonNode result = f.read("develop", null);
+
+        assertEquals("UNKNOWN_FIELD", result.path("errorCode").asText());
+        assertEquals(JSON.valueToTree(expected), result.path("suggestions"));
     }
 
     @Test
@@ -768,10 +843,12 @@ public class FieldContextReaderImplTest {
             when(type.getName()).thenReturn("Type " + suffix);
             when(guard.requireAdministrator()).thenReturn(admin);
             when(field.getId()).thenReturn("customfield_123");
+            when(field.getUntranslatedName()).thenReturn("Severity");
             when(field.getName()).thenReturn("Severity");
             when(field.getCustomFieldType()).thenReturn(type);
             when(fields.getCustomFieldObject("customfield_123")).thenReturn(field);
             when(fields.getCustomFieldObjectsByNameIgnoreCase("Severity")).thenReturn(Collections.singletonList(field));
+            when(fields.getCustomFieldObjects()).thenReturn(Collections.singletonList(field));
             when(global.getId()).thenReturn(1L);
             when(global.getName()).thenReturn("Global");
             when(global.isAllProjects()).thenReturn(true);

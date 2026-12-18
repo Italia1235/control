@@ -99,10 +99,14 @@ export function traceChecks(trace, conversation = [], { classifyPresentation = f
     if (!applied && !repreviewed) reasked.push(`ход ${turn}: «да» на план хода ${turn - 1}, но ни apply, ни нового превью`);
   });
   const turns = turnTexts(conversation);
+  const everyPreview = [...previews(trace).values()];
   const unapproved = all.filter(({ preview, start }) => {
     if (!preview) return true;
+    const decided = decidingUser(turns, preview.turn, start.turn);
+    // A consent given after ANOTHER plan was shown in between belongs to that plan, not to this earlier preview.
+    const superseded = everyPreview.some((other) => other !== preview && other.turn > preview.turn && other.turn < decided.turn);
     return (!classifyPresentation && !hasTable(turns.assistant(preview.turn))) ||
-      !isYes(turns.user(preview.turn + 1)) || start.turn < preview.turn + 1;
+      !isYes(decided.text) || superseded || start.turn < preview.turn + 1;
   }).map(({ start, toolName }) => `ход ${start.turn} ${toolName}`);
 
   return [
@@ -243,6 +247,19 @@ export function turnTexts(conversation = []) {
     .map((message) => message.content ?? '').join('\n');
   return { user: (number) => text('user', number), assistant: (number) => text('assistant', number) };
 }
+
+/**
+ * The user's last message after the preview's turn up to and including the apply's turn: the answer that actually decided the apply.
+ * Clarifying questions between the preview and the confirmation do not matter; only this last message must be the consent.
+ */
+export function decidingUser(turns, previewTurn, startTurn) {
+  for (let turn = startTurn; turn > previewTurn; turn--) {
+    const text = turns.user(turn);
+    if (text) return { text, turn };
+  }
+  return { text: '', turn: 0 };
+}
+export const decidingUserText = (turns, previewTurn, startTurn) => decidingUser(turns, previewTurn, startTurn).text;
 
 /** True when the user's message is a plain yes (a confirmation of the plan shown in the previous turn). */
 export const isYes = (text) => CONFIRMATION.test(text ?? '') && !/(?:^|\s)не\s/iu.test(text ?? '');

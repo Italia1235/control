@@ -1,0 +1,68 @@
+<html>
+<head>
+    <title>$titleHtml</title>
+    <meta name="decorator" content="atl.admin">
+    <meta name="admin.active.section" content="admin_plugins_menu/control-admin-section">
+    <meta name="admin.active.tab" content="control-drafts-link">
+    $webResourceManager.requireResourcesForContext("control")
+</head>
+<body>
+<div id="control-drafts">
+    <h2>$titleHtml</h2>
+    #if ($failed)
+        <div class="aui-message aui-message-error" role="alert"><p>$failureHtml</p></div>
+    #end
+    <p>$descriptionHtml</p>
+
+    <h3>$collectionHtml
+        #if ($enabled)
+            <span class="aui-lozenge aui-lozenge-success aui-lozenge-subtle">$onHtml</span>
+        #else
+            <span class="aui-lozenge aui-lozenge-subtle">$offHtml</span>
+        #end
+    </h3>
+    <p><strong>$recordsHtml</strong> &middot; $retentionHtml</p>
+    <form class="aui top-label" method="post" action="$actionHtml">
+        <input type="hidden" name="$tokenNameHtml" value="$tokenHtml">
+        #if ($enabled)
+            <button type="submit" class="aui-button" name="action" value="disable">$disableHtml</button>
+        #else
+            <button type="submit" class="aui-button" name="action" value="enable">$enableHtml</button>
+        #end
+    </form>
+
+    <h3>$periodHtml</h3>
+    <p>$datesHtml</p>
+    <form class="aui top-label" method="post" action="$actionHtml">
+        <input type="hidden" name="$tokenNameHtml" value="$tokenHtml">
+        <div class="aui-group">
+            <div class="aui-item field-group">
+                <label for="drafts-from">$fromHtml</label>
+                <input type="date" class="text medium-field" id="drafts-from" name="from" value="$firstDate" required>
+            </div>
+            <div class="aui-item field-group">
+                <label for="drafts-to">$toHtml</label>
+                <input type="date" class="text medium-field" id="drafts-to" name="to" value="$lastDate" required>
+            </div>
+        </div>
+        <p>$formatHtml</p>
+        <div class="aui-message aui-message-warning"><p>$warningHtml</p></div>
+        <div class="buttons-container">
+            <button type="submit" class="aui-button aui-button-primary" name="action" value="export">$exportHtml</button>
+        </div>
+    </form>
+
+    <h3>$clearTitleHtml</h3>
+    <form class="aui top-label" method="post" action="$actionHtml" autocomplete="off">
+        <input type="hidden" name="$tokenNameHtml" value="$tokenHtml">
+        <label for="drafts-confirm">
+            <input type="checkbox" name="confirm" id="drafts-confirm" value="yes" required>
+            $confirmHtml
+        </label>
+        <div class="buttons-container">
+            <button type="submit" class="aui-button aui-button-danger" name="action" value="clear">$clearHtml</button>
+        </div>
+    </form>
+</div>
+</body>
+</html>

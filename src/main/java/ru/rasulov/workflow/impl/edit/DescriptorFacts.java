@@ -21,6 +21,10 @@ import java.util.regex.Pattern;
 public final class DescriptorFacts {
 
     static final String STATUS_META = "jira.status.id";
+    static final String EDIT_ALLOWED_META = "jira.issue.editable";
+    static final String PERMISSION_META_PREFIX = "jira.permission.";
+    static final java.util.Set<String> PROTECTED_STEP_PROPERTIES = java.util.Set.of(
+            STATUS_META, "jira.updated.date", "jira.update.author.name", "jira.update.author.key");
     static final String SCREEN_META = "jira.fieldscreen.id";
     /** The {@code view} of an action whose transition shows a screen: without it Jira does not open the screen. */
     static final String SCREEN_VIEW = "fieldscreen";
@@ -98,6 +102,17 @@ public final class DescriptorFacts {
     static String statusId(StepDescriptor step) {
         Map<String, String> meta = meta(step);
         return meta == null ? null : meta.get(STATUS_META);
+    }
+
+    static boolean isProtectedStepProperty(String key) {
+        return key != null && PROTECTED_STEP_PROPERTIES.contains(key);
+    }
+
+    static String stepPropertyKind(String key) {
+        if (isProtectedStepProperty(key)) return "SYSTEM";
+        if (EDIT_ALLOWED_META.equals(key)) return "EDIT_LOCK";
+        if (key != null && key.startsWith(PERMISSION_META_PREFIX)) return "PERMISSION";
+        return "OTHER";
     }
 
     static StepDescriptor step(WorkflowDescriptor d, int id) {

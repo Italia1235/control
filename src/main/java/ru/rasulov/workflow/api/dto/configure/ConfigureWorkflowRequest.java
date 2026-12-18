@@ -40,7 +40,17 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
             String at=path.isEmpty()?entry.getKey():path+"."+entry.getKey();
             if(entry.getValue().isNull() && List.of("create","existing","changes","newScreens","transitionRules","screen","removeValidators","removeRequiredFields","removeConditions","removePostFunctions","addValidators","addConditions","addPostFunctions","parameters","rules").contains(entry.getKey()))
                 throw new InvalidRequestException("Block '"+entry.getKey()+"' cannot be null; omit it instead (request path: "+at+").");
-            if(entry.getKey().equals("addConditions") && !entry.getValue().isObject())
+            if (entry.getKey().equals("conditionTree")) {
+                if (entry.getValue().isNull()) throw new InvalidRequestException("Block 'conditionTree' cannot be null; omit it instead (request path: " + at + ").");
+                if (!entry.getValue().isObject())
+                    throw new InvalidRequestException("Block 'conditionTree' must be an object with nodes, not " + entry.getValue().getNodeType().name().toLowerCase() + " (request path: " + at + ").");
+            }
+            if (at.endsWith(".conditionTree.nodes")) {
+                if (entry.getValue().isNull()) throw new InvalidRequestException("Block 'nodes' cannot be null; omit it instead (request path: " + at + ").");
+                if (!entry.getValue().isArray())
+                    throw new InvalidRequestException("Block 'nodes' must be an array, not " + entry.getValue().getNodeType().name().toLowerCase() + " (request path: " + at + ").");
+            }
+            if (entry.getKey().equals("addConditions") && !entry.getValue().isObject())
                 throw new InvalidRequestException("Block 'addConditions' must be an object with operator and rules, not "+entry.getValue().getNodeType().name().toLowerCase()+" (request path: "+at+").");
             if(List.of("removeValidators","removeRequiredFields","removeConditions","removePostFunctions","addValidators","addPostFunctions","rules").contains(entry.getKey()) && !entry.getValue().isArray() && !entry.getValue().isNull())
                 throw new InvalidRequestException("Block '"+entry.getKey()+"' must be an array, not "+entry.getValue().getNodeType().name().toLowerCase()+" (request path: "+at+").");
@@ -54,29 +64,10 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
         else if(value.isArray()) for(int i=0;i<value.size();i++) {
             JsonNode item=value.get(i);
             if(item.isNull()) throw new InvalidRequestException("Arrays cannot contain null entries (request path: "+path+"["+i+"]).");
-            if (path.endsWith(".addConditions.rules")) {
-                String template = item.path("template").textValue();
-                if ("only_reporter".equals(template) || "only_assignee".equals(template) || "hide_transition".equals(template)) {
-                    JsonNode parameters = item.path("parameters");
-                    if (!parameters.isObject() || !parameters.isEmpty()) {
-                        throw new InvalidRequestException(template + " requires empty parameters {} (request path: "
-                                + path + "[" + i + "].parameters).");
-                    }
-                } else if ("users".equals(template) || "user_in_fields".equals(template)) {
-                    String listKey = "users".equals(template) ? "userKeys" : "fieldIds";
-                    JsonNode parameters = item.path("parameters");
-                    String at = path + "[" + i + "].parameters";
-                    if (!parameters.isObject()) throw new InvalidRequestException(at + " must be an object.");
-                    parameters.fields().forEachRemaining(entry -> {
-                        if (listKey.equals(entry.getKey())) {
-                            if (!entry.getValue().isArray()) throw new InvalidRequestException(at + "." + listKey + " must be an array of strings.");
-                            for (JsonNode id : entry.getValue()) if (!id.isTextual())
-                                throw new InvalidRequestException(at + "." + listKey + " must contain only strings.");
-                        } else if (!"invert".equals(entry.getKey()) || !entry.getValue().isBoolean()) {
-                            throw new InvalidRequestException(at + " accepts only " + listKey + " and optional boolean invert.");
-                        }
-                    });
-                }
+            if (path.endsWith(".addConditions.rules")) checkConditionRule(item, path + "[" + i + "]");
+            if (path.endsWith(".conditionTree.nodes")) {
+                checkTreeNode(item, path + "[" + i + "]");
+                if (item.path("template").isTextual()) checkConditionRule(item, path + "[" + i + "]");
             }
             if (path.endsWith(".removeValidators")) {
                 String at = path + "[" + i + "]";
@@ -118,8 +109,17 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
                 if (parameters != null) {
                     if (!parameters.isObject()) throw new InvalidRequestException(at + ".parameters must be an object.");
                     parameters.fields().forEachRemaining(entry -> {
-                        if (!List.of("fieldId", "value").contains(entry.getKey()) || !entry.getValue().isTextual())
-                            throw new InvalidRequestException(at + ".parameters accepts only text fieldId and text value.");
+                        String key = entry.getKey();
+                        JsonNode node = entry.getValue();
+                        boolean valid = switch (key) {
+                            case "fieldId", "value", "expectedFingerprint" -> node.isTextual();
+                            case "fromActionId", "position" -> node.isIntegralNumber() && node.canConvertToInt();
+                            case "argOverrides" -> node.isArray() && java.util.stream.StreamSupport.stream(
+                                    java.util.Spliterators.spliteratorUnknownSize(node.elements(), 0), false).allMatch(
+                                    o -> o.isObject() && o.size() == 2 && o.path("key").isTextual() && o.path("value").isTextual());
+                            default -> false;
+                        };
+                        if (!valid) throw new InvalidRequestException(at + ".parameters accepts only text fieldId, value and expectedFingerprint, integer fromActionId and position, and argOverrides, an array of objects with exactly the text keys key and value.");
                     });
                 }
             }
@@ -127,6 +127,10 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
                 JsonNode status = item.get("newStatus");
                 if (item.has("statusId") && (!item.get("statusId").isTextual() || item.get("statusId").textValue().isBlank()))
                     throw new InvalidRequestException("statusId must be nonblank text.");
+                if (item.has("propertyKey") && !item.get("propertyKey").isTextual())
+                    throw new InvalidRequestException("propertyKey must be text (request path: " + path + "[" + i + "].propertyKey).");
+                if (item.has("propertyValue") && !item.get("propertyValue").isTextual())
+                    throw new InvalidRequestException("propertyValue must be text (request path: " + path + "[" + i + "].propertyValue).");
                 if (status != null) {
                     if (!"ADD_STATUS".equals(item.path("op").asText()) || item.has("statusId") || !status.isObject())
                         throw new InvalidRequestException("ADD_STATUS requires exactly one of statusId or newStatus; newStatus is forbidden for other operations.");
@@ -142,6 +146,111 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
             }
             checkBlocks(item,path+"["+i+"]");
         }
+    }
+    /** The parameters of one condition rule as far as their types decide which template they can belong to; the rest is checked by the planner. */
+    private static void checkConditionRule(JsonNode item, String itemPath) {
+        String template = item.path("template").textValue();
+        if ("only_reporter".equals(template) || "only_assignee".equals(template) || "hide_transition".equals(template)) {
+            JsonNode parameters = item.path("parameters");
+            if (!parameters.isObject() || !parameters.isEmpty()) {
+                throw new InvalidRequestException(template + " requires empty parameters {} (request path: "
+                        + itemPath + ".parameters).");
+            }
+        } else if ("previous_status".equals(template)) {
+            JsonNode parameters = item.path("parameters");
+            String at = itemPath + ".parameters";
+            if (!parameters.isObject()) throw new InvalidRequestException(at + " must be an object.");
+            parameters.fields().forEachRemaining(entry -> {
+                String key = entry.getKey();
+                JsonNode node = entry.getValue();
+                if ("statusId".equals(key) || "mode".equals(key)) {
+                    if (!node.isTextual()) throw new InvalidRequestException(at + "." + key + " must be text.");
+                } else if ("invert".equals(key)) {
+                    if (!node.isBoolean()) throw new InvalidRequestException(at + ".invert must be a boolean.");
+                } else {
+                    throw new InvalidRequestException(at + " accepts only statusId, mode and optional boolean invert, not '" + key + "'.");
+                }
+            });
+        } else if ("group".equals(template) || "project_role".equals(template)) {
+            JsonNode parameters = item.path("parameters");
+            String at = itemPath + ".parameters";
+            if (!parameters.isObject()) throw new InvalidRequestException(at + " must be an object.");
+            parameters.fields().forEachRemaining(entry -> {
+                String key = entry.getKey();
+                JsonNode node = entry.getValue();
+                if (node.isNull()) throw new InvalidRequestException(at + "." + key + " cannot be null; omit it instead.");
+                if ("group".equals(key)) {
+                    if (!node.isTextual()) throw new InvalidRequestException(at + ".group must be text.");
+                } else if ("roles".equals(key)) {
+                    if (!node.isArray()) throw new InvalidRequestException(at + ".roles must be an array of role names or role IDs.");
+                    for (int i = 0; i < node.size(); i++) {
+                        JsonNode role = node.get(i);
+                        if (!(role.isTextual() || role.isIntegralNumber() && role.canConvertToLong()))
+                            throw new InvalidRequestException(at + ".roles[" + i + "] must be a role name (text) or a role ID (integer).");
+                    }
+                } else if ("invert".equals(key)) {
+                    if (!node.isBoolean()) throw new InvalidRequestException(at + ".invert must be a boolean (true or false), not " + node.getNodeType().name().toLowerCase() + ".");
+                }
+            });
+        } else if ("users".equals(template) || "user_in_fields".equals(template)) {
+            String listKey = "users".equals(template) ? "userKeys" : "fieldIds";
+            JsonNode parameters = item.path("parameters");
+            String at = itemPath + ".parameters";
+            if (!parameters.isObject()) throw new InvalidRequestException(at + " must be an object.");
+            parameters.fields().forEachRemaining(entry -> {
+                if (listKey.equals(entry.getKey())) {
+                    if (!entry.getValue().isArray()) throw new InvalidRequestException(at + "." + listKey + " must be an array of strings.");
+                    for (JsonNode id : entry.getValue()) if (!id.isTextual())
+                        throw new InvalidRequestException(at + "." + listKey + " must contain only strings.");
+                } else if (!"invert".equals(entry.getKey()) || !entry.getValue().isBoolean()) {
+                    throw new InvalidRequestException(at + " accepts only " + listKey + " and optional boolean invert.");
+                }
+            });
+        }
+    }
+
+    /**
+     * The types of one row of a {@code conditionTree}, checked before any conversion so that a string where a number belongs or a null is
+     * named by its request path; unknown keys are named by the conversion that follows, and the meaning of the rows is the planner's.
+     */
+    private static void checkTreeNode(JsonNode item, String at) {
+        if (!item.isObject()) throw new InvalidRequestException("conditionTree.nodes entries must be objects {parent, kind, ...} (request path: " + at + ").");
+        item.fields().forEachRemaining(entry -> {
+            String key = entry.getKey();
+            JsonNode node = entry.getValue();
+            String here = at + "." + key;
+            if (node.isNull()) throw new InvalidRequestException("conditionTree row field '" + key + "' cannot be null; omit it instead (request path: " + here + ").");
+            switch (key) {
+                case "parent" -> {
+                    if (!(node.isIntegralNumber() && node.canConvertToInt()))
+                        throw new InvalidRequestException("conditionTree row parent must be an integer, the row number of the parent (request path: " + here + ").");
+                }
+                case "kind", "operator", "template" -> {
+                    if (!node.isTextual()) throw new InvalidRequestException("conditionTree row " + key + " must be text (request path: " + here + ").");
+                }
+                case "parameters" -> {
+                    if (!node.isObject()) throw new InvalidRequestException("conditionTree row parameters must be an object (request path: " + here + ").");
+                }
+                case "source" -> {
+                    if (!node.isObject()) throw new InvalidRequestException("conditionTree row source must be an object {path, expectedFingerprint} (request path: " + here + ").");
+                    JsonNode path = node.get("path"), fingerprint = node.get("expectedFingerprint");
+                    if (node.has("path") && !path.isArray())
+                        throw new InvalidRequestException("conditionTree row source.path must be an array of integers (request path: " + here + ".path).");
+                    if (path != null) for (int index = 0; index < path.size(); index++) {
+                        JsonNode element = path.get(index);
+                        if (!(element.isIntegralNumber() && element.canConvertToInt()))
+                            throw new InvalidRequestException("conditionTree row source.path must contain only integers (request path: " + here + ".path[" + index + "]).");
+                    }
+                    if (fingerprint != null && !fingerprint.isTextual())
+                        throw new InvalidRequestException("conditionTree row source.expectedFingerprint must be text (request path: " + here + ".expectedFingerprint).");
+                    node.fields().forEachRemaining(field -> {
+                        if (field.getValue().isNull())
+                            throw new InvalidRequestException("conditionTree row source field '" + field.getKey() + "' cannot be null; omit it instead (request path: " + here + "." + field.getKey() + ").");
+                    });
+                }
+                default -> { }
+            }
+        });
     }
     private static <T> T child(JsonNode value,String key,Class<T> type) { return value.has(key)?RequestBodies.parse(value.get(key).toString(),type,key):null; }
     private static <T> List<T> array(JsonNode value,String key,Class<T[]> type) { return value.has(key)?Arrays.asList(RequestBodies.parse(value.get(key).toString(),type,key)):null; }
@@ -160,7 +269,15 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
     public record TransitionRule(@JsonProperty String transitionKey, @JsonProperty Integer actionId, @JsonProperty ScreenChoice screen,
             @JsonProperty List<RemoveValidator> removeValidators, @JsonProperty List<String> removeRequiredFields,
             @JsonProperty List<RemoveCondition> removeConditions, @JsonProperty List<RemovePostFunction> removePostFunctions,
-            @JsonProperty List<Validator> addValidators, @JsonProperty Conditions addConditions, @JsonProperty List<PostFunction> addPostFunctions) {
+            @JsonProperty List<Validator> addValidators, @JsonProperty Conditions addConditions, @JsonProperty List<PostFunction> addPostFunctions,
+            @JsonProperty ConditionTree conditionTree) {
+        /** A rule without a condition tree: the flat {@code addConditions} and the removals only. */
+        public TransitionRule(String transitionKey, Integer actionId, ScreenChoice screen, List<RemoveValidator> removeValidators,
+                List<String> removeRequiredFields, List<RemoveCondition> removeConditions, List<RemovePostFunction> removePostFunctions,
+                List<Validator> addValidators, Conditions addConditions, List<PostFunction> addPostFunctions) {
+            this(transitionKey, actionId, screen, removeValidators, removeRequiredFields, removeConditions, removePostFunctions,
+                    addValidators, addConditions, addPostFunctions, null);
+        }
         public TransitionRule {
             if (removeValidators != null) removeValidators = ru.rasulov.common.api.dto.Immutables.listOf(removeValidators);
             if (removeRequiredFields != null) removeRequiredFields = ru.rasulov.common.api.dto.Immutables.listOf(removeRequiredFields);
@@ -169,6 +286,26 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
             if (addValidators != null) addValidators = ru.rasulov.common.api.dto.Immutables.listOf(addValidators);
             if (addPostFunctions != null) addPostFunctions = ru.rasulov.common.api.dto.Immutables.listOf(addPostFunctions);
         }
+    }
+    /**
+     * The target condition tree of one transition as flat rows in depth-first order, parent before its children. Row numbers
+     * count from 1; {@code parent} is the number of the parent row, 0 only for the first row, which is the root.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ConditionTree(@JsonProperty List<TreeNode> nodes) {
+        public ConditionTree { if (nodes != null) nodes = ru.rasulov.common.api.dto.Immutables.listOf(nodes); }
+    }
+    /**
+     * One row: {@code GROUP} (operator, and source when it expands an existing group), {@code KEEP} (source only: an existing leaf or
+     * whole subtree, unchanged) or {@code LEAF} (template and parameters as in addConditions.rules).
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TreeNode(@JsonProperty Integer parent, @JsonProperty String kind, @JsonProperty String operator,
+            @JsonProperty TreeSource source, @JsonProperty String template, @JsonProperty Parameters parameters) { }
+    /** An existing node of the transition's condition tree exactly as get_workflow_conditions read it: its path and its fingerprint. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TreeSource(@JsonProperty List<Integer> path, @JsonProperty String expectedFingerprint) {
+        public TreeSource { if (path != null) path = ru.rasulov.common.api.dto.Immutables.listOf(path); }
     }
     /** Addresses one validator of a transition as read by {@code get_workflow_validators}: its position and its fingerprint. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -181,11 +318,22 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
     public record RemoveCondition(@JsonProperty List<Integer> path, @JsonProperty String expectedFingerprint) {
         public RemoveCondition { if (path != null) path = ru.rasulov.common.api.dto.Immutables.listOf(path); }
     }
-    /** {@code update_issue_field} takes fieldId and value; the two assign templates take no parameters. */
+    /**
+     * {@code update_issue_field} takes fieldId and value; the two assign templates take no parameters; {@code copy_existing} takes
+     * fromActionId, position and expectedFingerprint (as get_workflow_postfunctions returns them for the source) and optional argOverrides.
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record PostFunction(@JsonProperty String template, @JsonProperty PostFunctionParameters parameters) { }
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record PostFunctionParameters(@JsonProperty String fieldId, @JsonProperty String value) { }
+    public record PostFunctionParameters(@JsonProperty String fieldId, @JsonProperty String value, @JsonProperty Integer fromActionId,
+            @JsonProperty Integer position, @JsonProperty String expectedFingerprint, @JsonProperty List<ArgOverride> argOverrides) {
+        public PostFunctionParameters {
+            if (argOverrides != null) argOverrides = ru.rasulov.common.api.dto.Immutables.listOf(argOverrides);
+        }
+    }
+    /** A new text value for the argument {@code key} that the copied post-function already has. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ArgOverride(@JsonProperty String key, @JsonProperty String value) { }
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Validator(@JsonProperty String template, @JsonProperty Parameters parameters) { }
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -195,7 +343,8 @@ public record ConfigureWorkflowRequest(@JsonProperty Boolean dryRun, @JsonProper
     }
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Parameters(@JsonProperty List<String> fieldIds, @JsonProperty String group, @JsonProperty List<String> roles,
-                             @JsonProperty Boolean invert, @JsonProperty List<String> userKeys) {
+                             @JsonProperty Boolean invert, @JsonProperty List<String> userKeys,
+                             @JsonProperty String statusId, @JsonProperty String mode) {
         public Parameters {
             if (fieldIds != null) fieldIds = ru.rasulov.common.api.dto.Immutables.listOf(fieldIds);
             if (roles != null) roles = ru.rasulov.common.api.dto.Immutables.listOf(roles);

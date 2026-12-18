@@ -12,6 +12,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,6 +61,28 @@ final class DraftVerifier {
             "true", "false", "null");
     private static final Set<String> READONLY_WRITE_KINDS = Set.of("script_field", "condition", "validator");
     private static final Set<String> FOREIGN_BINDING_KINDS = Set.of("scheduled_job", "console");
+    private static final Map<String, List<String>> WORKFLOW_BINDINGS = Map.of(
+            "post_function", List.of("issue", "transientVars", "log"),
+            "validator", List.of("issue", "originalIssue", "transientVars", "log"),
+            "condition", List.of("issue", "transientVars", "passesCondition", "log"));
+    private static final Map<String, String> WORKFLOW_CONTRACT_CARDS = Map.of(
+            "post_function", "contract.post-function",
+            "validator", "contract.validator",
+            "condition", "contract.condition");
+    private static final Set<String> GROOVY_IMPLICIT_NAMES = Set.of("binding", "this", "super", "it", "owner", "delegate");
+    private static final Set<String> GROOVY_KEYWORDS = Set.of("as", "assert", "break", "case", "catch", "class",
+            "const", "continue", "def", "default", "do", "else", "enum", "extends", "false", "final", "finally", "for",
+            "goto", "if", "implements", "import", "in", "instanceof", "interface", "new", "null", "package", "return",
+            "static", "switch", "throw", "throws", "trait", "true", "try", "var", "while", "void", "int", "long",
+            "boolean", "char", "byte", "short", "float", "double", "public", "private", "protected", "abstract",
+            "native", "synchronized", "transient", "volatile", "strictfp");
+    private static final Set<String> PACKAGE_ROOTS = Set.of("java", "javax", "groovy", "groovyx", "com", "org", "net", "io", "ru");
+    private static final Set<String> BLOCK_KEYWORDS = Set.of("else", "try", "finally", "do");
+    private static final Set<String> HEADER_PAREN_KEYWORDS = Set.of("if", "while", "for", "switch", "catch", "synchronized");
+    private static final int MAX_UNKNOWN_NAMES = 10;
+    private static final Set<String> OPTIONS_OR_CONFIG_MARKERS = Set.of("optionsManager", "getOptionsManager",
+            "OptionsManager", "getRelevantConfig", "FieldConfig", "fieldConfigSchemeManager",
+            "getFieldConfigSchemeManager", "getConfigurationSchemes");
 
     public record Finding(
             @JsonProperty("ruleId") String ruleId,
@@ -198,6 +221,9 @@ final class DraftVerifier {
             checkSelfUpdateOrTransition(ctx, errors);
             checkSetAfterSave(ctx, warnings);
         }
+        if (WORKFLOW_BINDINGS.containsKey(kind)) {
+            checkUnknownBinding(ctx, errors);
+        }
         if ("behaviour".equals(kind)) {
             checkIssueWriteInBehaviour(ctx, errors);
             checkPriorityToStringComparison(ctx, warnings);
@@ -216,6 +242,8 @@ final class DraftVerifier {
         checkCommentsInSource(scan.hasComments(), errors);
         checkStdoutPrint(ctx, errors, warnings);
         checkSetLabelsBulkMethod(ctx, warnings);
+        checkPreferHapi(ctx, errors, warnings);
+        checkLoopNotEach(ctx, warnings);
 
         return new Result(STATUS_CHECKED, List.copyOf(errors), List.copyOf(warnings), List.copyOf(questions), notCheckable);
     }
@@ -2146,7 +2174,7 @@ final class DraftVerifier {
                     totalFound++;
                     if (totalFound <= MAX_LITERAL_JIRA_IDS) {
                         questions.add(Finding.of("LITERAL_JIRA_ID",
-                                "Укажи фактический источник литерального Jira ID (прочитано инструментом или задано пользователем) либо вынеси его в явный параметр."));
+                                "Укажи фактический источник литерального Jira ID (прочитано инструментом или задано пользователем); у inline-скрипта нет параметров, поэтому объяви ID именованной константой в начале скрипта."));
                     }
                 }
                 continue;
@@ -2157,7 +2185,7 @@ final class DraftVerifier {
                     totalFound++;
                     if (totalFound <= MAX_LITERAL_JIRA_IDS) {
                         questions.add(Finding.of("LITERAL_JIRA_ID",
-                                "Укажи фактический источник литерального optionId (прочитано инструментом или задано пользователем) либо вынеси его в явный параметр."));
+                                "Укажи фактический источник литерального optionId (прочитано инструментом или задано пользователем); у inline-скрипта нет параметров, поэтому объяви ID именованной константой в начале скрипта."));
                     }
                 }
             }
@@ -2169,7 +2197,7 @@ final class DraftVerifier {
                     totalFound++;
                     if (totalFound <= MAX_LITERAL_JIRA_IDS) {
                         questions.add(Finding.of("LITERAL_JIRA_ID",
-                                "Укажи фактический источник литерального ID custom field (прочитано инструментом или задано пользователем) либо вынеси его в явный параметр."));
+                                "Укажи фактический источник литерального ID custom field (прочитано инструментом или задано пользователем); у inline-скрипта нет параметров, поэтому объяви ID именованной константой в начале скрипта."));
                     }
                 }
             }
@@ -2447,5 +2475,285 @@ final class DraftVerifier {
                 }
             }
         }
+    }
+
+    // =========================================================================
+    // Rule 19: follow simple local aliases, not arbitrary objects with similarly named methods.
+    private enum Api { ACCESSOR, AUTH, SEARCH, ISSUES, FIELDS, FIELD, OPTIONS, OPTION_LIST, OPTION, ISSUE,
+        ISSUE_SERVICE, COMMENTS, WATCHERS, LINKS, USERS, PERMISSIONS, GROUPS }
+
+    private static final String FQCN_ISSUE_SERVICE = "com.atlassian.jira.bc.issue.IssueService";
+    private static final String HINT_CREATE = "создание: Issues.create(projectKey, typeName) { ... } / parent.createSubTask(typeName) { ... }";
+
+    /** HAPI replacement for a Jira API call that the HAPI boundary matrix documents, or null. */
+    private static String hapiHint(Api api, String method) {
+        return switch (api) {
+            case ISSUE_SERVICE -> switch (method) {
+                case "getIssue" -> "чтение задачи: Issues.getByKey(key) / Issues.getById(id)";
+                case "validateAssign", "assign" -> "назначение: issue.update { setAssignee(user) } (в post-function — issue.set)";
+                case "validateUpdate", "update" -> "правка: issue.update { ... } (в post-function — issue.set)";
+                case "validateTransition", "transition" -> "переход: issue.transition('Name') { ... }";
+                case "validateCreate", "validateSubTaskCreate", "create" -> HINT_CREATE;
+                default -> null;
+            };
+            case ISSUES -> method.equals("createIssueObject") ? HINT_CREATE : null;
+            case COMMENTS -> method.equals("create") ? "комментарий: issue.addComment(body)" : null;
+            case WATCHERS -> method.equals("startWatching") || method.equals("stopWatching")
+                    ? "наблюдатели: issue.addWatcher(login) / issue.removeWatcher(login)" : null;
+            case LINKS -> method.equals("createIssueLink") || method.equals("removeIssueLink")
+                    ? "связи: source.link('link type', target) / source.unlink(...)" : null;
+            case USERS -> method.equals("getUserByName") ? "пользователь: Users.getByName(login)" : null;
+            case PERMISSIONS -> method.equals("hasPermission") ? "права: user.hasPermission(key, issue)" : null;
+            case GROUPS -> method.equals("isUserInGroup") ? "группа: user.isMemberOfGroup(name)" : null;
+            default -> null;
+        };
+    }
+
+    private static VarKey localKey(Context ctx, int i) {
+        String name = ctx.tokens.get(i).text();
+        return new VarKey(resolveDeclBlock(ctx, i, name), name);
+    }
+
+    private static boolean knownOptionPredicate(Context ctx, int start, int end) {
+        for (int i = start; i + 2 < end; i++) {
+            if (ctx.tokens.get(i).isIdent("optionId") && ctx.tokens.get(i + 1).isOp("==")
+                    && (ctx.tokens.get(i + 2).kind() == Kind.NUMBER || ctx.tokens.get(i + 2).kind() == Kind.IDENT)) return true;
+        }
+        return false;
+    }
+
+    private static void checkPreferHapi(Context ctx, List<Finding> errors, List<Finding> warnings) {
+        List<Token> tokens = ctx.tokens;
+        int n = tokens.size();
+        Map<VarKey, Api> aliases = new HashMap<>();
+        Set<VarKey> reads = new HashSet<>();
+        Set<String> hints = new LinkedHashSet<>();
+        boolean loggedInUser = false, search = false, directRead = false, optionWrite = false;
+        boolean updateIssue = false, updateValue = false, customFieldManager = false, optionsOrConfig = false;
+        for (int i = 0; i < n; i++) {
+            Token t = tokens.get(i);
+            if (t.kind() != Kind.IDENT) continue;
+            if (OPTIONS_OR_CONFIG_MARKERS.contains(t.text())) optionsOrConfig = true;
+            if (ctx.isDot(i - 1)) continue;
+            if (i + 1 < n && tokens.get(i + 1).isOp("=") && !aliases.isEmpty()) aliases.remove(localKey(ctx, i));
+            int end = ctx.matchClassRef(i, FQCN_COMPONENT_ACCESSOR, false);
+            Api api = end > 0 ? Api.ACCESSOR : aliases.isEmpty() ? null : aliases.get(localKey(ctx, i));
+            if (end < 0) end = i + 1;
+            if (api == null && i > 0 && ctx.isStatementStart(i - 1)) {
+                api = switch (tokens.get(i - 1).text()) {
+                    case "SearchService" -> Api.SEARCH;
+                    case "IssueService" -> Api.ISSUE_SERVICE;
+                    case "CustomField" -> Api.FIELD;
+                    default -> null;
+                };
+                if (api != null) aliases.put(localKey(ctx, i), api);
+            }
+            if (api == null) continue;
+            VarKey target = i >= 2 && tokens.get(i - 1).isOp("=") && tokens.get(i - 2).kind() == Kind.IDENT
+                    && !ctx.isDot(i - 3) && ctx.isShadowed(i - 2, tokens.get(i - 2).text()) ? localKey(ctx, i - 2) : null;
+            while (api != null && end + 1 < n && ctx.isDot(end)) {
+                int method = end + 1;
+                String name = tokens.get(method).text();
+                boolean call = ctx.isCallSite(method);
+                end = call ? ctx.callEnd(method) : method + 1;
+                if (end < 0) break;
+                if (api == Api.ACCESSOR) {
+                    api = switch (name) {
+                        case "jiraAuthenticationContext", "getJiraAuthenticationContext" -> Api.AUTH;
+                        case "issueManager", "getIssueManager" -> Api.ISSUES;
+                        case "customFieldManager", "getCustomFieldManager" -> Api.FIELDS;
+                        case "optionsManager", "getOptionsManager" -> Api.OPTIONS;
+                        case "searchService", "getSearchService" -> Api.SEARCH;
+                        case "issueService", "getIssueService" -> Api.ISSUE_SERVICE;
+                        case "commentManager", "getCommentManager" -> Api.COMMENTS;
+                        case "watcherManager", "getWatcherManager" -> Api.WATCHERS;
+                        case "issueLinkManager", "getIssueLinkManager" -> Api.LINKS;
+                        case "userManager", "getUserManager" -> Api.USERS;
+                        case "permissionManager", "getPermissionManager" -> Api.PERMISSIONS;
+                        case "groupManager", "getGroupManager" -> Api.GROUPS;
+                        case "getComponent", "getComponentOfType" -> !call || method + 2 >= end ? null
+                                : ctx.matchClassRef(method + 2, "com.atlassian.jira.bc.issue.search.SearchService", true) > 0
+                                ? Api.SEARCH
+                                : ctx.matchClassRef(method + 2, FQCN_ISSUE_SERVICE, true) > 0 ? Api.ISSUE_SERVICE : null;
+                        default -> null;
+                    };
+                    customFieldManager |= api == Api.FIELDS;
+                    continue;
+                }
+                if (api == Api.AUTH && (name.equals("loggedInUser") || name.equals("user")
+                        || call && (name.equals("getLoggedInUser") || name.equals("getUser")))) loggedInUser = true;
+                if (api == Api.ISSUE && name.startsWith("set")) reads.remove(localKey(ctx, i));
+                if (!call) { api = null; break; }
+                String hint = hapiHint(api, name);
+                if (hint != null) { hints.add(hint); api = null; break; }
+                if (api == Api.SEARCH && name.equals("search")) search = true;
+                if (api == Api.ISSUES && name.equals("updateIssue")) {
+                    updateIssue = true;
+                    for (int j = method + 2; j < end - 1; j++) {
+                        if (tokens.get(j).kind() == Kind.IDENT) reads.remove(localKey(ctx, j));
+                    }
+                }
+                if (api == Api.FIELD && name.equals("updateValue")) updateValue = true;
+                if (api == Api.ISSUES && (name.equals("getIssueObject") || name.equals("getIssueByCurrentKey")
+                        || name.equals("getIssueByKeyIgnoreCase") || name.equals("getIssueByKey"))) {
+                    if (target != null && !ctx.isDot(end)) reads.add(target);
+                    else if (!ctx.isDot(end) || end + 1 >= n || !tokens.get(end + 1).text().startsWith("set")) directRead = true;
+                    api = Api.ISSUE;
+                } else if (api == Api.FIELDS && name.startsWith("getCustomFieldObject")) api = Api.FIELD;
+                else if (api == Api.OPTIONS && name.equals("getOptions")) api = Api.OPTION_LIST;
+                else if (api == Api.OPTIONS && name.equals("findByOptionId")
+                        || api == Api.OPTION_LIST && name.equals("find") && knownOptionPredicate(ctx, method + 2, end)) {
+                    api = Api.OPTION;
+                } else api = null;
+            }
+            if (api == Api.OPTION && ctx.enclosingCall[i] >= 0
+                    && tokens.get(ctx.enclosingCall[i]).isIdent("setCustomFieldValue")) optionWrite = true;
+            if (target != null && api != null && end >= 0 && (end == n || tokens.get(end).isBoundary()
+                    || tokens.get(end).isDelim("}"))) aliases.put(target, api);
+        }
+        String fixCard = ctx.cardAvailable.test(FIX_HAPI_BOUNDARY) ? FIX_HAPI_BOUNDARY : null;
+        if (loggedInUser) errors.add(Finding.withFix("PREFER_HAPI", "Вместо jiraAuthenticationContext используй Users.loggedInUser.", fixCard));
+        if (search) errors.add(Finding.withFix("PREFER_HAPI", "Вместо SearchService.search используй Issues.search(jql).", fixCard));
+        if (directRead || !reads.isEmpty()) errors.add(Finding.withFix("PREFER_HAPI",
+                "Для чтения задачи используй Issues.getByKey(key) или Issues.getById(id).", fixCard));
+        if (!hints.isEmpty()) errors.add(Finding.withFix("PREFER_HAPI",
+                "Для этих операций есть HAPI, перепиши на нём: " + String.join("; ", hints)
+                + ". ComponentAccessor, IssueService и менеджеры Jira — только для операций без HAPI.", fixCard));
+        if (optionWrite) errors.add(Finding.withFix("PREFER_HAPI",
+                "Для записи известного optionId не нужен OptionsManager: setCustomFieldValue(id) { set(optionId) }.", fixCard));
+        if (updateIssue || updateValue) warnings.add(Finding.withFix("PREFER_HAPI",
+                "Низкоуровневая запись " + (updateIssue ? "IssueManager.updateIssue" : "CustomField.updateValue")
+                + ": используй issue.update (в post-function — issue.set) или явно обоснуй необходимость Jira API. Обход валидации согласуй отдельно.", fixCard));
+        if (customFieldManager && !optionsOrConfig && !updateValue) warnings.add(Finding.withFix("PREFER_HAPI",
+                "Для значений полей используй issue.getCustomFieldValue и setCustomFieldValue; иной доступ через customFieldManager явно обоснуй.", fixCard));
+    }
+
+    // =========================================================================
+    // Rule 21: LOOP_NOT_EACH (all kinds — WARNING)
+    // =========================================================================
+    private static void checkLoopNotEach(Context ctx, List<Finding> warnings) {
+        List<Token> tokens = ctx.tokens;
+        int n = tokens.size();
+        for (int i = 0; i < n; i++) {
+            Token t = tokens.get(i);
+            if (!t.isIdent("for") && !t.isIdent("while")) {
+                continue;
+            }
+            if (i > 0 && (ctx.isDot(i - 1) || tokens.get(i - 1).isOp(".&"))) {
+                continue;
+            }
+            int paren = ctx.skipNewlines(i + 1);
+            if (paren < n && tokens.get(paren).isDelim("(")) {
+                warnings.add(Finding.of("LOOP_NOT_EACH",
+                        "Цикл for/while: пиши циклы через .each { } (для выборки — Issues.search(jql).take(N).each { issue -> ... }); пропуск элемента — return из замыкания, continue/break внутри .each не компилируются."));
+                return;
+            }
+        }
+    }
+
+    // =========================================================================
+    // Rule 20: UNKNOWN_BINDING (post_function, validator, condition — ERROR)
+    // Free identifiers outside closures and method bodies that are neither declared in the script
+    // nor bindings of the kind fail at runtime with MissingPropertyException.
+    // =========================================================================
+    private static void checkUnknownBinding(Context ctx, List<Finding> errors) {
+        List<String> bindings = WORKFLOW_BINDINGS.get(ctx.kind);
+        List<Token> tokens = ctx.tokens;
+        int n = tokens.size();
+        boolean[] skip = new boolean[n];
+        boolean[] closureScope = new boolean[n];
+        Map<String, Integer> declared = new HashMap<>();
+        for (int i = 0; i < n; i++) {
+            Token t = tokens.get(i);
+            if (t.isDelim("{")) {
+                int parent = ctx.parentBlock[i];
+                closureScope[i] = (parent >= 0 && closureScope[parent]) || !isControlBlock(ctx, i);
+            } else if (t.isDelim("(") && ctx.match[i] > i && isNonExpressionParen(ctx, i)) {
+                boolean destructuring = tokens.get(i - 1).isIdent("def");
+                for (int j = i + 1; j < ctx.match[i]; j++) {
+                    skip[j] = true;
+                    if (destructuring && tokens.get(j).kind() == Kind.IDENT) {
+                        declared.putIfAbsent(tokens.get(j).text(), j);
+                    }
+                }
+            }
+            if (t.kind() == Kind.IDENT && isDeclaredName(ctx, i)) {
+                declared.putIfAbsent(t.text(), i);
+            }
+        }
+
+        Set<String> unknown = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < n; i++) {
+            Token t = tokens.get(i);
+            if (t.kind() != Kind.IDENT || skip[i]) continue;
+            int block = ctx.parentBlock[i];
+            if (block >= 0 && closureScope[block]) continue;
+            String name = t.text();
+            if (!Character.isLowerCase(name.charAt(0)) || GROOVY_KEYWORDS.contains(name)
+                    || GROOVY_IMPLICIT_NAMES.contains(name) || bindings.contains(name)) continue;
+            if (i > 0) {
+                Token prev = tokens.get(i - 1);
+                if (ctx.isDot(i - 1) || prev.isOp(".&") || prev.isOp("*.") || prev.isOp(".@") || prev.isOp("@")
+                        || prev.isOp("::") || prev.isIdent("new")) continue;
+            }
+            if (i + 1 < n) {
+                Token next = tokens.get(i + 1);
+                // call, closure call, map key / label, command expression
+                if (next.isDelim("(") || next.isDelim("{") || next.isOp(":")
+                        || next.kind() == Kind.STRING || next.kind() == Kind.NUMBER || next.kind() == Kind.GSTRING_START
+                        || (next.kind() == Kind.IDENT && !BINARY_KEYWORD_OPS.contains(next.text()))) continue;
+                if (PACKAGE_ROOTS.contains(name) && ctx.isDot(i + 1)) continue;
+            }
+            Integer declIdx = declared.get(name);
+            if (declIdx != null && declIdx <= i) continue;
+            if (ctx.isShadowed(i, name) || ctx.imports.mayBeStaticMember(name)) continue;
+            unknown.add(name);
+        }
+        if (unknown.isEmpty()) return;
+
+        List<String> shown = new ArrayList<>(unknown).subList(0, Math.min(unknown.size(), MAX_UNKNOWN_NAMES));
+        String card = WORKFLOW_CONTRACT_CARDS.get(ctx.kind);
+        errors.add(Finding.withFix("UNKNOWN_BINDING",
+                "Не объявлены в скрипте и не входят в bindings " + ctx.kind + " (" + String.join(", ", bindings) + "): "
+                        + String.join(", ", shown) + (unknown.size() > shown.size() ? " и другие" : "")
+                        + ". В Jira будет MissingPropertyException. У inline-скрипта нет параметров: объяви значение в скрипте (ID, прочитанный инструментом, — константой).",
+                ctx.cardAvailable.test(card) ? card : null));
+    }
+
+    /** '{' opening an if/else/loop/try/switch body (shares the script scope) rather than a closure, method or class body. */
+    private static boolean isControlBlock(Context ctx, int open) {
+        int p = open - 1;
+        while (p >= 0 && ctx.tokens.get(p).kind() == Kind.NEWLINE) p--;
+        if (p < 0) return false;
+        Token prev = ctx.tokens.get(p);
+        if (prev.kind() == Kind.IDENT) return BLOCK_KEYWORDS.contains(prev.text());
+        if (!prev.isDelim(")") || ctx.match[p] < 1) return false;
+        Token head = ctx.tokens.get(ctx.match[p] - 1);
+        return head.kind() == Kind.IDENT && HEADER_PAREN_KEYWORDS.contains(head.text());
+    }
+
+    /** '(' of a for/catch header, a method declaration header or a def (a, b) destructuring. */
+    private static boolean isNonExpressionParen(Context ctx, int open) {
+        if (open < 1) return false;
+        List<Token> tokens = ctx.tokens;
+        Token prev = tokens.get(open - 1);
+        if (prev.isIdent("for") || prev.isIdent("catch") || prev.isIdent("def")) return true;
+        if (prev.kind() != Kind.IDENT || open < 2) return false;
+        Token beforeName = tokens.get(open - 2);
+        boolean typed = (beforeName.kind() == Kind.IDENT && !NON_DECL_FIRST.contains(beforeName.text()))
+                || beforeName.isOp(">") || beforeName.isDelim("]");
+        int after = ctx.skipNewlines(ctx.match[open] + 1);
+        return typed && after < tokens.size() && tokens.get(after).isDelim("{");
+    }
+
+    /** Identifier introduced by a declaration ({@code def x}, {@code Type x}, {@code Type<T> x = ...}) or a script-level assignment. */
+    private static boolean isDeclaredName(Context ctx, int i) {
+        List<Token> tokens = ctx.tokens;
+        if (i > 0 && ctx.isDot(i - 1)) return false;
+        Token next = i + 1 < tokens.size() ? tokens.get(i + 1) : null;
+        if (next != null && next.isOp("=")) return true;
+        if (i == 0 || (next != null && !next.isBoundary() && !next.isDelim(","))) return false;
+        Token prev = tokens.get(i - 1);
+        return (prev.kind() == Kind.IDENT && !NON_DECL_FIRST.contains(prev.text())) || prev.isOp(">") || prev.isDelim("]");
     }
 }

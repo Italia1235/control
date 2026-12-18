@@ -34,6 +34,12 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static ru.rasulov.workflow.impl.edit.ConditionFixtures.ID_1;
+import static ru.rasulov.workflow.impl.edit.ConditionFixtures.ID_2;
+import static ru.rasulov.workflow.impl.edit.ConditionFixtures.and;
+import static ru.rasulov.workflow.impl.edit.ConditionFixtures.nativeCondition;
+import static ru.rasulov.workflow.impl.edit.ConditionFixtures.nested;
+import static ru.rasulov.workflow.impl.edit.ConditionFixtures.single;
 import static ru.rasulov.workflow.impl.edit.ConditionFixtures.workflow;
 
 /** {@code get_workflow_conditions}: what a transition's conditions are read as, from the stored descriptor. */
@@ -49,6 +55,9 @@ public class WorkflowConditionReaderImplTest {
     private final WorkflowInspector inspector = mock(WorkflowInspector.class);
     private final ScriptRunnerGate gate = mock(ScriptRunnerGate.class);
     private final ProjectRoleManager roles = mock(ProjectRoleManager.class);
+    private final ru.rasulov.workflow.impl.StatusCatalog statuses = mock(ru.rasulov.workflow.impl.StatusCatalog.class);
+    /** The statuses that Jira has now: ID to current name. */
+    private final java.util.Map<String, String> statusNames = new java.util.HashMap<String, String>();
 
     private WorkflowDescriptor active;
     private WorkflowDescriptor draft;
@@ -67,7 +76,14 @@ public class WorkflowConditionReaderImplTest {
         role(10002L, "Administrators");
         role(10101L, "Service Desk Team");
         role(10100L, "Service Desk Customers");
-        reader = new WorkflowConditionReaderImpl(guard, inspector, gate, roles);
+        when(statuses.findById(anyString())).thenAnswer(call -> {
+            String name = statusNames.get(call.<String>getArgument(0));
+            if (name == null) return null;
+            com.atlassian.jira.issue.status.Status status = mock(com.atlassian.jira.issue.status.Status.class);
+            when(status.getName()).thenReturn(name);
+            return status;
+        });
+        reader = new WorkflowConditionReaderImpl(guard, inspector, gate, roles, statuses);
     }
 
     private void role(long id, String name) {
@@ -139,6 +155,54 @@ public class WorkflowConditionReaderImplTest {
     }
 
     @Test
+    public void aPreviousStatusConditionIsReadWithTheCurrentNameOfItsStatusAndKeepsItsAddressWhenTheStatusIsRenamed() throws Exception {
+        active = ConditionFixtures.previousStatusWorkflow();
+        statusNames.put("1", "Open");
+
+        ConditionNode before = transition(reader.read(NAME, "ACTIVE"), 23).getRoot().getChildren().get(1);
+
+        assertEquals("PREVIOUS_STATUS", before.getKind());
+        assertEquals("1", before.getStatusId());
+        assertEquals("Open", before.getStatusName());
+        assertEquals("IMMEDIATELY_PREVIOUS", before.getMode());
+        assertEquals(Boolean.FALSE, before.getInverted());
+        assertEquals(Arrays.asList(2), before.getPath());
+        JsonNode json = MAPPER.readTree(GETTER_BLIND.writeValueAsString(before));
+        assertEquals(keys("position", "path", "fingerprint", "kind", "operator", "children", "group", "roleIds", "roles",
+                "inverted", "type", "className", "cannedScript", "statusId", "statusName", "mode"), names(json));
+        assertEquals("1", json.get("statusId").textValue());
+        assertEquals("Open", json.get("statusName").textValue());
+        assertEquals("IMMEDIATELY_PREVIOUS", json.get("mode").textValue());
+
+        statusNames.put("1", "Reopened");
+        ConditionNode renamed = transition(reader.read(NAME, "ACTIVE"), 23).getRoot().getChildren().get(1);
+
+        assertEquals("Reopened", renamed.getStatusName());
+        assertEquals(before.getStatusId(), renamed.getStatusId());
+        assertEquals(before.getPath(), renamed.getPath());
+        assertEquals(before.getFingerprint(), renamed.getFingerprint());
+    }
+
+    @Test
+    public void aPreviousStatusConditionOfAStatusThatJiraDoesNotHaveHasNoNameAndOtherFormsAreOther() throws Exception {
+        active = ConditionFixtures.previousStatusWorkflow();
+
+        WorkflowConditionsView view = reader.read(NAME, "ACTIVE");
+
+        ConditionNode gone = transition(view, 27).getRoot().getChildren().get(1);
+        assertEquals("PREVIOUS_STATUS", gone.getKind());
+        assertEquals("999", gone.getStatusId());
+        assertNull(gone.getStatusName());
+        JsonNode goneJson = MAPPER.readTree(GETTER_BLIND.writeValueAsString(gone));
+        assertFalse(goneJson.toString(), goneJson.has("statusName"));
+        assertEquals("999", goneJson.get("statusId").textValue());
+        assertEquals("ANY_PREVIOUS", goneJson.get("mode").textValue());
+        assertEquals("an unknown mode", Arrays.asList("OTHER", "PREVIOUS_STATUS"), kinds(transition(view, 27).getRoot()));
+        assertEquals("an extra argument", Arrays.asList("OTHER", "GROUP"), kinds(transition(view, 25).getRoot()));
+        assertEquals("a negated condition and an invert that is not true or false", Arrays.asList("OTHER", "OTHER"), kinds(transition(view, 28).getRoot()));
+    }
+
+    @Test
     public void readingNeedsNoScriptRunnerAndSaysWhyItCannotBeConfigured() {
         scriptRunner = new ScriptRunnerStatus(false, false, null, false, "ScriptRunner for Jira is not installed.");
 
@@ -159,7 +223,7 @@ public class WorkflowConditionReaderImplTest {
         when(plugin.getPluginInformation()).thenReturn(information);
         when(information.getVersion()).thenReturn("9.46.1");
         WorkflowConditionReaderImpl actualGateReader =
-                new WorkflowConditionReaderImpl(guard, inspector, new ScriptRunnerGate(plugins), roles);
+                new WorkflowConditionReaderImpl(guard, inspector, new ScriptRunnerGate(plugins), roles, statuses);
 
         WorkflowConditionsView view = actualGateReader.read(NAME, "ACTIVE");
 
@@ -222,7 +286,7 @@ public class WorkflowConditionReaderImplTest {
         assertEquals(keys("workflow", "version", "revision", "scriptRunner", "otherDetailsTruncated", "transitions"), names(json));
         assertFalse(json.get("otherDetailsTruncated").booleanValue());
         JsonNode transition = json.get("transitions").get(4);
-        assertEquals(keys("actionId", "name", "root"), names(transition));
+        assertEquals(keys("actionId", "name", "root", "expression"), names(transition));
         Set<String> baseKeys = keys("position", "path", "fingerprint", "kind", "operator", "children", "group",
                 "roleIds", "roles", "inverted", "type", "className", "cannedScript");
         JsonNode root = transition.get("root");
@@ -341,6 +405,53 @@ public class WorkflowConditionReaderImplTest {
         }
         assertTrue(omitted > 0);
         assertTrue("budget <= 16000, got " + totalChars, totalChars <= 16_000);
+    }
+
+    @Test
+    public void everyTransitionHasADeterministicExpressionWithParenthesesAroundEveryGroupAndNullWithoutConditions() throws Exception {
+        WorkflowConditionsView view = reader.read(NAME, "ACTIVE");
+
+        assertEquals("(OTHER@1 AND project_role [10002] AND group \"jira-administrators\")", transition(view, 11).getExpression());
+        assertEquals("a root without a type is AND, a single child is still a group", "(OTHER@1)", transition(view, 12).getExpression());
+        assertEquals("(OTHER@1 AND (group \"Inner\" OR NOT project_role [10100]))", transition(view, 14).getExpression());
+        assertEquals("(group \"Team-A\" OR OTHER@2)", transition(view, 15).getExpression());
+        assertEquals("(group \"Team-A\")", transition(view, 16).getExpression());
+        assertEquals("(project_role [10002, 10101] AND NOT project_role [10100])", transition(view, 17).getExpression());
+        assertNull(transition(view, 13).getExpression());
+        assertNull(transition(view, 31).getExpression());
+        assertEquals(transition(view, 14).getExpression(), reader.read(NAME, "ACTIVE").getTransitions().stream()
+                .filter(t -> t.getActionId() == 14).findFirst().get().getExpression());
+        JsonNode json = GETTER_BLIND.readTree(GETTER_BLIND.writeValueAsString(view));
+        for (JsonNode transition : json.get("transitions")) {
+            assertTrue(transition.toString(), transition.has("expression"));
+            assertEquals(transition.get("root").isNull(), transition.get("expression").isNull());
+        }
+    }
+
+    @Test
+    public void aSavedAndOrTreeIsReadWithItsOperatorsOrderAndInversionAndTheTruthTableComesFromTheNodes() {
+        String assignee = nativeCondition(ConditionDescriptors.NativeCondition.ASSIGNEE);
+        active = single(and(nested("OR", assignee, ConditionFixtures.role(ID_1, "10001", "")), ConditionFixtures.role(ID_2, "10002", "on")));
+
+        ConditionNode root = transition(reader.read(NAME, "ACTIVE"), 5).getRoot();
+
+        assertEquals("COMPOUND", root.getKind());
+        assertEquals("AND", root.getOperator());
+        assertEquals(Arrays.asList("COMPOUND", "PROJECT_ROLE"), kinds(root));
+        ConditionNode or = root.getChildren().get(0);
+        assertEquals("OR", or.getOperator());
+        assertEquals(Arrays.asList(1), or.getPath());
+        assertEquals(1, or.getPosition());
+        assertEquals(64, or.getFingerprint().length());
+        assertEquals(Arrays.asList("ONLY_ASSIGNEE", "PROJECT_ROLE"), kinds(or));
+        assertEquals(Arrays.asList(1, 2), or.getChildren().get(1).getPath());
+        assertEquals(Boolean.FALSE, or.getChildren().get(1).getInverted());
+        assertEquals(Arrays.asList(10002L), root.getChildren().get(1).getRoleIds());
+        assertEquals(Boolean.TRUE, root.getChildren().get(1).getInverted());
+        assertEquals("Administrators", root.getChildren().get(1).getRoles().get(0).getName());
+        assertEquals("00101010", ConditionTruthTable.of(root, 10001L, 10002L));
+        assertEquals("((only_assignee OR project_role [10001]) AND NOT project_role [10002])",
+                transition(reader.read(NAME, "ACTIVE"), 5).getExpression());
     }
 
     private static List<String> kinds(ConditionNode node) {

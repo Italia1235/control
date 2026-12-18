@@ -36,7 +36,7 @@ public class OperationRunnerReplayTest {
         JiraThreadLocalUtil locals = mock(JiraThreadLocalUtil.class);
         doAnswer(invocation -> { finished.release(); return null; }).when(locals).postCall(any(org.slf4j.Logger.class));
         return new OperationRunner(journal, db.guard, () -> registry, new ToolCatalog(mock(PluginAccessor.class)),
-                mock(JiraAuthenticationContext.class), locals, plans, mock(ApplyJournal.class));
+                mock(JiraAuthenticationContext.class), locals, plans, mock(ApplyJournal.class), 100);
     }
 
     @Test public void concurrentRunnersReplayRunningAndCompletedWithoutAnotherWrite() throws Exception {

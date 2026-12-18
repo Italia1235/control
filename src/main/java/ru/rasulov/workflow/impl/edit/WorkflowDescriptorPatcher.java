@@ -1,5 +1,6 @@
 package ru.rasulov.workflow.impl.edit;
 
+import com.atlassian.jira.permission.ProjectPermissions;
 import com.opensymphony.workflow.InvalidWorkflowDescriptorException;
 import com.opensymphony.workflow.loader.ActionDescriptor;
 import com.opensymphony.workflow.loader.DescriptorFactory;
@@ -45,15 +46,30 @@ public final class WorkflowDescriptorPatcher {
 
         /** @return {@code null} when no resolution has the canonical id */
         ResolutionInfo resolution(String id);
+
+        /** Resolves and validates a jira.permission.* value for types group, projectrole, user. */
+        default String resolvePermissionValue(String type, String value) {
+            return value;
+        }
     }
+
+    /** One applied step property mutation for preview objects and warnings. */
+    public record StepPropertyChange(String op, int stepId, String statusId, String key, String before, String after) { }
 
     /** Effects and allocated ids; local keys may be absent for an allocated object. */
     public record Result(List<String> diff, List<String> warnings,
-                         Map<Integer,String> steps, Map<Integer,String> transitions) { }
+                         Map<Integer,String> steps, Map<Integer,String> transitions,
+                         List<StepPropertyChange> stepProperties) { }
 
     /** Structural operations, in the order they are applied. */
     public static final List<String> OPS = Arrays.asList("ADD_STATUS", "REPLACE_STATUS", "UPDATE_TRANSITION",
-            "ADD_TRANSITION", "REMOVE_TRANSITION", "SET_INITIAL_STATUS", "UPDATE_METADATA", "REMOVE_STATUS");
+            "ADD_TRANSITION", "REMOVE_TRANSITION", "SET_INITIAL_STATUS", "UPDATE_METADATA",
+            "ADD_STEP_PROPERTY", "UPDATE_STEP_PROPERTY", "REMOVE_STEP_PROPERTY", "REMOVE_STATUS");
+    private static final List<String> SUPPORTED_PERMISSION_TYPES = Arrays.asList(
+            "denied", "group", "projectrole", "user", "assignee", "reporter", "lead");
+    private static final Set<String> IGNORED_VALUE_PERMISSION_TYPES = Set.of("denied", "assignee", "reporter", "lead");
+    private static final int MAX_PROPERTY_KEY = 255;
+    private static final int MAX_PROPERTY_VALUE = 1000;
     private static final List<String> BEFORE_HISTORY = Arrays.asList(
             "com.atlassian.jira.workflow.function.issue.GenerateChangeHistoryFunction",
             "com.atlassian.jira.workflow.function.issue.IssueReindexFunction",
@@ -70,6 +86,8 @@ public final class WorkflowDescriptorPatcher {
     private final List<String> warnings = new ArrayList<String>();
     private final Map<Integer,String> addedSteps = new java.util.LinkedHashMap<>();
     private final Map<Integer,String> addedTransitions = new java.util.LinkedHashMap<>();
+    private final List<StepPropertyChange> stepProperties = new ArrayList<StepPropertyChange>();
+    private final Set<Integer> originalSteps = new HashSet<Integer>();
     private int nextStep;
     private int nextAction;
     private final Map<Integer, Edge> edgesBefore = new HashMap<Integer, Edge>();
@@ -115,6 +133,7 @@ public final class WorkflowDescriptorPatcher {
         Set<Integer> looseBefore = DescriptorFacts.unreachable(d);
         Set<Integer> deadBefore = DescriptorFacts.deadEnds(d);
         nextStep = maxStep() + 1;
+        for (StepDescriptor s : DescriptorFacts.steps(d)) originalSteps.add(s.getId());
         for (Located l : DescriptorFacts.locate(d).values()) {
             if ((l.kind() == Kind.LOCAL || l.kind() == Kind.GLOBAL) && DescriptorFacts.structureBlocker(l) == null) {
                 edgesBefore.put(l.id(), edge(l));
@@ -138,6 +157,9 @@ public final class WorkflowDescriptorPatcher {
                 case "REMOVE_TRANSITION": removeTransition(c, where); break;
                 case "SET_INITIAL_STATUS": setInitial(c, where); break;
                 case "UPDATE_METADATA": updateMetadata(c, where); break;
+                case "ADD_STEP_PROPERTY":
+                case "UPDATE_STEP_PROPERTY":
+                case "REMOVE_STEP_PROPERTY": applyStepProperty(c, where); break;
                 default: removeStatus(c, where); break;
             }
         }
@@ -159,7 +181,7 @@ public final class WorkflowDescriptorPatcher {
         for (int id : DescriptorFacts.deadEnds(d)) {
             if (!deadBefore.contains(id)) warnings.add("Step " + label(id) + " has no transition out of it.");
         }
-        return new Result(diff, warnings, addedSteps, addedTransitions);
+        return new Result(diff, warnings, addedSteps, addedTransitions, stepProperties);
     }
 
     // ---- shape and conflicts ------------------------------------------------------------------------------------
@@ -171,6 +193,8 @@ public final class WorkflowDescriptorPatcher {
         Set<String> keys = new HashSet<String>();
         Set<String> statuses = new HashSet<String>();
         Set<String> transitionKeys = new HashSet<>();
+        Set<Integer> replacedOrRemovedSteps = new HashSet<Integer>();
+        Set<Integer> propertySteps = new HashSet<Integer>();
         boolean initial = false;
         boolean meta = false;
         for (int i = 0; i < changes.size(); i++) {
@@ -180,6 +204,11 @@ public final class WorkflowDescriptorPatcher {
                 throw invalid(where + ".op must be one of " + OPS + ".");
             }
             where += " " + c.getOp();
+            boolean stepPropOp = isStepPropertyOp(c.getOp());
+            if (!stepPropOp && (c.getPropertyKey() != null || c.getPropertyValue() != null)) {
+                throw invalid(where + ": propertyKey and propertyValue are allowed only for ADD_STEP_PROPERTY, "
+                        + "UPDATE_STEP_PROPERTY and REMOVE_STEP_PROPERTY.");
+            }
             if (c.getTransitionKey() != null) {
                 String key = c.getTransitionKey();
                 if (!"ADD_TRANSITION".equals(c.getOp()) || key.isEmpty() || key.length() > MAX_NAME
@@ -230,6 +259,7 @@ public final class WorkflowDescriptorPatcher {
                     if (!statuses.add(c.getStatusId().trim())) {
                         throw invalid(where + " uses status " + c.getStatusId() + " twice in the request.");
                     }
+                    replacedOrRemovedSteps.add(c.getStepId());
                     break;
                 }
                 case "REMOVE_STATUS": {
@@ -237,6 +267,7 @@ public final class WorkflowDescriptorPatcher {
                     if (!claimed.add("step:" + c.getStepId())) {
                         throw invalid(where + " conflicts with another change of step " + c.getStepId() + ".");
                     }
+                    replacedOrRemovedSteps.add(c.getStepId());
                     break;
                 }
                 case "SET_INITIAL_STATUS": {
@@ -249,6 +280,47 @@ public final class WorkflowDescriptorPatcher {
                 }
                 case "ADD_TRANSITION":
                     break;
+                case "ADD_STEP_PROPERTY":
+                case "UPDATE_STEP_PROPERTY":
+                case "REMOVE_STEP_PROPERTY": {
+                    if (c.getActionId() != null || c.getClientKey() != null || c.getName() != null
+                            || c.getDescription() != null || c.getSource() != null || c.getTargetStepId() != null
+                            || c.getTargetClientKey() != null || c.getScreen() != null || c.getResolution() != null
+                            || c.getTransitionKey() != null || c.getNewStatus() != null) {
+                        throw invalid(where + " accepts only stepId, statusId, propertyKey"
+                                + ("REMOVE_STEP_PROPERTY".equals(c.getOp()) ? "." : " and propertyValue."));
+                    }
+                    if (c.getStepId() == null) throw invalid(where + " needs stepId.");
+                    if (c.getStatusId() == null || c.getStatusId().trim().isEmpty()) {
+                        throw invalid(where + " needs statusId.");
+                    }
+                    String key = c.getPropertyKey();
+                    if (key == null || key.isEmpty() || !key.equals(key.trim()) || key.length() > MAX_PROPERTY_KEY) {
+                        throw invalid(where + ".propertyKey must be non-empty, without leading/trailing whitespace, "
+                                + "and at most " + MAX_PROPERTY_KEY + " characters.");
+                    }
+                    checkXmlText(key, where + ".propertyKey");
+                    if ("REMOVE_STEP_PROPERTY".equals(c.getOp())) {
+                        if (c.getPropertyValue() != null) {
+                            throw invalid(where + ".propertyValue is forbidden for REMOVE_STEP_PROPERTY.");
+                        }
+                    } else {
+                        if (c.getPropertyValue() == null) {
+                            throw invalid(where + " needs propertyValue (empty string \"\" is allowed).");
+                        }
+                        if (c.getPropertyValue().length() > MAX_PROPERTY_VALUE) {
+                            throw invalid(where + ".propertyValue is longer than " + MAX_PROPERTY_VALUE
+                                    + " characters.");
+                        }
+                        checkXmlText(c.getPropertyValue(), where + ".propertyValue");
+                    }
+                    if (!claimed.add("step-prop:" + c.getStepId() + ":" + key)) {
+                        throw invalid(where + " conflicts with another property change on step " + c.getStepId()
+                                + " key '" + key + "'.");
+                    }
+                    propertySteps.add(c.getStepId());
+                    break;
+                }
                 default: {
                     if (meta) throw invalid(where + " appears twice.");
                     meta = true;
@@ -261,6 +333,16 @@ public final class WorkflowDescriptorPatcher {
                 throw invalid("Action " + id + " is both removed and updated in one request.");
             }
         }
+        for (int id : propertySteps) {
+            if (replacedOrRemovedSteps.contains(id)) {
+                throw invalid("Step " + id + " cannot combine step property changes with REPLACE_STATUS or REMOVE_STATUS.");
+            }
+        }
+    }
+
+    private static boolean isStepPropertyOp(String op) {
+        return "ADD_STEP_PROPERTY".equals(op) || "UPDATE_STEP_PROPERTY".equals(op)
+                || "REMOVE_STEP_PROPERTY".equals(op);
     }
 
     private static List<String> touched(WorkflowChange c) {
@@ -326,9 +408,11 @@ public final class WorkflowDescriptorPatcher {
         Long occupied = occupiedSteps.get(step.getId());
         if (protectedSteps != null && protectedSteps.contains(step.getId()) && occupied != null && occupied > 0) {
             throw new EditFailure(EditErrorCode.MIGRATION_REQUIRED, where + ": step " + step.getId()
-                    + " has " + occupied + " issue(s); Jira will not publish a draft without it. Use copy_workflow, "
-                    + "edit the inactive copy, then assign_workflow with statusMappings. Alternatively, move those "
-                    + "issues before removing this step.");
+                    + " has " + occupied + " issue(s); Jira will not publish a draft without it. First move those "
+                    + "issues to another step of this workflow with migrate_workflow_status (preview, then "
+                    + "start_operation), then remove the emptied step with REMOVE_STATUS and publish the draft. "
+                    + "Alternatively, use copy_workflow, edit the inactive copy, then assign_workflow with "
+                    + "statusMappings (this changes the workflow name).");
         }
         if (!DescriptorFacts.commonRefs(step).isEmpty()) {
             throw new EditFailure(EditErrorCode.UNSUPPORTED_DESCRIPTOR, where + ": step " + step.getId()
@@ -341,9 +425,12 @@ public final class WorkflowDescriptorPatcher {
         if (protectedSteps != null && protectedSteps.contains(stepId)) {
             throw new EditFailure(EditErrorCode.MIGRATION_REQUIRED, where + ": step " + stepId
                     + " belongs to the active version. Jira refuses to publish a draft that links an existing "
-                    + "step to another status, even with no issues. Use ADD_STATUS for the new status, move the "
-                    + "transitions and REMOVE_STATUS for the empty step; or use copy_workflow, configure_workflow "
-                    + "on the copy, then assign_workflow with statusMappings.");
+                    + "step to another status, even with no issues. To replace the status in this workflow: "
+                    + "ADD_STATUS for the new status with its transitions and publish_workflow_draft; then "
+                    + "migrate_workflow_status from the old step to the new one; then REMOVE_TRANSITION of the old "
+                    + "step's transitions and REMOVE_STATUS for the emptied step, and publish_workflow_draft "
+                    + "again. The old step gets a new stepId. A workflow with another name is the alternative: "
+                    + "copy_workflow, configure_workflow on the copy, then assign_workflow with statusMappings.");
         }
     }
 
@@ -727,6 +814,132 @@ public final class WorkflowDescriptorPatcher {
         if (value.equals(current == null ? "" : current)) return;
         DescriptorFacts.meta(d).put(DescriptorFacts.DESCRIPTION_META, value);
         diff.add("UPDATE_METADATA: description '" + (current == null ? "" : current) + "' -> '" + value + "'");
+    }
+
+    private void applyStepProperty(WorkflowChange c, String where) {
+        int stepId = c.getStepId();
+        StepDescriptor step = originalSteps.contains(stepId) ? DescriptorFacts.step(d, stepId) : null;
+        if (step == null || removedSteps.contains(stepId)) {
+            throw new EditFailure(EditErrorCode.UNKNOWN_STEP, where + ": the workflow has no existing step with id "
+                    + stepId + ".");
+        }
+        String expectedStatus = c.getStatusId().trim();
+        String actualStatus = DescriptorFacts.statusId(step);
+        if (!expectedStatus.equals(actualStatus)) {
+            throw new EditFailure(EditErrorCode.STEP_STATUS_MISMATCH, where + ": step " + stepId
+                    + " has jira.status.id '" + actualStatus + "', not '" + expectedStatus + "'.");
+        }
+        String key = c.getPropertyKey();
+        if (DescriptorFacts.isProtectedStepProperty(key)) {
+            throw new EditFailure(EditErrorCode.PROTECTED_PROPERTY, where + ": '" + key
+                    + "' is a protected system step property and cannot be modified.");
+        }
+        Map<String, String> meta = DescriptorFacts.meta(step);
+        if (meta == null) {
+            meta = new HashMap<String, String>();
+            step.setMetaAttributes(meta);
+        }
+        boolean present = meta.containsKey(key);
+        String current = present ? (meta.get(key) == null ? "" : meta.get(key)) : null;
+        if ("REMOVE_STEP_PROPERTY".equals(c.getOp())) {
+            if (!present) {
+                throw new EditFailure(EditErrorCode.UNKNOWN_PROPERTY, where + ": step " + stepId
+                        + " has no property '" + key + "'.");
+            }
+            meta.remove(key);
+            diff.add("REMOVE_STEP_PROPERTY: step " + stepId + " '" + step.getName() + "' (status " + actualStatus
+                    + ") '" + key + "' " + DescriptorDiff.formatPropertyValue(current) + " -> absent");
+            stepProperties.add(new StepPropertyChange("REMOVE_STEP_PROPERTY", stepId, actualStatus, key, current, null));
+            return;
+        }
+        String value = c.getPropertyValue();
+        String permType = null;
+        if (DescriptorFacts.EDIT_ALLOWED_META.equals(key)) {
+            if (!"true".equals(value) && !"false".equals(value)) {
+                throw invalid(where + ": jira.issue.editable accepts only exact lowercase 'true' or 'false' "
+                        + "(Jira disables editing only when the value is 'false').");
+            }
+        } else if (key.startsWith(DescriptorFacts.PERMISSION_META_PREFIX)) {
+            permType = parsePermissionType(key, where);
+        }
+        if ("UPDATE_STEP_PROPERTY".equals(c.getOp()) && !present) {
+            throw new EditFailure(EditErrorCode.UNKNOWN_PROPERTY, where + ": step " + stepId
+                    + " has no property '" + key + "'; use ADD_STEP_PROPERTY to create it.");
+        }
+        String effectiveValue = value;
+        if (permType != null && ("group".equals(permType) || "projectrole".equals(permType) || "user".equals(permType))) {
+            if (value.isBlank()) {
+                throw invalid(where + ": permission type '" + permType + "' requires a non-blank value.");
+            }
+            effectiveValue = catalog.resolvePermissionValue(permType, value);
+        }
+        if ("ADD_STEP_PROPERTY".equals(c.getOp())) {
+            if (present) {
+                if (effectiveValue.equals(current)) {
+                    warnings.add("Step " + stepId + " already has property '" + key + "' with value "
+                            + DescriptorDiff.formatPropertyValue(current) + "; left unchanged.");
+                    return;
+                }
+                throw new EditFailure(EditErrorCode.PROPERTY_EXISTS, where + ": step " + stepId
+                        + " already has property '" + key + "' with value "
+                        + DescriptorDiff.formatPropertyValue(current) + "; use UPDATE_STEP_PROPERTY to change it.");
+            }
+        } else {
+            if (effectiveValue.equals(current)) {
+                warnings.add("Step " + stepId + " property '" + key + "' already has value "
+                        + DescriptorDiff.formatPropertyValue(current) + "; left unchanged.");
+                return;
+            }
+        }
+        meta.put(key, effectiveValue);
+        diff.add(c.getOp() + ": step " + stepId + " '" + step.getName() + "' (status " + actualStatus + ") '" + key
+                + "' " + DescriptorDiff.formatPropertyValue(current) + " -> "
+                + DescriptorDiff.formatPropertyValue(effectiveValue));
+        stepProperties.add(new StepPropertyChange(c.getOp(), stepId, actualStatus, key, current, effectiveValue));
+        if (permType != null && IGNORED_VALUE_PERMISSION_TYPES.contains(permType)) {
+            warnings.add("Step " + stepId + " property '" + key + "': Jira ignores the value for permission type '"
+                    + permType + "'; any text value is accepted.");
+        } else if ("OTHER".equals(DescriptorFacts.stepPropertyKind(key))) {
+            warnings.add("Step " + stepId + " property '" + key
+                    + "': Control does not validate the meaning of non-standard step properties.");
+        }
+    }
+
+    private static String parsePermissionType(String key, String where) {
+        String rest = key.substring(DescriptorFacts.PERMISSION_META_PREFIX.length());
+        String[] parts = rest.split("\\.", -1);
+        for (String part : parts) {
+            if (part.isEmpty()) {
+                throw invalid(where + ": invalid permission property key '" + key
+                        + "'; expected jira.permission.[subtasks.]<permission>.<type>[.<suffix>].");
+            }
+        }
+        int idx = "subtasks".equals(parts[0]) ? 1 : 0;
+        if (parts.length < idx + 2) {
+            throw invalid(where + ": invalid permission property key '" + key
+                    + "'; expected jira.permission.[subtasks.]<permission>.<type>[.<suffix>].");
+        }
+        String permission = parts[idx];
+        String type = parts[idx + 1];
+        if (ProjectPermissions.systemProjectPermissionKeyByShortName(permission) == null) {
+            throw invalid(where + ": unknown Jira permission short name '" + permission + "' in '" + key + "'.");
+        }
+        if (!SUPPORTED_PERMISSION_TYPES.contains(type)) {
+            throw invalid(where + ": unsupported permission type '" + type + "' in '" + key
+                    + "'; supported types for writing are " + SUPPORTED_PERMISSION_TYPES + ".");
+        }
+        return type;
+    }
+
+    private static void checkXmlText(String text, String label) {
+        for (int i = 0; i < text.length(); ) {
+            int c = text.codePointAt(i);
+            if (!(c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 0xD7FF)
+                    || (c >= 0xE000 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0x10FFFF))) {
+                throw invalid(label + " contains a character not representable in XML.");
+            }
+            i += Character.charCount(c);
+        }
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------

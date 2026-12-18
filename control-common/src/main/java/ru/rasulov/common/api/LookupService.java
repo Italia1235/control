@@ -26,9 +26,9 @@ public interface LookupService {
     ProjectListResponse listProjects(String query, Integer limit);
 
     /**
-     * Finds issue types whose id or name contains {@code query}, sub-task types included.
+     * Finds issue types in the current user's Jira locale, sub-task types included.
      *
-     * @param query substring of id or name, ignoring case; {@code null} or blank matches everything
+     * @param query case-insensitive substring of id, original or translated name/description; blank or null lists all
      * @param limit how many to return; {@code null} means {@link LookupLimits#DEFAULT_REFERENCE_LIST_SIZE}
      * @throws AccessException the current user is anonymous or not a Jira administrator
      */

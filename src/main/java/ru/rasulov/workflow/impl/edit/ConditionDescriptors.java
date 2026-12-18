@@ -9,6 +9,7 @@ import ru.rasulov.workflow.api.dto.edit.EditErrorCode;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.ConditionNode;
 import ru.rasulov.workflow.api.dto.edit.WorkflowConditionsView.RoleRef;
+import ru.rasulov.workflow.impl.condition.PreviousStatusHistory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -19,6 +20,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.regex.Pattern;
 
@@ -57,7 +59,11 @@ final class ConditionDescriptors {
     private static final Set<String> ROLE_ARGS = Collections.unmodifiableSet(new LinkedHashSet<String>(
             Arrays.asList(ARG_ROLES, ARG_FUNCTION_ID, ARG_INVERT, ARG_CANNED, ARG_CLASS)));
 
-    enum Outcome { ADD, UNCHANGED, UNSUPPORTED }
+    private static final Function<String, String> NO_STATUS_NAMES = id -> null;
+    private static final Set<String> PREVIOUS_STATUS_ARGS = PreviousStatusHistory.ARGS;
+
+    /** {@code CONFLICT}: the condition is the opposite of one the root has, so the transition could never run. */
+    enum Outcome { ADD, UNCHANGED, UNSUPPORTED, CONFLICT }
 
     enum NativeCondition {
         REPORTER("only_reporter", "AllowOnlyReporter"),
@@ -122,21 +128,41 @@ final class ConditionDescriptors {
         }
     }
 
-    record Candidate(String group, List<Long> roleIds, boolean invert, NativeCondition nativeCondition, UserList userList) {
+    /** A recognized Control {@code previous_status} condition: the status ID, the mode and the inversion. */
+    record PreviousStatus(String statusId, PreviousStatusHistory.Mode mode, boolean inverted) {
+        ConditionNode describe(int position, String statusName) {
+            return ConditionNode.previousStatus(position, statusId, statusName, mode.name(), inverted);
+        }
+
+        boolean sameStatusAndMode(PreviousStatus other) {
+            return statusId.equals(other.statusId) && mode == other.mode;
+        }
+
+        @Override public String toString() {
+            return "previous_status statusId " + statusId + " mode " + mode + (inverted ? " inverted" : "");
+        }
+    }
+
+    record Candidate(String group, List<Long> roleIds, boolean invert, NativeCondition nativeCondition, UserList userList,
+                     PreviousStatus previousStatus) {
         static Candidate group(String group) {
-            return new Candidate(group, null, false, null, null);
+            return new Candidate(group, null, false, null, null, null);
         }
 
         static Candidate roles(List<Long> roleIds, boolean invert) {
-            return new Candidate(null, List.copyOf(roleIds), invert, null, null);
+            return new Candidate(null, List.copyOf(roleIds), invert, null, null, null);
         }
 
         static Candidate nativeCondition(NativeCondition nativeCondition) {
-            return new Candidate(null, null, false, nativeCondition, null);
+            return new Candidate(null, null, false, nativeCondition, null, null);
         }
 
         static Candidate users(UserTemplate template, List<String> ids, boolean invert) {
-            return new Candidate(null, null, false, null, new UserList(template, List.copyOf(ids), invert));
+            return new Candidate(null, null, false, null, new UserList(template, List.copyOf(ids), invert), null);
+        }
+
+        static Candidate previousStatus(String statusId, PreviousStatusHistory.Mode mode, boolean invert) {
+            return new Candidate(null, null, false, null, null, new PreviousStatus(statusId, mode, invert));
         }
 
         boolean usesScriptRunner() {
@@ -154,6 +180,7 @@ final class ConditionDescriptors {
 
         @Override public String toString() {
             if (nativeCondition != null) return nativeCondition.template;
+            if (previousStatus != null) return previousStatus.toString();
             if (userList != null) return userList.template.template + " " + userList.ids + (userList.inverted ? " (inverted)" : "");
             // Also used as the seed of existing ScriptRunner function IDs.
             return "Candidate[group=" + group + ", roleIds=" + roleIds + ", invert=" + invert + "]";
@@ -172,17 +199,39 @@ final class ConditionDescriptors {
 
     /** The root of the transition's conditions as a tree; null when the transition has none. */
     static ConditionNode read(ActionDescriptor action, LongFunction<String> roleName) {
-        return read(action, roleName, new RuleDescriptorSupport.Budget());
+        return read(action, roleName, NO_STATUS_NAMES, new RuleDescriptorSupport.Budget());
+    }
+
+    /** The root of the transition's conditions as a tree; {@code statusName} gives the current name of a status ID, null when there is none. */
+    static ConditionNode read(ActionDescriptor action, LongFunction<String> roleName, Function<String, String> statusName) {
+        return read(action, roleName, statusName, new RuleDescriptorSupport.Budget());
     }
 
     /** The root of the transition's conditions as a tree, sharing one per-response budget for OTHER details. */
-    static ConditionNode read(ActionDescriptor action, LongFunction<String> roleName, RuleDescriptorSupport.Budget budget) {
+    static ConditionNode read(ActionDescriptor action, LongFunction<String> roleName, Function<String, String> statusName,
+                              RuleDescriptorSupport.Budget budget) {
         ConditionsDescriptor root = root(action);
-        return root == null ? null : compound(root, 1, List.of(), roleName, budget);
+        return root == null ? null : compound(root, 1, List.of(), roleName, statusName, budget);
+    }
+
+    /** The single conditions of the transition's restriction at every depth, in descriptor order; the groups are not among them. */
+    static List<ConditionDescriptor> leaves(ActionDescriptor action) {
+        List<ConditionDescriptor> leaves = new ArrayList<ConditionDescriptor>();
+        ConditionsDescriptor root = root(action);
+        if (root != null) collectLeaves(root, leaves);
+        return leaves;
+    }
+
+    private static void collectLeaves(ConditionsDescriptor group, List<ConditionDescriptor> into) {
+        for (Object child : children(group)) {
+            if (child instanceof ConditionsDescriptor) collectLeaves((ConditionsDescriptor) child, into);
+            else into.add((ConditionDescriptor) child);
+        }
     }
 
     private static ConditionNode compound(ConditionsDescriptor group, int position, List<Integer> path,
-                                          LongFunction<String> roleName, RuleDescriptorSupport.Budget budget) {
+                                          LongFunction<String> roleName, Function<String, String> statusName,
+                                          RuleDescriptorSupport.Budget budget) {
         List<ConditionNode> children = new ArrayList<ConditionNode>();
         List<String> childFingerprints = new ArrayList<String>();
         int index = 0;
@@ -192,8 +241,8 @@ final class ConditionDescriptors {
             childPath.addAll(path);
             childPath.add(index);
             ConditionNode node = child instanceof ConditionsDescriptor
-                    ? compound((ConditionsDescriptor) child, index, childPath, roleName, budget)
-                    : leaf((ConditionDescriptor) child, index, childPath, roleName, budget);
+                    ? compound((ConditionsDescriptor) child, index, childPath, roleName, statusName, budget)
+                    : leaf((ConditionDescriptor) child, index, childPath, roleName, statusName, budget);
             children.add(node);
             childFingerprints.add(node.getFingerprint());
         }
@@ -203,7 +252,8 @@ final class ConditionDescriptors {
     }
 
     private static ConditionNode leaf(ConditionDescriptor condition, int position, List<Integer> path,
-                                      LongFunction<String> roleName, RuleDescriptorSupport.Budget budget) {
+                                      LongFunction<String> roleName, Function<String, String> statusName,
+                                      RuleDescriptorSupport.Budget budget) {
         String fingerprint = RuleDescriptorSupport.conditionFingerprint(condition);
         Map<?, ?> args = condition.getArgs();
         String functionId = RuleDescriptorSupport.functionId(args);
@@ -213,6 +263,9 @@ final class ConditionDescriptors {
         if (nativeCondition != null) return nativeCondition.describe(position).withAddressing(path, fingerprint, functionId, null);
         UserList userList = capturedUserList(condition);
         if (userList != null) return userList.describe(position).withAddressing(path, fingerprint, functionId, null);
+        PreviousStatus previous = capturedPreviousStatus(condition);
+        if (previous != null) return previous.describe(position, statusName.apply(previous.statusId()))
+                .withAddressing(path, fingerprint, functionId, null);
         RoleForm role = capturedRole(condition);
         if (role != null) return describe(Candidate.roles(role.ids(), role.inverted()), position, roleName)
                 .withAddressing(path, fingerprint, functionId, null);
@@ -226,6 +279,7 @@ final class ConditionDescriptors {
         if (candidate.isGroup()) return ConditionNode.group(position, candidate.group());
         if (candidate.nativeCondition() != null) return candidate.nativeCondition().describe(position);
         if (candidate.userList() != null) return candidate.userList().describe(position);
+        if (candidate.previousStatus() != null) return candidate.previousStatus().describe(position, null);
         List<RoleRef> refs = new ArrayList<RoleRef>();
         for (Long id : candidate.roleIds()) refs.add(new RoleRef(id, roleName.apply(id)));
         return ConditionNode.projectRole(position, candidate.roleIds(), refs, candidate.invert());
@@ -441,10 +495,12 @@ final class ConditionDescriptors {
         ConditionsDescriptor root = root(action);
         if (root == null) return new Check(Outcome.ADD, null, false);
         String type = root.getType();
+        PreviousStatus requestedPrevious = candidate.previousStatus();
         if (OR.equals(type)) {
             return new Check(Outcome.UNSUPPORTED, "The conditions of this transition are joined by OR: a condition added "
                     + "to an OR root would widen access to the transition instead of narrowing it, so nothing is added "
-                    + "(Control only adds conditions that narrow access; change an OR root in the Jira workflow editor).",
+                    + "(addConditions only adds conditions that narrow access; to add an alternative to the OR group or to change its "
+                    + "operator use conditionTree, which keeps every existing node with KEEP and warns that access can widen).",
                     false);
         }
         if (!isAnd(type)) {
@@ -463,6 +519,14 @@ final class ConditionDescriptors {
             }
             if (candidate.nativeCondition() != null) {
                 if (candidate.nativeCondition() == capturedNative(condition)) present = true;
+            } else if (requestedPrevious != null) {
+                PreviousStatus stored = capturedPreviousStatus(condition);
+                if (stored != null && stored.sameStatusAndMode(requestedPrevious)) {
+                    if (stored.inverted() == requestedPrevious.inverted()) present = true;
+                    else return new Check(Outcome.CONFLICT, "The transition already has " + stored + " and the request adds "
+                            + requestedPrevious + ": the issue would have to satisfy both, so the transition could never run. Nothing is added; "
+                            + "remove the existing condition first (removeConditions) if the request should replace it.", groupInRoot);
+                }
             } else if (candidate.userList() != null) {
                 UserList requested = candidate.userList();
                 UserList stored = capturedUserList(condition);
@@ -477,6 +541,26 @@ final class ConditionDescriptors {
             }
         }
         return new Check(present ? Outcome.UNCHANGED : Outcome.ADD, null, groupInRoot);
+    }
+
+    /**
+     * Whether the stored condition is the one the candidate describes, by the same rules as {@link #check}: the group name without
+     * regard to case, role and user lists as sets, the inversion exactly. An unrecognized form never equals a candidate.
+     */
+    static boolean sameAs(ConditionDescriptor condition, Candidate candidate) {
+        if (candidate.nativeCondition() != null) return candidate.nativeCondition() == capturedNative(condition);
+        if (candidate.isGroup()) {
+            String group = capturedGroup(condition);
+            return group != null && group.equalsIgnoreCase(candidate.group());
+        }
+        if (candidate.previousStatus() != null) return candidate.previousStatus().equals(capturedPreviousStatus(condition));
+        if (candidate.userList() != null) {
+            UserList stored = capturedUserList(condition), requested = candidate.userList();
+            return stored != null && stored.template() == requested.template() && stored.inverted() == requested.inverted()
+                    && new HashSet<>(stored.ids()).equals(new HashSet<>(requested.ids()));
+        }
+        RoleForm role = capturedRole(condition);
+        return role != null && role.inverted() == candidate.invert() && new HashSet<Long>(role.ids()).equals(new HashSet<Long>(candidate.roleIds()));
     }
 
     /**
@@ -517,7 +601,7 @@ final class ConditionDescriptors {
     }
 
     @SuppressWarnings("unchecked")
-    private static ConditionDescriptor createCondition(Candidate candidate, String functionId) {
+    static ConditionDescriptor createCondition(Candidate candidate, String functionId) {
         ConditionDescriptor created = DescriptorFactory.getFactory().createConditionDescriptor();
         created.setType(TYPE_CLASS);
         // Jira reads a condition without a name back with the empty name (and writes the same XML for both), so the
@@ -529,6 +613,12 @@ final class ConditionDescriptors {
             args.put(ARG_GROUP, candidate.group());
         } else if (candidate.nativeCondition() != null) {
             args.put(ARG_CLASS, candidate.nativeCondition().className);
+        } else if (candidate.previousStatus() != null) {
+            PreviousStatus previous = candidate.previousStatus();
+            args.put(PreviousStatusHistory.ARG_CLASS, PreviousStatusHistory.CONDITION_CLASS);
+            args.put(PreviousStatusHistory.ARG_STATUS_ID, previous.statusId());
+            args.put(PreviousStatusHistory.ARG_MODE, previous.mode().name());
+            args.put(PreviousStatusHistory.ARG_INVERT, Boolean.toString(previous.inverted()));
         } else {
             UserList userList = candidate.userList();
             if (userList == null) {
@@ -551,13 +641,13 @@ final class ConditionDescriptors {
 
     // ---- recognition --------------------------------------------------------------------------------------------
 
-    private static ConditionsDescriptor root(ActionDescriptor action) {
+    static ConditionsDescriptor root(ActionDescriptor action) {
         RestrictionDescriptor restriction = action.getRestriction();
         return restriction == null ? null : restriction.getConditionsDescriptor();
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Object> children(ConditionsDescriptor group) {
+    static List<Object> children(ConditionsDescriptor group) {
         List<Object> list = group.getConditions();
         return list == null ? Collections.<Object>emptyList() : list;
     }
@@ -566,7 +656,7 @@ final class ConditionDescriptors {
         return type == null || type.isEmpty() || AND.equals(type);
     }
 
-    private static String operator(ConditionsDescriptor group) {
+    static String operator(ConditionsDescriptor group) {
         String type = group.getType();
         return type == null || type.isEmpty() ? AND : type;
     }
@@ -591,6 +681,9 @@ final class ConditionDescriptors {
         if (candidate.nativeCondition() != null) {
             return candidate.nativeCondition().className.equals(className) && capturedNative(condition) == null;
         }
+        if (candidate.previousStatus() != null) {
+            return PreviousStatusHistory.CONDITION_CLASS.equals(className) && capturedPreviousStatus(condition) == null;
+        }
         if (candidate.userList() != null) {
             return candidate.userList().template.cannedClass.equals(args.get(ARG_CANNED)) && capturedUserList(condition) == null;
         }
@@ -603,6 +696,13 @@ final class ConditionDescriptors {
                 : NativeCondition.ASSIGNEE.className.equals(className) ? NativeCondition.ASSIGNEE
                 : NativeCondition.HIDE.className.equals(className) ? NativeCondition.HIDE : null;
         return nativeCondition != null && plain(condition, NATIVE_ARGS) ? nativeCondition : null;
+    }
+
+    /** The Control {@code previous_status} condition in the exact form (no negation, no name, only its four arguments); null for anything else. */
+    private static PreviousStatus capturedPreviousStatus(ConditionDescriptor condition) {
+        if (!plain(condition, PREVIOUS_STATUS_ARGS)) return null;
+        PreviousStatusHistory.Spec spec = PreviousStatusHistory.parse(condition.getArgs());
+        return spec == null ? null : new PreviousStatus(spec.statusId(), spec.mode(), spec.invert());
     }
 
     private static UserList capturedUserList(ConditionDescriptor condition) {

@@ -290,3 +290,16 @@ test('GH-7 paid runs accept the listed fallback model; no other scenario and no 
   }
   assert.throws(() => assertPaidConfiguration(fallback, 'customfields_lab_two_screens'), /PAID_RUN_CONFIG/);
 });
+
+test('only the dependent workflow preview gets the higher paid token ceiling', async () => {
+  const { PAID_RUNS, assertPaidConfiguration } = await import('./paid-run-configuration.mjs');
+  for (const scenario of Object.keys(PAID_RUNS)) {
+    const limit = scenario === 'workflow_dependent_preview_101226' ? 900000 : 300000;
+    const config = { ...allowed, tokenLimit: { mode: 'soft', limit } };
+    assert.equal(assertPaidConfiguration(config, scenario).maxTokensPerRun, limit);
+    const otherLimit = limit === 900000 ? 300000 : 900000;
+    assert.throws(() => assertPaidConfiguration({
+      ...config, tokenLimit: { mode: 'soft', limit: otherLimit },
+    }, scenario), /PAID_RUN_CONFIG/);
+  }
+});

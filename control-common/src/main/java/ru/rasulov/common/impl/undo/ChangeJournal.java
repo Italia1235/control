@@ -65,7 +65,8 @@ public class ChangeJournal implements DisposableBean {
             "set_screen_scheme_operations", "assign_issue_type_screen_scheme", "create_screen_scheme", "set_project_issue_types",
             "publish_workflow_draft", "update_field_contexts", "remove_field_from_screens", "move_screen_fields", "edit_screen_layout",
             "edit_workflow", "rename_workflow", "update_status", "configure_workflow_validators",
-            "configure_workflow_conditions", "configure_workflow")));
+            "configure_workflow_conditions", "configure_workflow", "migrate_workflow_status",
+            "set_project_role_actors")));
     private final JournalStore store;
     private final NamedLock locks;
     private final ActionPlanStore plans;

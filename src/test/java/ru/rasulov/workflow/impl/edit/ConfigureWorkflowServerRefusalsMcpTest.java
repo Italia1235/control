@@ -69,7 +69,7 @@ public class ConfigureWorkflowServerRefusalsMcpTest {
                         mock(WorkflowAssigner.class), mock(WorkflowCloner.class), mock(WorkflowDraftPublisher.class),
                         mock(WorkflowReader.class), mock(WorkflowRenamer.class),
                         mock(StatusUpdater.class), mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class),
-                        mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class)),
+                        mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class), mock(ru.rasulov.workflow.api.WorkflowStatusMigrator.class)),
                         new ChangeTools(world.journalFixture.journal, world.journalFixture.guard, runner, world.journalFixture.plans, applies)));
                 String arguments = prepared.request(world).toString();
                 java.util.Map<String, String> before = new java.util.LinkedHashMap<>();

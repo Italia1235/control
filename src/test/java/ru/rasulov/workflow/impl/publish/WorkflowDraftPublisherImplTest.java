@@ -349,6 +349,38 @@ public class WorkflowDraftPublisherImplTest {
         assertEquals(PublishErrorCode.VALIDATION_ERROR, blank.getErrorCode());
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    public void previewReportsChangedStepPropertiesWhenOnlyStepPropertiesDiffer() throws Exception {
+        WorkflowDescriptor activeDesc = descriptor(false);
+        WorkflowDescriptor draftDesc = descriptor(false);
+        ((com.opensymphony.workflow.loader.StepDescriptor) activeDesc.getSteps().get(0))
+                .getMetaAttributes().put("acme.removed", "old");
+        ((com.opensymphony.workflow.loader.StepDescriptor) activeDesc.getSteps().get(0))
+                .getMetaAttributes().put("jira.issue.editable", "true");
+        ((com.opensymphony.workflow.loader.StepDescriptor) draftDesc.getSteps().get(0))
+                .getMetaAttributes().put("jira.issue.editable", "false");
+        ((com.opensymphony.workflow.loader.StepDescriptor) draftDesc.getSteps().get(0))
+                .getMetaAttributes().put("jira.permission.comment.projectrole", "10000");
+
+        when(active.getDescriptor()).thenReturn(activeDesc);
+        when(active.getLinkedStatusObjects()).thenReturn(Arrays.asList(open, progress));
+        when(draft.getDescriptor()).thenReturn(draftDesc);
+        when(draft.getLinkedStatusObjects()).thenReturn(Arrays.asList(open, progress));
+
+        PublishWorkflowDraftResponse preview = publisher.publish(preview(NAME));
+
+        assertEquals(PublishStatus.WOULD_PUBLISH, preview.getStatus());
+        assertTrue(preview.getChanges().isDescriptorChanged());
+        assertTrue(preview.getChanges().getAddedStatuses().isEmpty());
+        assertTrue(preview.getChanges().getChangedTransitions().isEmpty());
+        assertEquals(Arrays.asList(
+                "step 1 property 'acme.removed' 'old' -> absent",
+                "step 1 property 'jira.issue.editable' 'true' -> 'false'",
+                "step 1 property 'jira.permission.comment.projectrole' absent -> '10000'"),
+                preview.getChanges().getChangedStepProperties());
+    }
+
     private void draftRemovesReview() throws Exception {
         when(active.getDescriptor()).thenReturn(descriptor(true));
         when(active.getLinkedStatusObjects()).thenReturn(Arrays.asList(open, progress, review));

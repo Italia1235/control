@@ -297,6 +297,7 @@ public class WorkflowDraftPublisherImpl implements WorkflowDraftPublisher {
             if (!newActions.containsKey(entry.getKey())) removed.add(entry.getValue().getName());
         }
         return new DraftChanges(missingFrom(after, before), missingFrom(before, after), added, removed, changed,
+                DescriptorDiff.stepPropertyChanges(active.getDescriptor(), draft.getDescriptor()),
                 !definition(active.getDescriptor()).equals(definition(draft.getDescriptor())));
     }
 

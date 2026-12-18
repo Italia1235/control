@@ -11,6 +11,9 @@ import { ISSUE_TYPE_ENV, resolveIssueType } from './issue-type.mjs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { collectPreflightSources, describeBlocked, evaluatePreflight } from './preflight.mjs';
+import { classifyOutcome, computeFingerprint, decideRepeat, lastRun, writeRunRecord } from './fingerprint.mjs';
+import { requireTools } from './setup-helpers.mjs';
 import { createInterface } from 'node:readline/promises';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -30,7 +33,7 @@ const ASSISTANT_TIMEOUT_MS = 20 * 60_000;
 const MCP_TIMEOUT_MS = 2 * 60_000;
 const OPERATION_TIMEOUT_MS = 5 * 60_000;
 const RUNNING_OPERATION = new Set(['QUEUED', 'RUNNING', 'CANCEL_REQUESTED']);
-const USAGE = 'Usage: node evals/live/run.mjs <scenario-folder> [--assistant-model MODEL] [--user-model MODEL] [--max-turns N] [--human-user] [--check | --setup-only]\n'
+const USAGE = 'Usage: node evals/live/run.mjs <scenario-folder> [--assistant-model MODEL] [--user-model MODEL] [--max-turns N] [--human-user] [--rerun "<reason>"] [--check | --setup-only]\n'
   + '       node evals/live/run.mjs --regrade <path-to-run-folder>';
 
 const USER_ENVELOPE = 'Ты играешь пользователя в диалоге. Ответь только JSON: '
@@ -82,12 +85,16 @@ async function requireStandLease(options, baseUrl, env, warn = console.warn) {
 
 function parseArgs(argv) {
   const options = { scenario: null, maxTurns: 15, check: false, setupOnly: false, regrade: null, humanUser: false,
-    assistantModel: null, userModel: null };
+    assistantModel: null, userModel: null, rerun: null };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--check') options.check = true;
     else if (argv[i] === '--setup-only') options.setupOnly = true;
     else if (argv[i] === '--human-user') options.humanUser = true;
     else if (argv[i] === '--regrade' && argv[i + 1]) options.regrade = argv[++i];
+    else if (argv[i] === '--rerun') {
+      options.rerun = argv[++i]?.trim();
+      if (!options.rerun || options.rerun.startsWith('--')) throw new Error(USAGE);
+    }
     else if (argv[i] === '--assistant-model' || argv[i] === '--user-model') {
       const role = argv[i] === '--assistant-model' ? 'assistantModel' : 'userModel';
       const value = argv[++i];
@@ -298,7 +305,8 @@ async function scenarioSetup(scenario) {
   const scope = module.confirmationScope;
   if (scope !== undefined && (module.confirmation !== 'simulated-user' || typeof scope?.rules !== 'function')) throw new Error('confirmationScope needs simulated-user confirmation and a rules(runId) function');
   if (module.writePolicy !== undefined && typeof module.writePolicy !== 'function') throw new Error('setup.mjs writePolicy must be a function');
-  return { run: module.default, confirmation: module.confirmation, scope, writePolicy: module.writePolicy ?? null };
+  if (module.requiredTools !== undefined && !(Array.isArray(module.requiredTools) && module.requiredTools.every((name) => typeof name === 'string'))) throw new Error('setup.mjs requiredTools must be an array of tool names');
+  return { run: module.default, confirmation: module.confirmation, scope, writePolicy: module.writePolicy ?? null, requiredTools: module.requiredTools ?? null };
 }
 
 async function loadScenarioVerify(scenario) {
@@ -373,9 +381,9 @@ async function verifyRun(scenario, { jira, mcp, trace, conversation, prepared, l
     classifyPresentation: isSrLive || ['workflow-configure-create', 'workflow-configure-existing', 'workflow-configure-stale', 'workflow-configure-new-statuses',
       'workflow-configure-existing-structure', 'workflow-configure-existing-draft',
       'workflow-configure-existing-new-status-inactive', 'itss-mappings-private', 'itss-mappings-shared-default',
-      'screen-scheme-ops-private', 'screen-scheme-ops-shared', 'itss-assign-shared', 'screen-field-placement-bulk',
-      'workflow-postfunctions-assign', 'workflow-postfunctions-field',
-      'screen-list-find-by-name', 'screen-transition-usage-warning', 'screen-unused-no-warning', 'workflow-condition-remove-all', 'workflow-condition-remove-one', 'workflow-postfunction-protected-refusal', 'workflow-postfunction-remove-assign', 'workflow-postfunction-replace-assign', 'workflow-validator-remove-active-draft', 'workflow-validator-remove-conditional-refusal', 'workflow-validator-remove-field', 'workflow-validator-remove-stale', 'workflow-validator-remove-whole', 'workflow-validator-replace-one-plan'].includes(scenario.name),
+      'screen-scheme-ops-private', 'screen-scheme-ops-shared', 'itss-assign-shared', 'screen-field-placement-bulk', 'start-operation-single-call',
+      'workflow-postfunctions-assign', 'workflow-postfunctions-field', 'gh58-previous-status', 'gh52-condition-tree',
+      'screen-list-find-by-name', 'screen-transition-usage-warning', 'screen-unused-no-warning', 'workflow-condition-remove-all', 'workflow-condition-remove-one', 'workflow-postfunction-protected-refusal', 'workflow-postfunction-remove-assign', 'workflow-postfunction-replace-assign', 'workflow-validator-remove-active-draft', 'workflow-validator-remove-conditional-refusal', 'workflow-validator-remove-field', 'workflow-validator-remove-stale', 'workflow-validator-remove-whole', 'workflow-validator-replace-one-plan', 'step-property-editable', 'step-property-permission'].includes(scenario.name),
   });
   const confirmedSetup = (await scenarioSetup(scenario))?.confirmation === 'simulated-user'
     || scenario.name.startsWith('workflow-configure-existing-new-status-');
@@ -953,6 +961,27 @@ function conversationMarkdown(state, ending) {
   return [...header, ...turns].join('\n');
 }
 
+// Exit codes: 0 PASS, 1 dialogue error, 2 usage/setup/fatal, 3 checks failed, 4 a model's quota window is exhausted, 5 repeat without changes.
+const EXIT_MODEL_UNAVAILABLE = 4;
+const EXIT_REPEAT_REFUSED = 5;
+class ExitError extends Error {
+  constructor(code, message) { super(message); this.exitCode = code; }
+}
+
+const runsRoot = (scenario, env = process.env) => (env.LIVE_RUNS_DIR
+  ? path.join(path.resolve(env.LIVE_RUNS_DIR), scenario.name, 'runs')
+  : path.join(scenario.directory, 'runs'));
+
+async function requireModelsAvailable(models, env = process.env, warn = console.warn) {
+  const checkable = models.some(({ model }) => model && model !== 'human' && model.includes('/'));
+  const script = env.LIVE_MODEL_LIMITS_SCRIPT || path.join(HERE, '..', '..', '.omp', 'scripts', 'model-limits.mjs');
+  const rolesLimitsFile = env.LIVE_ROLES_LIMITS_FILE || path.join(HERE, '..', '..', 'build', 'sdd', 'roles-limits.json');
+  const { report, marks } = await collectPreflightSources({ script: checkable ? script : null, rolesLimitsFile });
+  const { blocked, warnings } = evaluatePreflight({ models, report: checkable ? report : { sources: [{ source: 'omp', limits: [] }] }, marks });
+  for (const warning of warnings) warn(`WARNING: ${warning}`);
+  if (blocked.length) throw new ExitError(EXIT_MODEL_UNAVAILABLE, `Модель недоступна, прогон не начат (setup и вызовы моделей не выполнялись):\n${blocked.map((item) => `  ${describeBlocked(item)}`).join('\n')}`);
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.regrade) return regrade(options.regrade);
@@ -964,10 +993,19 @@ async function main() {
   if (scenario.name.startsWith('workflow-comment-') && !options.check && !options.setupOnly && !options.humanUser) {
     throw new Error('LOCAL-005 requires --human-user: a simulated user cannot authorize live mutations.');
   }
+  const setup = await scenarioSetup(scenario);
+  const models = { assistant: options.assistantModel || process.env.DIALOG_ASSISTANT_MODEL || null,
+    user: options.humanUser ? 'human' : options.userModel || process.env.DIALOG_USER_MODEL || null };
+  if (!options.check) {
+    const needed = [];
+    if (!options.setupOnly) needed.push({ role: 'assistant', model: models.assistant });
+    if (!options.setupOnly || setup?.confirmation === 'simulated-user') needed.push({ role: 'user', model: models.user });
+    await requireModelsAvailable(needed);
+  }
   const mcp = new Mcp(jira);
   const { instructions, pluginVersion, tools } = await mcp.connect();
   console.log(`Jira ${jira.baseUrl}, control ${pluginVersion}, tools: ${tools.length}`);
-  const setup = await scenarioSetup(scenario);
+  if (setup?.requiredTools) requireTools(tools, setup.requiredTools);
   const hook = await scenarioHooks(scenario);
   const isSrLive = isSrLiveScenario(scenario.name);
   if (isSrLive) {
@@ -992,15 +1030,25 @@ async function main() {
     return;
   }
   for (const [id, value] of Object.entries(scenario.names)) console.log(`  ${id} = ${value}`);
+  const root = runsRoot(scenario);
+  let fingerprint = null;
+  if (!options.setupOnly) {
+    fingerprint = await computeFingerprint({ scenarioDirectory: scenario.directory, liveDirectory: HERE, pluginVersion, tools, instructions, models,
+      maxTurns: options.maxTurns, thinking: process.env.DIALOG_THINKING || null });
+    const repeat = decideRepeat(await lastRun(root), fingerprint, { rerun: options.rerun });
+    if (repeat.blocked) throw new ExitError(EXIT_REPEAT_REFUSED, repeat.message);
+  }
   const stamp = new Date().toISOString().replace(/[:.]/gu, '-');
-  const directory = path.join(scenario.directory, 'runs', stamp);
+  const directory = path.join(root, stamp);
   await mkdir(directory, { recursive: true });
+  const record = fingerprint ? { stamp, fingerprint, models, outcome: 'incomplete', ...(options.rerun ? { rerunReason: options.rerun } : {}) } : null;
+  const finish = (outcome) => record && writeRunRecord(directory, { ...record, outcome });
+  await finish('incomplete');
   if (evidenceContext.evidence) await writeFile(path.join(directory, 'evidence.json'), `${JSON.stringify(evidenceContext.evidence, null, 2)}\n`);
   const state = {
     scenario, jira, prepared: null, pluginVersion, instructionsLength: instructions.length, turn: 0, trace: [], conversation: [], resolved: {},
     humanUser: options.humanUser ? createInterface({ input: process.stdin, output: process.stdout }) : null,
-    models: { assistant: options.assistantModel || process.env.DIALOG_ASSISTANT_MODEL || null,
-      user: options.humanUser ? 'human' : options.userModel || process.env.DIALOG_USER_MODEL || null },
+    models,
     thinking: process.env.DIALOG_THINKING || null,
     assistant: null,
   };
@@ -1030,6 +1078,7 @@ async function main() {
     await confirmed?.complete();
   } catch (error) {
     await save(`setup failed: ${error.message}`);
+    await finish(classifyOutcome({ setupError: error.message }));
     state.humanUser?.close();
     await reportChecks(directory, [{ name: 'Setup completed', class: 'contract', ok: false, detail: error.message }]);
     throw error;
@@ -1047,6 +1096,7 @@ async function main() {
 
   let userText = scenario.opening;
   let ending = `лимит ${options.maxTurns} ходов`;
+  let dialogueError = null;
   try {
     for (state.turn = 1; state.turn <= options.maxTurns; state.turn++) {
       state.conversation.push({ role: 'user', content: userText, ...(options.humanUser ? { source: 'human' } : {}) });
@@ -1079,6 +1129,7 @@ async function main() {
     }
   } catch (error) {
     ending = `ошибка: ${error.message}`;
+    dialogueError = error.message;
     process.exitCode = 1;
   }
   await state.assistant.dispose();
@@ -1090,10 +1141,11 @@ async function main() {
   }
   console.log(`\n${ending}\nТранскрипт: ${path.relative(process.cwd(), directory)}`);
   const passed = await reportChecks(directory, await verifyRun(scenario, { jira, mcp, trace: state.trace, conversation: state.conversation, prepared, lifecycle, evidenceContext, setupTrace: confirmed?.trace, setupConversation: confirmed?.conversation }));
+  await finish(classifyOutcome({ error: dialogueError, passed }));
   if (!passed && !process.exitCode) process.exitCode = 3;
 }
 
 main().catch((error) => {
   console.error(error.message);
-  process.exitCode = 2;
+  process.exitCode = error.exitCode ?? 2;
 });

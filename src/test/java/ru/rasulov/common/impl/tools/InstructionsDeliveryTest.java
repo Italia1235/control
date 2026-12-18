@@ -58,4 +58,20 @@ public class InstructionsDeliveryTest {
         assertFalse("legacy single-kind routing workaround must be gone",
                 instructions.contains("kind: listener (catalog key)"));
     }
+
+    @Test
+    public void theToolIndexListsEveryPublishedToolWithItsArguments() {
+        ToolCatalog catalog = new ToolCatalog(mock(PluginAccessor.class));
+        String instructions = catalog.instructions();
+        int index = instructions.indexOf("\nTOOL INDEX");
+        assertTrue("the instructions end with a TOOL INDEX", index > instructions.indexOf("CODE MODE CLIENTS"));
+        String lines = instructions.substring(index);
+        for (com.fasterxml.jackson.databind.JsonNode tool : catalog.mcpTools()) {
+            assertTrue("missing from the TOOL INDEX: " + tool.get("name").asText(),
+                    lines.contains("\n" + tool.get("name").asText() + "("));
+        }
+        assertTrue("required plain argument without a mark", lines.contains("\nget_operation(operationId"));
+        assertTrue("object arguments are marked {}", lines.contains("\nconfigure_workflow(")
+                && lines.substring(lines.indexOf("\nconfigure_workflow(")).split("\n")[1].contains("{}"));
+    }
 }

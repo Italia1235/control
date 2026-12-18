@@ -191,5 +191,235 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "get_project_roles",
+    "description": "Read-only lookup of Jira project roles and their actors in one project, with pagination and optional user membership evaluation. Without role: lists all project roles sorted by name with directUserCount and groupCount (and optional membership for user/userKey). With role (numeric ID or exact role name): returns paginated actors (USER first, then GROUP; startAt >= 0 default 0, limit 1..100 default 50, nextStartAt is null on the last page). Stale deleted user keys and deleted groups are returned with exists=false. Never returns email addresses or group member lists. When user or userKey is given (mutually exclusive), membership distinguishes direct assignment, viaGroups, unresolvedGroups and effective (YES, NO, or UNKNOWN when group membership could not be checked — never claim a user has no access when effective is UNKNOWN). Read-only: never changes roles, groups, users, default actors or permission schemes.",
+    "annotations": {
+      "title": "Проектные роли и участники",
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Project key or numeric project ID."
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional project role numeric ID or exact role name. When set, returns paginated actors of that role."
+        },
+        "user": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional exact username to evaluate direct and group-based membership. Mutually exclusive with userKey."
+        },
+        "userKey": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional stable Jira user key to evaluate membership. Mutually exclusive with user."
+        },
+        "startAt": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pagination offset (0 or greater, default 0). Allowed only together with role."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Page size (1..100, default 50). Allowed only together with role."
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "set_project_role_actors",
+    "description": "Grant (ADD) or revoke (REMOVE) specific user or group actors of existing project roles within ONE Jira project without replacing the full role membership. Protocol: first call with dryRun=true, project and 1..50 changes rows; show the preview table (project, role, subject type and identifier, before/after, already-satisfied rows and all warnings such as GROUP_GRANT, ACCESS_RETAINED_VIA_GROUP, ACCESS_RETENTION_UNKNOWN, GROUP_REMOVAL_SCOPE, AFFECTS_INITIATOR, SAME_NAME_OTHER_TYPE, STALE_ASSIGNMENT) and ask for explicit human confirmation ('yes' / 'да'); then apply ONLY via start_operation with {toolName:\"set_project_role_actors\", arguments:{dryRun:false, planId}} — never call directly with dryRun=false. Batch execution is NOT atomic: rows are applied one by one through Jira APIs and re-read afterward to report per-row status and confirmed state; on PARTIALLY_CHANGED or UNKNOWN report every row honestly and never retry blindly. When free-form subject fails with AMBIGUOUS_SUBJECT (for example a group and username share a name, or username matches another user's key), inspect candidates and repeat preview with explicit userKey or group. Inactive users cannot be added (INACTIVE_USER) but can be removed; stale deleted userKey or deleted group entries present in the role can be removed with STALE_ASSIGNMENT. If role actors, subject status or permissions change before apply, start_operation returns PREVIEW_STALE without writing: build a fresh preview and ask for confirmation again. Repeated target configuration returns NO_CHANGE without duplicates. This tool does NOT create/delete global roles, does NOT change group membership, does NOT change permission schemes, does NOT change default actors, and is not automatically rolled back by Control.",
+    "annotations": {
+      "title": "Выдача и отзыв проектных ролей",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "dryRun": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "description": "Build a read-only preview and issue planId. Apply only through start_operation with {dryRun:false, planId}."
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Target Jira project key or numeric project ID."
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "description": "1 to 50 targeted ADD/REMOVE rows in this project. Each row specifies exactly one of subject, user, userKey or group.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "ADD",
+                  "REMOVE"
+                ],
+                "description": "ADD grants the role to the subject; REMOVE revokes only that direct actor assignment."
+              },
+              "role": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Existing Jira project role numeric ID or exact name."
+              },
+              "subject": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Free-form username, user key or group name; ambiguous matches fail with AMBIGUOUS_SUBJECT and candidates."
+              },
+              "user": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Exact Jira username."
+              },
+              "userKey": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Stable Jira user key (also used to remove a stale deleted-user assignment)."
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Exact Jira group name (also used to remove a stale deleted-group assignment)."
+              }
+            },
+            "required": [
+              "action",
+              "role"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "subject"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "user"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "userKey"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "group"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "user"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "subject"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "userKey"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "group"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "userKey"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "subject"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "user"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "group"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "group"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "subject"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "user"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "userKey"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "dryRun",
+        "project",
+        "changes"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

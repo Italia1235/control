@@ -57,7 +57,7 @@ public class ListStatusesNamesToolTest {
         listStatuses = new WorkflowTools(mock(WorkflowConfigurer.class), new WorkflowStatusReaderImpl(guard, catalog),
                 mock(WorkflowAssigner.class), mock(WorkflowCloner.class), mock(WorkflowDraftPublisher.class),
                 mock(WorkflowReader.class), mock(WorkflowRenamer.class), mock(StatusUpdater.class),
-                mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class))
+                mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class), mock(ru.rasulov.workflow.api.WorkflowStatusMigrator.class))
                 .tools().get("list_statuses");
     }
 

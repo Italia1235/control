@@ -19,6 +19,14 @@ public enum EditErrorCode {
     UNSUPPORTED_DESCRIPTOR,
     /** Replacing or removing a status of an active workflow needs issue migration, which is not available here. */
     MIGRATION_REQUIRED,
+    /** Step statusId in the request does not match the step's jira.status.id. */
+    STEP_STATUS_MISMATCH,
+    /** Attempt to add, update or remove a protected system step property. */
+    PROTECTED_PROPERTY,
+    /** ADD_STEP_PROPERTY on a key that already exists with a different value. */
+    PROPERTY_EXISTS,
+    /** UPDATE_STEP_PROPERTY or REMOVE_STEP_PROPERTY on a key that does not exist on the step. */
+    UNKNOWN_PROPERTY,
     /** Preview token is absent, expired, foreign, consumed, or the workflow, draft or its users changed. */
     PREVIEW_STALE,
     /** Jira refused or failed while saving, or the result could not be confirmed. */

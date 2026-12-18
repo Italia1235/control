@@ -32,6 +32,25 @@ import static org.mockito.Mockito.*;
 
 /** Public operations use MCP; frozen journal commands use internal handlers with the same AO/HSQL scenarios. */
 public class ChangeToolsMcpDatabaseTest {
+    @Test(timeout = 30000)
+    public void startReturnsTheTerminalResultOfAQuickOperationAndReplayKeepsAlreadyStarted() throws Exception {
+        try (Scenario s = new Scenario(10000)) {
+            ObjectNode args = s.args("toolName", "create_screen");
+            s.finished.put("quick", new CountDownLatch(1));
+            ObjectNode apply = args.putObject("arguments");
+            apply.put("dryRun", false);
+            apply.put("planId", s.db.plans.issue("create_screen", "admin", "quick", "fp").getId());
+            JsonNode started = s.call("start_operation", args);
+            assertEquals("COMPLETED", started.path("status").asText());
+            assertEquals("quick", started.path("result").path("resource").asText());
+            assertFalse(started.toString(), started.has("alreadyStarted"));
+            JsonNode replay = s.call("start_operation", args);
+            assertEquals(started.path("operationId").asText(), replay.path("operationId").asText());
+            assertTrue(replay.path("alreadyStarted").asBoolean());
+            assertEquals("COMPLETED", replay.path("status").asText());
+        }
+    }
+
     @Test
     public void lastRequestUndoesBothDependentOperationsButNotAnEarlierRequest() throws Exception {
         try (Scenario s = new Scenario()) {
@@ -300,7 +319,9 @@ public class ChangeToolsMcpDatabaseTest {
         final ToolRegistry registry;
         volatile boolean waitForChild;
 
-        Scenario() {
+        Scenario() { this(100); }
+
+        Scenario(long startWaitMillis) {
             UndoHandler handler = new UndoHandler() {
                 public String kind() { return "mcp.value"; }
                 public java.util.List<String> lockNames(UndoStep step) { return Collections.singletonList("mcp-values"); }
@@ -350,14 +371,14 @@ public class ChangeToolsMcpDatabaseTest {
                 return null;
             }).when(locals).postCall(any(org.slf4j.Logger.class));
             runner = new OperationRunner(db.journal, db.guard, () -> registry[0], catalog,
-                    mock(JiraAuthenticationContext.class), locals, db.plans, mock(ru.rasulov.common.impl.applies.ApplyJournal.class));
+                    mock(JiraAuthenticationContext.class), locals, db.plans, mock(ru.rasulov.common.impl.applies.ApplyJournal.class), startWaitMillis);
             ChangeTools changes = new ChangeTools(db.journal, db.guard, runner, db.plans,
                     mock(ru.rasulov.common.impl.applies.ApplyJournal.class));
             internalTools = changes.tools();
             WorkflowTools workflows = new WorkflowTools(configurer, mock(WorkflowStatusReader.class),
                     mock(WorkflowAssigner.class), mock(WorkflowCloner.class), mock(WorkflowDraftPublisher.class),
                     mock(WorkflowReader.class), mock(WorkflowRenamer.class), mock(StatusUpdater.class),
-                    mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class));
+                    mock(WorkflowCopier.class), mock(WorkflowValidatorReader.class), mock(WorkflowConditionReader.class), mock(WorkflowPostFunctionReader.class), mock(ru.rasulov.workflow.api.WorkflowStatusMigrator.class));
             registry[0] = new ToolRegistry(Arrays.asList(trackedDomain, workflows, changes));
             this.registry = registry[0];
             server = new McpServer(db.guard, catalog, registry[0]);

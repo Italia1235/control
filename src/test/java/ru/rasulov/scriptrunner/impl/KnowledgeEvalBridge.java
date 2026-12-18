@@ -31,7 +31,7 @@ public final class KnowledgeEvalBridge {
             return;
         }
         var installed = new KnowledgeTools.ScriptRunner(true, true, args[1]);
-        var tools = new KnowledgeTools(() -> new KnowledgeTools.Instance(args[0], installed), corpus);
+        var tools = KnowledgeToolsTest.offlineTools(() -> new KnowledgeTools.Instance(args[0], installed), corpus);
         if (measure) {
             measureSearch(tools, corpus.version(), target);
             return;

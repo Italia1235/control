@@ -2,8 +2,8 @@
 id: contract.post-function
 type: contract
 title: "ScriptRunner DC — Workflow Post Function"
-summary: "5-блочный контракт Post Function: для текущей задачи перехода читай поля через issue.getCustomFieldValue(...) и меняй через issue.set { … } до штатного сохранения; без issue.update и повторного transition."
-revision: 3
+summary: "Текущая задача перехода: issue.getCustomFieldValue(...) для чтения, issue.set { … } до сохранения."
+revision: 4
 kinds: [post_function]
 status: documented
 sources: [https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/features/workflows/post-functions/custom-post-functions.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/update-issues.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/update-fields.md]
@@ -44,10 +44,11 @@ issue.set {
 ## Ловушки
 | Симптом / условие | Реальный баг | Конкретная защита |
 | --- | --- | --- |
-| `issue.update { … }` для текущей задачи перехода | Двойное сохранение, конфликт с историей/индексом перехода | Для текущей задачи используй `issue.set { … }` до сохранения; `target.update { … }` — только для отдельной сохранённой задачи |
-| Повторный `issue.transition(...)` текущей задачи внутри её post-function | Ломает состояние текущего перехода | Не запускай повторный `issue.transition(...)` той же задачи; делай это только для отдельной задачи |
-| Использование `event` или `ComponentAccessor` для чтения поля | `event` отсутствует; лишний boilerplate | Используй `issue.getCustomFieldValue(nameOrLongId)` и `transientVars` |
-| Правка текущей + связанной задачи как «транзакция» | Частичный сбой не откатывает уже сохранённое | Разделяй эффекты, проверяй права и не обещай rollback |
+| `issue.update { … }` на текущей задаче | Двойное сохранение, конфликт с историей/индексом | `issue.set { … }` до сохранения; `target.update { … }` только для другой сохранённой задачи |
+| Повторный `issue.transition(...)` текущей задачи | Ломает переход | Повторный переход допустим только для другой задачи |
+| `event` или `ComponentAccessor` при чтении поля | `event` отсутствует; лишний код | Используй `issue.getCustomFieldValue(nameOrLongId)` и `transientVars` |
+| `field=…` из script-file | У Custom script post-function нет параметров и binding `field` | Не переноси параметры; числовой ID поля из инструмента задай именованной `Long`-константой |
+| Запись в текущую и связанную задачи | Частичный сбой не откатывает сохранённое | Разделяй эффекты, проверяй права, не обещай rollback |
 
 ## Граница применимости
-Штатные действия перехода покрывает `configure_workflow` (чтение: `get_workflow_postfunctions`): `assign_to_reporter`, `assign_to_current_user`, `update_issue_field` (только фиксированное значение для `priority`, `summary`, `description`, `environment`) и правило `resolution` (`SET`/`CLEAR`/`PRESERVE`). Если запрос покрыт `configure_workflow` и нужно настроить эту Jira — не пиши Groovy: read → `dryRun=true` → таблица → подтверждение → `start_operation`; если явно запрошен Groovy — укажи альтернативу и дай Groovy. Groovy `post_function` нужен для custom fields, вычисляемых/условных значений, очистки полей, другой задачи и Create/COMMON-переходов. Для блокировки перехода с ошибкой нужен `validator`. Сначала верни полный Groovy, затем позицию и ограничения; неизвестный ID/логин оставь `null` с выходом, не подставляй `admin`. `DOCUMENTED_ONLY` — документация DC без стендовой проверки; код не устанавливается и не выполняется.
+Для штатных действий используй `configure_workflow` (чтение: `get_workflow_postfunctions`): `assign_to_reporter`, `assign_to_current_user`, `update_issue_field` (фиксированные `priority`, `summary`, `description`, `environment`), `copy_existing` (копия существующей post-function этого workflow, например ScriptRunner, с другого перехода), `resolution` (`SET`/`CLEAR`/`PRESERVE`). Если инструмент покрывает запрос: read → `dryRun=true` → таблица → подтверждение → `start_operation`; если явно запрошен Groovy — укажи альтернативу и дай код. `post_function` нужен для custom fields, вычисляемых/условных значений, очистки полей, другой задачи и Create/COMMON. Для блокировки перехода с ошибкой нужен `validator`. Верни полный код, позицию и ограничения; неизвестный ID/логин — `null` с выходом, не `admin`. `DOCUMENTED_ONLY`: без установки и проверки на стенде.
