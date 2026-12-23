@@ -88,6 +88,7 @@ public class PlanFieldScreensMcpSmokeTest {
         permissions = mock(GlobalPermissionManager.class);
         admin = mock(ApplicationUser.class);
         when(admin.getKey()).thenReturn("admin");
+        when(admin.isActive()).thenReturn(true);
         when(authenticationContext.getLoggedInUser()).thenReturn(admin);
         when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
         itssManager = mock(IssueTypeScreenSchemeManager.class);
@@ -129,7 +130,8 @@ public class PlanFieldScreensMcpSmokeTest {
 
         ClusterLock lock = mock(ClusterLock.class);
         ActionPlanCodec codec = new ActionPlanCodec();
-        AdministratorGuard guard = new AdministratorGuard(authenticationContext, permissions);
+        AdministratorGuard guard = new AdministratorGuard(authenticationContext, permissions,
+                ru.rasulov.common.impl.TestControlSettings.disabled());
         FieldScreenServiceImpl service = new FieldScreenServiceImpl(customFields, fields, guard,
                 new NamedLock(JiraMocks.lockService(lock)),
                 new ScreenPlanner(projectManager, schemeManager, itssManager), new ScreenWriter(mock(FieldScreenManager.class)),

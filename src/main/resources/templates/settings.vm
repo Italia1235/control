@@ -1,0 +1,143 @@
+<html>
+<head>
+    <title>$titleHtml</title>
+    <meta name="decorator" content="atl.admin">
+    <meta name="admin.active.section" content="admin_plugins_menu/control-admin-section">
+    <meta name="admin.active.tab" content="control-settings-link">
+    $webResourceManager.requireResourcesForContext("control-settings")
+</head>
+<body>
+<div id="control-settings"
+     data-search-url="$searchUrlHtml"
+     data-selected="$selectedHtml"
+     data-i18n="$i18nHtml"
+     data-current-user-key="$currentUserKeyHtml"
+     data-status="$status">
+    <h2>$headingHtml
+        #if ($unavailable)
+            <span class="aui-lozenge aui-lozenge-error">$statusUnavailableHtml</span>
+        #elseif ($corrupted)
+            <span class="aui-lozenge aui-lozenge-error">$statusCorruptedHtml</span>
+        #elseif ($enabled)
+            <span class="aui-lozenge aui-lozenge-success aui-lozenge-subtle">$statusEnabledHtml</span>
+        #else
+            <span class="aui-lozenge aui-lozenge-subtle">$statusDisabledHtml</span>
+        #end
+    </h2>
+
+    <p>$descriptionHtml</p>
+
+    #if ($saved && !$corrupted && !$unavailable)
+        <div class="aui-message aui-message-success" role="status"><p>$savedHtml</p></div>
+    #end
+
+    <div id="control-settings-error" class="aui-message aui-message-error cs-hidden" role="alert"></div>
+
+    #if ($unavailable)
+        <div class="aui-message aui-message-error" role="alert">
+            <p class="title"><strong>$unavailableTitleHtml</strong></p>
+            <p>$unavailableMessageHtml</p>
+        </div>
+    #end
+
+    #if ($corrupted)
+        <div class="aui-message aui-message-warning" role="alert">
+            <p class="title"><strong>$corruptedTitleHtml</strong></p>
+            <p>$corruptedMessageHtml</p>
+        </div>
+    #end
+
+    #if ($canEdit)
+        <form id="control-settings-form" class="aui top-label" method="post" action="$actionHtml">
+            <input type="hidden" name="$tokenNameHtml" value="$tokenHtml">
+            <input type="hidden" id="control-settings-enabled-value" name="enabled" value="#if($enabled)true#{else}false#end">
+
+            <div class="field-group">
+                <div class="checkbox">
+                    <input class="checkbox" type="checkbox" id="control-settings-enabled-toggle"#if($enabled) checked="checked"#end>
+                    <label for="control-settings-enabled-toggle">$enabledLabelHtml</label>
+                </div>
+                <div class="description">$enabledDescriptionHtml</div>
+            </div>
+
+            <div class="field-group">
+                <label for="control-settings-admins">$adminsLabelHtml</label>
+                <input type="hidden" id="control-settings-admins" class="long-field">
+                <div id="control-settings-keys-inputs">
+                    #foreach($item in $selectedItems)
+                        <input type="hidden" name="keys" value="$item.keyHtml">
+                    #end
+                </div>
+                <div class="description">$adminsDescriptionHtml</div>
+            </div>
+
+            <div class="buttons-container">
+                <button type="submit" id="control-settings-save" class="aui-button aui-button-primary">$saveHtml</button>
+            </div>
+        </form>
+    #end
+
+    <hr class="cs-section-divider">
+
+    <section id="control-settings-comment-screen"
+             data-screen-selected="$commentScreenSelectedHtml"
+             data-comment-screen-status="$commentScreenStatus">
+        <h2>$commentScreenHeadingHtml
+            #if ($commentScreenUnavailable)
+                <span class="aui-lozenge aui-lozenge-error">$statusUnavailableHtml</span>
+            #elseif ($commentScreenCorrupted || $commentScreenMissing)
+                <span class="aui-lozenge aui-lozenge-current">$commentScreenNotSetHtml</span>
+            #elseif ($commentScreenSet)
+                <span class="aui-lozenge aui-lozenge-success aui-lozenge-subtle">$commentScreenNameHtml (ID $commentScreenIdHtml)</span>
+            #else
+                <span class="aui-lozenge aui-lozenge-subtle">$commentScreenNotSetHtml</span>
+            #end
+        </h2>
+
+        <p>$commentScreenDescriptionHtml</p>
+
+        <div id="control-comment-screen-error" class="aui-message aui-message-error cs-hidden" role="alert"></div>
+
+        #if ($commentScreenUnavailable)
+            <div class="aui-message aui-message-error" role="alert">
+                <p class="title"><strong>$commentScreenUnavailableTitleHtml</strong></p>
+                <p>$commentScreenUnavailableMessageHtml</p>
+            </div>
+        #end
+
+        #if ($commentScreenMissing)
+            <div class="aui-message aui-message-warning" role="alert">
+                <p class="title"><strong>$commentScreenMissingTitleHtml</strong></p>
+                <p>$commentScreenMissingMessageHtml</p>
+            </div>
+        #end
+
+        #if ($commentScreenCorrupted)
+            <div class="aui-message aui-message-warning" role="alert">
+                <p class="title"><strong>$commentScreenCorruptedTitleHtml</strong></p>
+                <p>$commentScreenCorruptedMessageHtml</p>
+            </div>
+        #end
+
+        #if ($commentScreenCanEdit)
+            <form id="control-comment-screen-form" class="aui top-label" method="post" action="$actionHtml">
+                <input type="hidden" name="$tokenNameHtml" value="$tokenHtml">
+                <input type="hidden" name="section" value="commentRequiredScreen">
+                <input type="hidden" id="control-comment-screen-value" name="screenId" value="#if($commentScreenSet)$commentScreenIdHtml#end">
+
+                <div class="field-group">
+                    <label for="control-comment-screen-picker">$commentScreenLabelHtml</label>
+                    <input type="hidden" id="control-comment-screen-picker" class="long-field">
+                    <div class="description">$commentScreenFieldDescriptionHtml</div>
+                </div>
+
+                <div class="buttons-container">
+                    <button type="submit" id="control-comment-screen-save" class="aui-button aui-button-primary">$commentScreenSaveHtml</button>
+                    <button type="button" id="control-comment-screen-clear" class="aui-button">$commentScreenClearHtml</button>
+                </div>
+            </form>
+        #end
+    </section>
+</div>
+</body>
+</html>

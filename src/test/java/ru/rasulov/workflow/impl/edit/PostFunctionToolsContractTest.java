@@ -72,6 +72,24 @@ public class PostFunctionToolsContractTest {
         }
     }
 
+    @Test public void theDescriptionsNameTheOnlyReplaceableArgumentAndAskToShowTheOverride() throws Exception {
+        JsonNode configure = tool("configure_workflow");
+        JsonNode functions = configure.path("input_schema").path("properties").path("transitionRules").path("items")
+                .path("properties").path("addPostFunctions");
+        String description = configure.path("description").textValue();
+        String list = functions.path("description").textValue();
+        String overrides = functions.path("items").path("properties").path("parameters").path("properties").path("argOverrides")
+                .path("description").textValue();
+        for (String text : new String[]{description, list, overrides}) {
+            assertTrue(text, text.contains("CustomScriptFunction") && text.contains("field"));
+        }
+        for (String text : new String[]{description, overrides}) assertTrue(text, text.contains("any other function"));
+        assertTrue(description, description.contains("verbatim and in full"));
+        String reader = tool("get_workflow_postfunctions").path("description").textValue();
+        assertFalse(reader, reader.contains("lists the arguments that its argOverrides may replace"));
+        assertTrue(reader, reader.contains("CustomScriptFunction"));
+    }
+
     @Test public void addPostFunctionsIsAClosedTemplateSpecificArrayOfAtMostTen() throws Exception {
         JsonNode transition = tool("configure_workflow").path("input_schema").path("properties").path("transitionRules").path("items");
         assertFalse(transition.get("additionalProperties").booleanValue());

@@ -667,6 +667,35 @@ public class ConfigureWorkflowContractTest {
         }
     }
 
+    @Test
+    public void commentRequiredSettingsScreenRuleIsDocumentedInRulesAndWorkflowCatalog() throws Exception {
+        String rules;
+        try (InputStream input = getClass().getResourceAsStream("/llm/rules.md")) {
+            assertNotNull(input);
+            rules = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertTrue("rules.md must explain comment_required settings screen substitution",
+                rules.contains("screenSource") && rules.contains("SETTINGS") && rules.contains("TRANSITION_SCREEN_MISSING"));
+
+        JsonNode configure = null;
+        try (InputStream input = getClass().getResourceAsStream("/llm/workflow-tools.json")) {
+            assertNotNull(input);
+            for (JsonNode tool : new ObjectMapper().readTree(input)) {
+                if ("configure_workflow".equals(tool.path("name").asText())) configure = tool;
+            }
+        }
+        assertNotNull(configure);
+        String toolDesc = configure.path("description").asText();
+        assertTrue("configure_workflow description must document Control settings screen substitution",
+                toolDesc.contains("screenSource") && toolDesc.contains("SETTINGS") && toolDesc.contains("TRANSITION_SCREEN_MISSING"));
+
+        String templateDesc = configure.path("input_schema").path("properties").path("transitionRules")
+                .path("items").path("properties").path("addValidators").path("items").path("properties")
+                .path("template").path("description").asText();
+        assertTrue("comment_required template description must instruct omitting screen so Control substitutes from settings",
+                templateDesc.contains("screenSource") && templateDesc.contains("SETTINGS") && templateDesc.contains("TRANSITION_SCREEN_MISSING"));
+    }
+
     private JsonNode schema() throws Exception {
         try (InputStream input = getClass().getResourceAsStream("/llm/workflow-tools.json")) {
             assertNotNull(input);

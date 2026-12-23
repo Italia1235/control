@@ -37,6 +37,7 @@ import ru.rasulov.scriptrunner.impl.BehaviourTemplateCodec.DecodeResult;
 import ru.rasulov.scriptrunner.impl.BehaviourTemplateCodec.Form;
 import ru.rasulov.scriptrunner.impl.BehaviourTemplateCodec.ManagedSpec;
 import ru.rasulov.scriptrunner.impl.BehaviourTemplateCodec.Rule;
+import ru.rasulov.scriptrunner.impl.BehaviourTemplateCodec.Presence;
 import ru.rasulov.scriptrunner.impl.BehaviourTemplateCodec.RuleCondition;
 
 import java.util.ArrayList;
@@ -94,6 +95,7 @@ final class BehaviourConfigurationPlanner {
     enum FieldSupport {
         TEXT,
         SINGLE_SELECT,
+        NUMBER,
         OTHER
     }
 
@@ -281,16 +283,24 @@ final class BehaviourConfigurationPlanner {
         }
         List<ResolvedMapping> resolvedMappings = resolveMappings(request.mappings());
         List<ProjectPair> targetPairs = resolvedMappings.stream().map(ResolvedMapping::pair).toList();
+        Map<String, ResolvedField> resolvedFields = resolveFields(request.rules());
+        Set<String> presenceSelects = new HashSet<>();
+        for (Rule rule : request.rules()) {
+            for (RuleCondition condition : rule.leaves()) {
+                if (condition.operator() != null && resolvedFields.get(condition.fieldId()).support() == FieldSupport.SINGLE_SELECT) {
+                    presenceSelects.add(condition.fieldId());
+                }
+            }
+        }
         ManagedSpec targetSpec;
         try {
-            targetSpec = new ManagedSpec(BehaviourTemplateCodec.TEMPLATE_VERSION, targetPairs, request.rules());
+            targetSpec = new ManagedSpec(BehaviourTemplateCodec.versionFor(request.rules()), targetPairs, request.rules(), presenceSelects);
         } catch (IllegalArgumentException e) {
             throw new InvalidRequestException(e.getMessage());
         }
 
         Map<String, String> resolvedStatuses = resolveStatuses(targetSpec);
         Map<String, String> resolvedRoles = resolveRoles(targetSpec);
-        Map<String, ResolvedField> resolvedFields = resolveFields(targetSpec);
         Map<String, Map<String, Map<String, String>>> resolvedOptions =
                 validateFieldApplicabilityAndOptions(targetSpec, resolvedMappings, resolvedFields);
 
@@ -453,8 +463,15 @@ final class BehaviourConfigurationPlanner {
     }
 
     private List<RawMapping> parseMappings(JsonNode node) {
+        return parseMappings(node, Integer.MAX_VALUE);
+    }
+
+    static List<RawMapping> parseMappings(JsonNode node, int maxItems) {
         if (node == null || !node.isArray() || node.isEmpty()) {
             throw new InvalidRequestException("Field 'mappings' must be a non-empty array.");
+        }
+        if (node.size() > maxItems) {
+            throw new InvalidRequestException("Field 'mappings' must contain at most " + maxItems + " items.");
         }
         List<RawMapping> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -501,7 +518,7 @@ final class BehaviourConfigurationPlanner {
             if ("*".equals(target)) {
                 throw new InvalidRequestException(path + ".target cannot be '*'.");
             }
-            List<RuleCondition> when = parseConditions(item.get("when"), path + ".when");
+            List<RuleCondition> when = parseConditions(item.get("when"), path + ".when", 0);
             ActionBranch thenBranch = parseBranch(item.get("then"), path + ".then");
             ActionBranch otherwiseBranch = parseBranch(item.get("otherwise"), path + ".otherwise");
             try {
@@ -513,7 +530,10 @@ final class BehaviourConfigurationPlanner {
         return out;
     }
 
-    private List<RuleCondition> parseConditions(JsonNode node, String path) {
+    private List<RuleCondition> parseConditions(JsonNode node, String path, int depth) {
+        if (depth > BehaviourTemplateCodec.MAX_GROUP_DEPTH) {
+            throw new InvalidRequestException(path + " exceeds the maximum group depth of " + BehaviourTemplateCodec.MAX_GROUP_DEPTH + ".");
+        }
         if (node == null || !node.isArray() || node.isEmpty()) {
             throw new InvalidRequestException(path + " must be a non-empty array.");
         }
@@ -529,13 +549,35 @@ final class BehaviourConfigurationPlanner {
             try {
                 kind = ConditionKind.valueOf(kindText);
             } catch (IllegalArgumentException e) {
-                throw new InvalidRequestException(cPath + ".kind must be FIELD, STATUS, or ROLE.");
+                throw new InvalidRequestException(cPath + ".kind must be FIELD, STATUS, ROLE, ANY or ALL. "
+                        + "For presence use {\"kind\":\"ANY\",\"conditions\":[{\"kind\":\"FIELD\","
+                        + "\"field\":\"summary\",\"operator\":\"IS_NOT_EMPTY\"}]} or IS_EMPTY. "
+                        + "Use FIELD with equals for literal comparison. For unsupported logic use "
+                        + "search_scriptrunner_knowledge (behaviour) rather than probing further.");
             }
             try {
                 switch (kind) {
+                    case ANY, ALL -> {
+                        requireExactKeys(item, Set.of("kind", "conditions"), cPath);
+                        out.add(RuleCondition.group(kind, parseConditions(item.get("conditions"), cPath + ".conditions", depth + 1)));
+                    }
                     case FIELD -> {
-                        requireExactKeys(item, FIELD_COND_KEYS, cPath);
                         String field = requireSingleLineText(item.get("field"), cPath + ".field", MAX_NAME_LENGTH);
+                        if (item.has("equals") == item.has("operator")) {
+                            throw new InvalidRequestException(cPath + " requires exactly one of equals (literal) "
+                                    + "or operator (IS_EMPTY or IS_NOT_EMPTY).");
+                        }
+                        if (item.has("operator")) {
+                            requireExactKeys(item, Set.of("kind", "field", "operator"), cPath);
+                            String operator = requireNonBlankText(item.get("operator"), cPath + ".operator", 16);
+                            try {
+                                out.add(RuleCondition.presence(field, Presence.valueOf(operator)));
+                            } catch (IllegalArgumentException invalid) {
+                                throw new InvalidRequestException(cPath + ".operator must be IS_EMPTY or IS_NOT_EMPTY; use equals for literal comparison.");
+                            }
+                            continue;
+                        }
+                        requireExactKeys(item, FIELD_COND_KEYS, cPath);
                         JsonNode eqNode = item.get("equals");
                         if (eqNode == null || !eqNode.isTextual()) {
                             throw new InvalidRequestException(cPath + ".equals must be a string.");
@@ -592,6 +634,11 @@ final class BehaviourConfigurationPlanner {
     }
 
     private List<ResolvedMapping> resolveMappings(List<RawMapping> rawMappings) {
+        return resolveMappings(projects, issueTypeSchemes, rawMappings);
+    }
+
+    static List<ResolvedMapping> resolveMappings(
+            ProjectManager projects, IssueTypeSchemeManager issueTypeSchemes, List<RawMapping> rawMappings) {
         Map<String, Project> projectCache = new HashMap<>();
         Map<Long, Map<String, IssueType>> projectTypesCache = new HashMap<>();
         Map<ProjectPair, ResolvedMapping> resolved = new TreeMap<>(
@@ -636,7 +683,7 @@ final class BehaviourConfigurationPlanner {
     private Map<String, String> resolveStatuses(ManagedSpec spec) {
         Map<String, String> out = new TreeMap<>();
         for (Rule rule : spec.rules()) {
-            for (RuleCondition cond : rule.when()) {
+            for (RuleCondition cond : rule.leaves()) {
                 if (cond.kind() == ConditionKind.STATUS && !out.containsKey(cond.id())) {
                     Status status = constants.getStatus(cond.id());
                     if (status == null) {
@@ -652,7 +699,7 @@ final class BehaviourConfigurationPlanner {
     private Map<String, String> resolveRoles(ManagedSpec spec) {
         Map<String, String> out = new TreeMap<>();
         for (Rule rule : spec.rules()) {
-            for (RuleCondition cond : rule.when()) {
+            for (RuleCondition cond : rule.leaves()) {
                 if (cond.kind() == ConditionKind.ROLE && !out.containsKey(cond.id())) {
                     long roleId;
                     try {
@@ -671,10 +718,12 @@ final class BehaviourConfigurationPlanner {
         return out;
     }
 
-    private Map<String, ResolvedField> resolveFields(ManagedSpec spec) {
+    private Map<String, ResolvedField> resolveFields(List<Rule> rules) {
         Set<String> allIds = new TreeSet<>();
-        allIds.addAll(spec.targetFields());
-        allIds.addAll(spec.controllingFields());
+        for (Rule rule : rules) {
+            allIds.add(rule.targetFieldId());
+            allIds.addAll(rule.controllingFields());
+        }
 
         Map<String, ResolvedField> out = new TreeMap<>();
         for (String id : allIds) {
@@ -697,6 +746,8 @@ final class BehaviourConfigurationPlanner {
                     support = FieldSupport.TEXT;
                 } else if (typeKey != null && CUSTOM_SINGLE_SELECT_TYPES.contains(typeKey)) {
                     support = FieldSupport.SINGLE_SELECT;
+                } else if ("com.atlassian.jira.plugin.system.customfieldtypes:float".equals(typeKey)) {
+                    support = FieldSupport.NUMBER;
                 } else {
                     support = FieldSupport.OTHER;
                 }
@@ -724,7 +775,7 @@ final class BehaviourConfigurationPlanner {
         for (Rule rule : spec.rules()) {
             ResolvedField targetField = resolvedFields.get(rule.targetFieldId());
             if (rule.thenBranch().hasDefault() || rule.otherwiseBranch().hasDefault()) {
-                if (targetField.support() == FieldSupport.OTHER) {
+                if (targetField.support() == FieldSupport.OTHER || targetField.support() == FieldSupport.NUMBER) {
                     throw new InvalidRequestException("Field '" + targetField.id()
                             + "' does not support 'default' values; only text and single-select fields are supported.");
                 }
@@ -733,10 +784,17 @@ final class BehaviourConfigurationPlanner {
                     collectSelectValue(targetField.id(), rule.otherwiseBranch().defaultValue(), requiredOptionsByField);
                 }
             }
-            for (RuleCondition cond : rule.when()) {
+            for (RuleCondition cond : rule.leaves()) {
                 if (cond.kind() == ConditionKind.FIELD) {
                     ResolvedField condField = resolvedFields.get(cond.fieldId());
-                    if (condField.support() == FieldSupport.OTHER) {
+                    if (cond.operator() != null) {
+                        if (condField.support() == FieldSupport.OTHER) {
+                            throw new InvalidRequestException("Field '" + condField.id()
+                                    + "' does not support presence checks; use text, number or single-select fields.");
+                        }
+                        continue;
+                    }
+                    if (condField.support() == FieldSupport.OTHER || condField.support() == FieldSupport.NUMBER) {
                         throw new InvalidRequestException("Field '" + condField.id()
                                 + "' does not support FIELD equals conditions; only text and single-select fields are supported.");
                     }
@@ -1253,19 +1311,7 @@ final class BehaviourConfigurationPlanner {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("form", rule.form().name());
         m.put("target", rule.targetFieldId());
-        List<Map<String, Object>> when = new ArrayList<>();
-        for (RuleCondition c : rule.when()) {
-            Map<String, Object> cm = new LinkedHashMap<>();
-            cm.put("kind", c.kind().name());
-            if (c.kind() == ConditionKind.FIELD) {
-                cm.put("field", c.fieldId());
-                cm.put("equals", c.equalsValue());
-            } else {
-                cm.put("id", c.id());
-            }
-            when.add(cm);
-        }
-        m.put("when", when);
+        m.put("when", rule.when().stream().map(BehaviourTemplateCodec::conditionJson).toList());
         m.put("then", branchView(rule.thenBranch()));
         m.put("otherwise", branchView(rule.otherwiseBranch()));
         return m;
@@ -1302,7 +1348,7 @@ final class BehaviourConfigurationPlanner {
             List<Map<String, Object>> conflicts,
             List<Map<String, Object>> warnings) {
         Map<String, Object> fp = new LinkedHashMap<>();
-        fp.put("templateVersion", BehaviourTemplateCodec.TEMPLATE_VERSION);
+        fp.put("templateVersion", targetSpec.version());
         fp.put("scriptRunnerVersion", inventory.version());
         fp.put("verifiedFormat", inventory.verifiedFormat());
         fp.put("mode", request.isCreate() ? "CREATE" : "EXISTING");
@@ -1375,7 +1421,7 @@ final class BehaviourConfigurationPlanner {
         return m;
     }
 
-    private static Map<String, Object> fingerprintCond(Condition c) {
+    static Map<String, Object> fingerprintCond(Condition c) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("kind", c.kind());
         m.put("roleId", c.roleId());
@@ -1384,7 +1430,7 @@ final class BehaviourConfigurationPlanner {
         return m;
     }
 
-    private static Map<String, Object> fingerprintScript(Script s) {
+    static Map<String, Object> fingerprintScript(Script s) {
         Map<String, Object> m = new LinkedHashMap<>();
         if (s == null) {
             m.put("kind", "NONE");

@@ -172,7 +172,7 @@ node evals/live/run.mjs --regrade evals/live/scenarios/workflow-comment-l5-scree
 
 ```powershell
 node evals/live/run.mjs workflow-configure-create --check
-node evals/live/run.mjs workflow-configure-create --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 15
+node evals/live/run.mjs workflow-configure-create --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 15
 # Аналогичные флаги доступны для workflow-configure-existing и workflow-configure-stale.
 # Платные вызовы моделей; создаёт объекты в Jira без очистки. Запускать по одному.
 ```
@@ -187,7 +187,7 @@ node evals/live/run.mjs workflow-configure-create --assistant-model anthropic/cl
 
 ```powershell
 node evals/live/run.mjs workflow-configure-new-statuses --check
-node evals/live/run.mjs workflow-configure-new-statuses --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 15
+node evals/live/run.mjs workflow-configure-new-statuses --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 15
 # Прогон создаёт глобальные статусы и workflow L010-<RUN>-…; очистки нет. Не запускать параллельно с другими сценариями.
 ```
 
@@ -206,8 +206,8 @@ node evals/live/run.mjs workflow-configure-new-statuses --assistant-model anthro
 node evals/live/run.mjs workflow-configure-existing-structure --check
 node evals/live/run.mjs workflow-configure-existing-draft --check
 # Платные вызовы моделей, создают объекты без очистки; запускать по одному:
-node evals/live/run.mjs workflow-configure-existing-structure --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20
-node evals/live/run.mjs workflow-configure-existing-draft --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20
+node evals/live/run.mjs workflow-configure-existing-structure --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 20
+node evals/live/run.mjs workflow-configure-existing-draft --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 20
 ```
 
 ## Подтверждение подготовки моделью (simulated-user)
@@ -241,7 +241,7 @@ Setup экспортирует `confirmation = "simulated-user"`; каждый p
 ```powershell
 node evals/live/run.mjs workflow-configure-existing-new-status-inactive --check
 # Платные вызовы моделей; по одному:
-node evals/live/run.mjs workflow-configure-existing-new-status-inactive --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20
+node evals/live/run.mjs workflow-configure-existing-new-status-inactive --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 20
 ```
 
 `--check` не выполняет setup, не вызывает модели и не пишет в Jira; это не прохождение сценария. Неизвестные validators/UI, live issues, конфликты и сбои/переподключение остаются вне этих диалогов.
@@ -308,8 +308,8 @@ node evals/live/run.mjs itss-assign-shared --check
 ```powershell
 node evals/live/run.mjs workflow-copy-edit-rename --check
 node evals/live/run.mjs workflow-copy-edit-rename --setup-only
-$env:DIALOG_ASSISTANT_MODEL = 'anthropic/claude-sonnet-5-5'
-$env:DIALOG_USER_MODEL = 'anthropic/claude-sonnet-5-5'
+$env:DIALOG_ASSISTANT_MODEL = 'anthropic/claude-sonnet-5-6'
+$env:DIALOG_USER_MODEL = 'anthropic/claude-sonnet-5-6'
 node evals/live/run.mjs workflow-copy-edit-rename --max-turns 15
 ```
 
@@ -529,7 +529,7 @@ node evals/live/run.mjs workflow-validator-remove-whole --max-turns 15
 ```powershell
 node evals/live/run.mjs start-operation-single-call --check
 # Платные вызовы моделей; под lease стенда:
-node evals/live/run.mjs start-operation-single-call --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20
+node evals/live/run.mjs start-operation-single-call --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 20
 ```
 
 ## Условие «предыдущий статус» (previous_status, GH-58)
@@ -544,7 +544,7 @@ node evals/live/run.mjs start-operation-single-call --assistant-model anthropic/
 ```powershell
 node evals/live/run.mjs gh58-previous-status --check
 # Платные вызовы моделей; создаёт объекты без очистки; под lease стенда:
-node evals/live/run.mjs gh58-previous-status --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 15
+node evals/live/run.mjs gh58-previous-status --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 15
 ```
 
 ## Вложенные условия перехода (conditionTree, GH-52)
@@ -558,5 +558,5 @@ node evals/live/run.mjs gh58-previous-status --assistant-model anthropic/claude-
 ```powershell
 node evals/live/run.mjs gh52-condition-tree --check
 # Платные вызовы моделей; создаёт объекты без очистки; по одному, под lease стенда:
-node evals/live/run.mjs gh52-condition-tree --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20
+node evals/live/run.mjs gh52-condition-tree --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 20
 ```

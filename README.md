@@ -25,10 +25,10 @@ The model only decides which tool to call; the client makes the call. The Jira t
 
 ## Requirements
 
-- Jira 10.3.x, Java 17. Tested on single-node Jira; Jira 9 and clustered Data Center have not been tested.
+- Jira Data Center 10.3.x, Java 17. Tested on a Jira Data Center cluster and on a single-node Jira Data Center 10.3.24 with ScriptRunner 9.46.0.
 - A Jira administrator account with Personal Access Tokens enabled.
 - An MCP client with Streamable HTTP transport and custom headers (Claude Code, Cursor, VS Code, omp; Claude Desktop via `mcp-remote`).
-- Optional: ScriptRunner for Jira — for validators, the project role and user conditions, Behaviours; Jira Service Management with Assets — for Assets fields.
+- Optional: ScriptRunner for Jira — for validators, the project role and user conditions, Behaviours, Listeners and scheduled Jobs; Jira Service Management with Assets — for Assets fields.
 
 The user-facing texts are in Russian: tool titles shown by the client and parts of the preview texts. Tool descriptions and model rules are in English.
 
@@ -120,7 +120,7 @@ The Claude.ai and ChatGPT web connectors will not work: they need a public URL w
 
 ## What you can ask for
 
-Example requests; all 63 tools are listed in [TOOLS.md](TOOLS.md).
+Example requests; all 68 tools are listed in [TOOLS.md](TOOLS.md).
 
 | Area | Examples |
 | --- | --- |
@@ -133,7 +133,7 @@ Example requests; all 63 tools are listed in [TOOLS.md](TOOLS.md).
 | Workflows | "Create a workflow from this diagram (or photo)" · "Assign it to the project" · "Give PAY its own copy of the shared workflows" · "Require a comment on the Done transition" · "Allow Approve for the assignee OR a project lead, but not interns" · "Allow Reopen only if the issue came from Review" · "Make issues in Closed non-editable" · "Copy the post-function from Start to Restart" |
 | Statuses | "Rename a status / change its category" · "Move all issues from In Review to Review in the active workflow" |
 | Reading | "Which screens and workflows does PAY use?" · "Find the comment screen" · "Which priorities does PAY have?" |
-| ScriptRunner | "Write a listener that links a new MIG issue to its duplicate" · "Check this post-function script" — the model drafts Groovy with verified HAPI cards and checks it; you install the script yourself · "Show the script of this validator" · "Which Behaviours touch PAY?" · "On create, show Term and make it required when Contract type = NDA" |
+| ScriptRunner | "Write a listener that links a new MIG issue to its duplicate" · "Check this post-function script" — the model drafts Groovy with verified HAPI cards and checks it · "Install this listener for PAY" · "Run this script every night at 3:00 as alex" · "Add this script to the Behaviour" · "Turn off the listener" — installed only at your explicit request, after a preview with the code and your "yes" · "Show the script of this validator" · "Which Behaviours touch PAY?" · "On create, show Term and make it required when Contract type = NDA" |
 
 ## How changes work
 
@@ -157,16 +157,19 @@ A current plan does not guarantee a successful apply. `FAILED`, `PARTIAL` and `U
 - To keep data in-house, use a model hosted inside your own perimeter. For an external provider, including a corporate cloud one, check its data processing and retention terms.
 - The plugin itself calls no external services.
 
-## Audit log
+## Audit log and access control
 
-Manage apps → Control → **Audit** (`/plugins/servlet/control/applies`, administrators only): who applied which change, when, through which tool, and with what result. Previews and reads are not logged. The log is not complete: a missing row does not prove that nothing changed. Details: [howitworks/audit](howitworks/audit/Audit-how-it-works.md).
+**Audit.** Manage apps → Control → **Audit** (`/plugins/servlet/control/applies`, administrators only): who applied which change, when, through which tool, and with what result. Previews and reads are not logged. The log is not complete: a missing row does not prove that nothing changed. Details: [howitworks/audit](howitworks/audit/Audit-how-it-works.md).
+
+**Administrator whitelist.** Manage apps → Control → **Settings** (`/plugins/servlet/control/settings`, Jira system administrators only): an optional list, off by default, of the administrators who may work with Control. Jira permissions do not change. When it is on, everyone else gets 403 from MCP, REST, Audit and Drafts, system administrators included. Any active system administrator can still open Settings. Details: [TOOLS.md](TOOLS.md#access-and-the-administrator-whitelist).
 
 ## Limitations
 
 - **No undo.** Created objects are removed by hand; the `report` block of the result lists what was created and what was reused. The "Rollback requested" field in Audit belongs to an internal rollback mechanism that is not available through MCP.
 - **Shared schemes.** Changing a shared scheme, workflow or context affects every project that uses it. The preview names those projects; to change one project only, first give it its own copy (`clone_project_*`).
 - **Global objects.** Issue types, statuses and resolutions are global: a change is visible to every project.
-- **Workflow rules** — only the supported ones: required fields, comment, group, project role, user, reporter/assignee and hidden-transition conditions, a set of Jira's built-in post functions, resolution. Existing validators, conditions and post functions can be removed one by one. Validators and the role and user conditions require ScriptRunner. Arbitrary scripts are not installed: the ScriptRunner tools only help write and check them. An active workflow is changed through a draft; publishing is a separate step.
+- **Workflow rules** — only the supported ones: required fields, comment, group, project role, user, reporter/assignee and hidden-transition conditions, a set of Jira's built-in post functions, resolution. Existing validators, conditions and post functions can be removed one by one. Validators and the role and user conditions require ScriptRunner. Arbitrary scripts cannot be added to a workflow: Control only copies a post function that is already there. An active workflow is changed through a draft; publishing is a separate step.
+- **ScriptRunner scripts** — inline Groovy can be installed in Custom Listeners, Custom scheduled jobs and Behaviours. The code runs on the Jira server without a sandbox; Control checks only its syntax. Control does not delete these objects: turn them off or delete them in ScriptRunner.
 - **Assets** — only the Assets object field type; requires Jira Service Management and at least one object schema.
 - **Plugin storage** (Active Objects) has not been tested on Oracle, SQL Server or MySQL.
 - **Do not upgrade the plugin while operations are running.**
@@ -176,7 +179,7 @@ Manage apps → Control → **Audit** (`/plugins/servlet/control/applies`, admin
 | Symptom | Cause |
 | --- | --- |
 | 401 | No token, an expired token, or the client does not see `JIRA_PAT` — set the variable and restart the client. |
-| 403 | The token owner is not a Jira administrator, or the request came from a foreign `Origin`. |
+| 403 | The token owner is not an active Jira administrator or is not in the enabled Control administrator whitelist, the whitelist cannot be read, or the request came from a foreign `Origin`. |
 | 404 | Wrong URL (check the context path, e.g. `/jira`) or the plugin is disabled. |
 | 409 | The same object is already being changed, or the operation queue is full; nothing was started. Wait and repeat the same call. |
 | `PREVIEW_STALE` | The Jira state the plan depends on changed, or the plan expired (10 minutes). A new preview and a new "yes" are needed, not a retry. |

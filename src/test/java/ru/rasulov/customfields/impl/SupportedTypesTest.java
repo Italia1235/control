@@ -94,6 +94,7 @@ public class SupportedTypesTest {
         JiraAuthenticationContext authContext = mock(JiraAuthenticationContext.class);
         GlobalPermissionManager permissions = mock(GlobalPermissionManager.class);
         ApplicationUser admin = mock(ApplicationUser.class);
+        when(admin.isActive()).thenReturn(true);
         when(authContext.getLoggedInUser()).thenReturn(admin);
         when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
         creator = JiraMocks.creator(manager, mock(OptionsManager.class), authContext, permissions,

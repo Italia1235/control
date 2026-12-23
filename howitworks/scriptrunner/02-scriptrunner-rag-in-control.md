@@ -76,4 +76,4 @@ For the second call, copy the `context.target` JSON object and the `context.kind
 - **Example:** compare the public signatures, compile the Groovy without running it. The dynamic properties of `event`, permissions and side effects can be wrong even when it compiles.
 - **Model answer:** evaluate the Groovy itself separately on a new request, on a positive and a close negative event. A trace with the card found proves delivery, not a correct answer; `CHECKED` proves only that the static check found no errors. Real emails or changes need a separate test on a test instance and permission.
 
-Control has no automatic installation of listeners and no execution of scripts: all three tools only read.
+Control has no automatic installation of scripts and does not run them: all three reference tools only read. `configure_listener`, `configure_scheduled_job` and `configure_behaviour_script` write configuration only at a separate request, after a preview and a confirmation.

@@ -3,7 +3,7 @@ id: contract.scheduled-job
 type: contract
 title: "ScriptRunner DC — Scheduled Job"
 summary: "5-блочный контракт Scheduled Job: запуск по расписанию от настроенного actor без event/issue; потоковый iterator Issues.search, лимит пачки, перепроверка состояния перед записью."
-revision: 3
+revision: 4
 kinds: [scheduled_job]
 status: documented
 sources: [https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/features/jobs/custom-jobs.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/search-for-issues.md, https://github.com/Adaptavist/scriptrunner-skills/blob/d92804c797b528655b7d92e47110276a3076558f/skills/scriptrunner-documentation/references/docs/data-center/hapi/send-emails.md]
@@ -51,4 +51,4 @@ Issues.search(jql).take(50).each { listed ->
 | Перекрытие запусков / кластер / SMTP | Нет транзакционной атомарности и гарантии доставки писем | Делай действие идемпотентным; сводное письмо — через `Mail.send` без обещания доставки |
 
 ## Граница применимости
-Если нужна реакция на конкретное изменение задачи, выбирай `listener`; если нужно просто рассылать список задач пользователям, достаточно штатной Jira Filter Subscription. Сначала верни полный Groovy, затем настройки Job (actor, cron/интервал, лимит пачки) и ограничения; неизвестные обязательные параметры оставь `null` с выходом, не подставляй `admin`. `DOCUMENTED_ONLY` — документация Adaptavist DC без стендовой проверки; код не устанавливается и не выполняется.
+Если нужна реакция на конкретное изменение задачи, выбирай `listener`; если нужно просто рассылать список задач пользователям, достаточно штатной Jira Filter Subscription. Сначала верни полный Groovy, затем настройки Job (actor, cron/интервал, лимит пачки) и ограничения; неизвестные обязательные параметры оставь `null` с выходом, не подставляй `admin`. Просьба написать Job — это код, а не установка: настроить Custom scheduled job (cron с секундами, User, включение) через MCP может только `configure_scheduled_job` по отдельной явной просьбе, с preview и «да». `DOCUMENTED_ONLY` — документация Adaptavist DC без стендовой проверки; проверка черновика код не устанавливает и не выполняется.

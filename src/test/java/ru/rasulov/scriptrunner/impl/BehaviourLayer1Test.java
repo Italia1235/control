@@ -305,25 +305,21 @@ public class BehaviourLayer1Test {
         // Hidden + required rejected
         expectThrows(IllegalArgumentException.class, () -> new ActionBranch(false, true, null, false, null));
         // Duplicate property writer on same (form, target) rejected
-        expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1,
-                List.of(new ProjectPair("10", "1")),
-                List.of(
-                        new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
-                                new ActionBranch(true, null, null, false, null),
-                                new ActionBranch(false, null, null, false, null)),
-                        new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_TRIGGER_2, "YES")),
-                                new ActionBranch(true, null, null, false, null),
-                                new ActionBranch(false, null, null, false, null)))));
+        expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1, List.of(new ProjectPair("10", "1")), List.of(
+                new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
+                        new ActionBranch(true, null, null, false, null),
+                        new ActionBranch(false, null, null, false, null)),
+                new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_TRIGGER_2, "YES")),
+                        new ActionBranch(true, null, null, false, null),
+                        new ActionBranch(false, null, null, false, null))), Set.of()));
         // Cascade default into controlling field on same form rejected
-        expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1,
-                List.of(new ProjectPair("10", "1")),
-                List.of(
-                        new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
-                                new ActionBranch(true, null, null, false, null),
-                                new ActionBranch(false, null, null, false, null)),
-                        new Rule(Form.CREATE, CF_CONTRACT_TYPE, List.of(RuleCondition.field(CF_TRIGGER_2, "YES")),
-                                new ActionBranch(null, null, null, true, "2001"),
-                                new ActionBranch(null, null, null, true, null)))));
+        expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1, List.of(new ProjectPair("10", "1")), List.of(
+                new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
+                        new ActionBranch(true, null, null, false, null),
+                        new ActionBranch(false, null, null, false, null)),
+                new Rule(Form.CREATE, CF_CONTRACT_TYPE, List.of(RuleCondition.field(CF_TRIGGER_2, "YES")),
+                        new ActionBranch(null, null, null, true, "2001"),
+                        new ActionBranch(null, null, null, true, null))), Set.of()));
     }
 
     @Test
@@ -337,7 +333,7 @@ public class BehaviourLayer1Test {
                 new Rule(Form.CREATE, "summary", List.of(RuleCondition.field(CF_TRIGGER_2, "YES")),
                         new ActionBranch(null, null, false, true, trickyLiteral),
                         new ActionBranch(null, null, true, true, null))
-        ));
+        ), Set.of());
         WriteRequest renderedCreate = BehaviourTemplateCodec.render("Create Lifecycle", createSpec);
         String createInit = renderedCreate.initialiserScript();
         String contractTypeScript = renderedCreate.fieldScripts().stream()
@@ -410,7 +406,7 @@ public class BehaviourLayer1Test {
                 new Rule(Form.EDIT, "description", List.of(RuleCondition.role(ROLE_LEGAL)),
                         new ActionBranch(null, null, false, false, null),
                         new ActionBranch(null, null, true, false, null))
-        ));
+        ), Set.of());
         WriteRequest renderedEdit = BehaviourTemplateCodec.render("Edit Matrix", editSpec);
         assertTrue(renderedEdit.fieldScripts().isEmpty());
         String editInit = renderedEdit.initialiserScript();
@@ -1103,7 +1099,7 @@ public class BehaviourLayer1Test {
                         new ActionBranch(true, null, null, false, null)),
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
                         new ActionBranch(null, true, null, false, null),
-                        new ActionBranch(null, false, null, false, null)))));
+                        new ActionBranch(null, false, null, false, null))), Set.of()));
 
         // 2. Compatible different conditions (FIELD + another FIELD / ROLE): both then can hold -> rejected
         expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1, pairs, List.of(
@@ -1112,14 +1108,14 @@ public class BehaviourLayer1Test {
                         new ActionBranch(true, null, null, false, null)),
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_TRIGGER_2, "YES")),
                         new ActionBranch(null, true, null, false, null),
-                        new ActionBranch(null, false, null, false, null)))));
+                        new ActionBranch(null, false, null, false, null))), Set.of()));
         expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1, pairs, List.of(
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
                         new ActionBranch(false, null, null, false, null),
                         new ActionBranch(true, null, null, false, null)),
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.role("10001")),
                         new ActionBranch(null, true, null, false, null),
-                        new ActionBranch(null, false, null, false, null)))));
+                        new ActionBranch(null, false, null, false, null))), Set.of()));
 
         // 3. Intersection of otherwise (visible=false) with then (required=true) on disjoint field values -> rejected
         expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1, pairs, List.of(
@@ -1128,7 +1124,7 @@ public class BehaviourLayer1Test {
                         new ActionBranch(false, null, null, false, null)),
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2002")),
                         new ActionBranch(null, true, null, false, null),
-                        new ActionBranch(null, false, null, false, null)))));
+                        new ActionBranch(null, false, null, false, null))), Set.of()));
 
         // 4. Intersection of then (visible=false) with otherwise (required=true) when Q has extra condition -> rejected
         expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1, pairs, List.of(
@@ -1138,7 +1134,7 @@ public class BehaviourLayer1Test {
                 new Rule(Form.CREATE, CF_NDA_TERM,
                         List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001"), RuleCondition.role("10001")),
                         new ActionBranch(null, false, null, false, null),
-                        new ActionBranch(null, true, null, false, null)))));
+                        new ActionBranch(null, true, null, false, null))), Set.of()));
 
         // 5. Intersection of otherwise (visible=false) with otherwise (required=true) -> rejected
         expectThrows(IllegalArgumentException.class, () -> new ManagedSpec(1, pairs, List.of(
@@ -1147,7 +1143,7 @@ public class BehaviourLayer1Test {
                         new ActionBranch(false, null, null, false, null)),
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2002")),
                         new ActionBranch(null, false, null, false, null),
-                        new ActionBranch(null, true, null, false, null)))));
+                        new ActionBranch(null, true, null, false, null))), Set.of()));
 
         // 6. Safe combinations must still be allowed:
         // 6a. Same condition, aligned visible=true/required=true and visible=false/required=false
@@ -1157,7 +1153,7 @@ public class BehaviourLayer1Test {
                         new ActionBranch(false, null, null, false, null)),
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
                         new ActionBranch(null, true, null, false, null),
-                        new ActionBranch(null, false, null, false, null))));
+                        new ActionBranch(null, false, null, false, null))), Set.of());
         assertEquals(2, aligned.rules().size());
 
         // 6b. Required condition implies visible condition (P subset of Q)
@@ -1168,7 +1164,7 @@ public class BehaviourLayer1Test {
                 new Rule(Form.CREATE, CF_NDA_TERM,
                         List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001"), RuleCondition.role("10001")),
                         new ActionBranch(null, true, null, false, null),
-                        new ActionBranch(null, false, null, false, null))));
+                        new ActionBranch(null, false, null, false, null))), Set.of());
         assertEquals(2, implied.rules().size());
 
         // 6c. Mutually exclusive field values where then hides/requires and otherwise shows/makes optional
@@ -1178,7 +1174,7 @@ public class BehaviourLayer1Test {
                         new ActionBranch(true, null, null, false, null)),
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2002")),
                         new ActionBranch(null, true, null, false, null),
-                        new ActionBranch(null, false, null, false, null))));
+                        new ActionBranch(null, false, null, false, null))), Set.of());
         assertEquals(2, exclusive.rules().size());
 
         // 6d. Different forms (CREATE vs EDIT) do not conflict
@@ -1188,7 +1184,7 @@ public class BehaviourLayer1Test {
                         new ActionBranch(true, null, null, false, null)),
                 new Rule(Form.EDIT, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
                         new ActionBranch(null, true, null, false, null),
-                        new ActionBranch(null, false, null, false, null))));
+                        new ActionBranch(null, false, null, false, null))), Set.of());
         assertEquals(2, differentForms.rules().size());
     }
 
@@ -1197,7 +1193,7 @@ public class BehaviourLayer1Test {
                 new Rule(Form.CREATE, CF_NDA_TERM, List.of(RuleCondition.field(CF_CONTRACT_TYPE, "2001")),
                         new ActionBranch(true, true, null, true, defaultTerm),
                         new ActionBranch(false, false, null, true, null))
-        ));
+        ), Set.of());
     }
 
     private static Configuration findConfig(Inventory inv, String id) {

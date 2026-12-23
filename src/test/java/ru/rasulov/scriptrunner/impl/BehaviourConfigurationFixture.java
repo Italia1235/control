@@ -59,6 +59,7 @@ import static org.mockito.Mockito.*;
  */
 final class BehaviourConfigurationFixture implements AutoCloseable {
     static final String CONFIG_TOOL = "configure_behaviour";
+    static final String SCRIPT_TOOL = "configure_behaviour_script";
     static final String READ_TOOL = "get_behaviours";
 
     static final String TEXT_TYPE_KEY = "com.atlassian.jira.plugin.system.customfieldtypes:textfield";
@@ -149,9 +150,13 @@ final class BehaviourConfigurationFixture implements AutoCloseable {
                 undo.guard, sr.plugins, projects, constants, issueTypeSchemes,
                 fields, customFields, fieldLayouts, options, roles,
                 undo.locks, executor, codec, undo.journal);
+        BehaviourScriptTools scriptTools = new BehaviourScriptTools(
+                undo.guard, sr.plugins, projects, constants, issueTypeSchemes,
+                fields, customFields, undo.locks, executor, codec, undo.journal);
         this.registry[0] = new ToolRegistry(List.of(
-                new BehaviourTools(undo.guard, sr.plugins, projects),
+                new BehaviourTools(undo.guard, sr.plugins, projects, sr.issueTypes),
                 configTools,
+                scriptTools,
                 new KnowledgeTools(sr.plugins, build, mock(DraftArchive.class)),
                 new ChangeTools(undo.journal, undo.guard, runner, undo.plans, applies)));
         this.server = new McpServer(undo.guard, catalog, registry[0]);
@@ -194,6 +199,7 @@ final class BehaviourConfigurationFixture implements AutoCloseable {
 
         registerSelectCustomField(CF_CONTRACT_TYPE, "Contract Type", null,
                 Map.of(2001L, "NDA", 2002L, "MSA", 2003L, "Other"));
+        registerScalarField("customfield_10998", "Reach", "com.atlassian.jira.plugin.system.customfieldtypes:float", null);
         registerTextCustomField(CF_NDA_TERM, "NDA Term", null);
         registerTextCustomField(CF_AMOUNT, "Contract Amount", null);
         registerTextCustomField(CF_TRIGGER_2, "Secondary Trigger", null);
@@ -267,6 +273,14 @@ final class BehaviourConfigurationFixture implements AutoCloseable {
         undo.currentActor.set(user);
     }
 
+    void renameProject(long id, String newName) {
+        when(projectsById.get(id).getName()).thenReturn(newName);
+    }
+
+    void renameIssueType(String id, String newName) {
+        when(issueTypesById.get(id).getName()).thenReturn(newName);
+    }
+
     private void addProject(long id, String key, String name, List<IssueType> types) {
         Project p = mock(Project.class);
         when(p.getId()).thenReturn(id);
@@ -320,8 +334,12 @@ final class BehaviourConfigurationFixture implements AutoCloseable {
     }
 
     @SuppressWarnings("rawtypes")
-    private void registerTextCustomField(String id, String name, Set<String> allowedPairs) {
-        CustomField cf = mockCustomField(id, name, TEXT_TYPE_KEY, allowedPairs);
+    void registerTextCustomField(String id, String name, Set<String> allowedPairs) {
+        registerScalarField(id, name, TEXT_TYPE_KEY, allowedPairs);
+    }
+
+    private void registerScalarField(String id, String name, String typeKey, Set<String> allowedPairs) {
+        CustomField cf = mockCustomField(id, name, typeKey, allowedPairs);
         when(fields.getField(id)).thenReturn(cf);
         when(fields.getOrderableField(id)).thenReturn(cf);
         when(fields.isCustomField(id)).thenReturn(true);
@@ -403,6 +421,43 @@ final class BehaviourConfigurationFixture implements AutoCloseable {
         return BehaviourFixture.JSON.readTree(BehaviourFixture.successText(callRaw(CONFIG_TOOL, argumentsJson)));
     }
 
+    JsonNode previewScript(String argumentsJson) throws Exception {
+        return BehaviourFixture.JSON.readTree(BehaviourFixture.successText(callRaw(SCRIPT_TOOL, argumentsJson)));
+    }
+
+    JsonNode startScriptOperationRaw(String planId) throws Exception {
+        ObjectNode args = BehaviourFixture.JSON.createObjectNode();
+        args.put("dryRun", false);
+        args.put("planId", planId);
+        ObjectNode start = BehaviourFixture.JSON.createObjectNode();
+        start.put("toolName", SCRIPT_TOOL);
+        start.set("arguments", args);
+        return callRaw("start_operation", BehaviourFixture.JSON.writeValueAsString(start));
+    }
+
+    JsonNode startScriptOperation(String planId) throws Exception {
+        JsonNode response = startScriptOperationRaw(planId);
+        JsonNode payload = BehaviourFixture.JSON.readTree(BehaviourFixture.successText(response));
+        if (!payload.path("alreadyStarted").asBoolean() && payload.hasNonNull("operationId")) {
+            submitted++;
+        }
+        return payload;
+    }
+
+    JsonNode applyScriptViaOperation(String planId) throws Exception {
+        JsonNode started = startScriptOperation(planId);
+        String state = started.path("state").asText();
+        if ("COMPLETED".equals(state) || "FAILED".equals(state) || "CANCELLED".equals(state)) {
+            return started;
+        }
+        if (started.has("errorCode") && !started.hasNonNull("operationId")) {
+            return started;
+        }
+        String operationId = started.path("operationId").asText();
+        assertFalse("Expected operationId from start_operation: " + started, operationId.isEmpty());
+        return getOperation(operationId);
+    }
+
     JsonNode readBehaviours(String argumentsJson) throws Exception {
         return BehaviourFixture.JSON.readTree(BehaviourFixture.successText(callRaw(READ_TOOL, argumentsJson)));
     }
@@ -470,6 +525,7 @@ final class BehaviourConfigurationFixture implements AutoCloseable {
             assertTrue("OperationRunner background workers did not finish before closing AO/HSQL",
                     finished.tryAcquire(submitted, 20, TimeUnit.SECONDS));
         } finally {
+            BehaviourFixture.corruptPreparedName = false;
             BehaviourFixture.setScoped(null);
             undo.close();
         }

@@ -129,14 +129,16 @@ public class BehaviourSnapshotTest {
     }
 
     @Test
-    public void ac3_visitsSharedWildcardPostingsLinearly() {
-        long small = wildcardPageVisits(52);
-        long large = wildcardPageVisits(104);
-        assertTrue("Doubling the input changed posting visits from " + small + " to " + large,
-                large <= 2 * small + 1);
+    public void ac3_copiesSharedWildcardPostingIdsLinearly() {
+        long small = wildcardCopiedIds(52);
+        long large = wildcardCopiedIds(104);
+        assertTrue("Expected positive copied-ID counts, got " + small + " and " + large,
+                small > 0 && large > 0);
+        assertTrue("Doubling the input changed copied IDs from " + small + " to " + large,
+                large < 3 * small);
     }
 
-    private static long wildcardPageVisits(int size) {
+    private static long wildcardCopiedIds(int size) {
         Field summary = snapshotField("summary");
         List<Mapping> targetMappings = new ArrayList<>();
         List<Configuration> rules = new ArrayList<>();
@@ -149,7 +151,7 @@ public class BehaviourSnapshotTest {
 
         var work = new BehaviourSnapshot.WorkCounts();
         assertFirstOverlap(rules, work, size);
-        return work.visitedScopePostings;
+        return work.copiedScopeIds;
     }
 
     private static void assertFirstOverlap(List<Configuration> rules, BehaviourSnapshot.WorkCounts work, int count) {

@@ -31,6 +31,7 @@ final class BehaviourSnapshot {
     static final class WorkCounts {
         long indexedEntries;
         long visitedScopePostings;
+        long copiedScopeIds;
     }
 
     private final Query query;
@@ -171,7 +172,10 @@ final class BehaviourSnapshot {
 
         private void addPosting(Set<String> posting) {
             if (posting == null || !visited.add(posting)) return;
-            if (work != null) work.visitedScopePostings++;
+            if (work != null) {
+                work.visitedScopePostings++;
+                work.copiedScopeIds += posting.size();
+            }
             ids.addAll(posting);
         }
     }

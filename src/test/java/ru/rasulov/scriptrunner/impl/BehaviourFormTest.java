@@ -38,6 +38,96 @@ import static ru.rasulov.scriptrunner.impl.BehaviourConfigurationFixture.*;
 public class BehaviourFormTest {
 
     @Test
+    public void riceRequiresFiveFieldsFromEachOfFourInputsAndReleasesAfterLastClear() throws Exception {
+        String[] inputs = {"customfield_10998", CF_CONTRACT_TYPE, CF_APPROVAL_NOTE, CF_TRIGGER_2};
+        String[] targets = {inputs[0], inputs[1], inputs[2], inputs[3], CF_NDA_TERM};
+        String conditions = java.util.Arrays.stream(inputs)
+                .map(id -> "{\"kind\":\"FIELD\",\"field\":\"" + id + "\",\"operator\":\"IS_NOT_EMPTY\"}")
+                .collect(java.util.stream.Collectors.joining(","));
+        String rules = java.util.Arrays.stream(targets).map(id -> """
+                {"form":"CREATE","target":"%s","when":[{"kind":"ANY","conditions":[%s]}],
+                 "then":{"required":true},"otherwise":{"required":false}}
+                """.formatted(id, conditions)).collect(java.util.stream.Collectors.joining(","));
+        String request = """
+                {"dryRun":true,"create":{"name":"RICE"},"mappings":[{"project":"NDA","issueType":"1"}],"rules":[%s]}
+                """.formatted(rules);
+        try (BehaviourConfigurationFixture f = new BehaviourConfigurationFixture();
+             FormRuntime runtime = new FormRuntime(10L, "1", null, null)) {
+            JsonNode created = f.applyViaOperation(f.preview(request).path("planId").asText());
+            BehaviourEditState installed = f.sr.configurations.get(created.at("/result/id").asText());
+            for (String id : targets) runtime.addField(id, null);
+            runtime.fields.get(CF_NDA_TERM).setFormValue("Explanation alone");
+            runtime.run(requireInlineScript(installed.getInit(), "initialiser"), null);
+            for (String id : targets) assertFalse(id, runtime.fields.get(id).isRequired());
+            Object[] values = {0, "2001", "3001", "2"};
+            for (int i = 0; i < inputs.length; i++) {
+                String trigger = inputs[i];
+                String script = requireFieldScript(installed, trigger);
+                runtime.fields.get(trigger).setFormValue(values[i]);
+                runtime.run(script, trigger);
+                for (String id : targets) assertTrue(trigger + " -> " + id, runtime.fields.get(id).isRequired());
+                runtime.fields.get(trigger).setFormValue(null);
+                runtime.run(script, trigger);
+                for (String id : targets) assertFalse(trigger + " -> " + id, runtime.fields.get(id).isRequired());
+            }
+        }
+    }
+
+    @Test
+    public void groupedPresenceInstallsEveryTriggerAndRecomputesOnCreateAndEdit() throws Exception {
+        String reach = "customfield_10998";
+        String rule = """
+                {"form":"%s","target":"description","when":[{"kind":"ALL","conditions":[
+                    {"kind":"FIELD","field":"summary","operator":"IS_EMPTY"},
+                    {"kind":"ANY","conditions":[
+                        {"kind":"FIELD","field":"%s","operator":"IS_NOT_EMPTY"},
+                        {"kind":"FIELD","field":"%s","operator":"IS_NOT_EMPTY"}]}]}],
+                 "then":{"required":true},"otherwise":{"required":false}}
+                """;
+        String request = """
+                {"dryRun":true,"create":{"name":"Grouped presence"},"mappings":[{"project":"NDA","issueType":"1"}],
+                 "rules":[%s,%s]}
+                """.formatted(rule.formatted("CREATE", reach, CF_CONTRACT_TYPE), rule.formatted("EDIT", reach, CF_CONTRACT_TYPE));
+        try (BehaviourConfigurationFixture f = new BehaviourConfigurationFixture()) {
+            JsonNode preview = f.preview(request);
+            assertEquals(3, preview.at("/scope/triggerFields").size());
+            assertEquals(2, preview.at("/after/templateVersion").asInt());
+            JsonNode created = f.applyViaOperation(preview.path("planId").asText());
+            assertEquals("CREATED", created.at("/result/status").asText());
+            BehaviourEditState installed = f.sr.configurations.get(created.at("/result/id").asText());
+            assertTrue(requireInlineScript(installed.getInit(), "initialiser").startsWith("// control-behaviour:v2:"));
+            assertTrue(requireFieldScript(installed, reach).startsWith("// control-behaviour:v2:field:"));
+            assertEquals("UNCHANGED", f.preview(request).path("status").asText());
+            for (String status : new String[]{null, STATUS_DRAFT}) {
+                try (FormRuntime runtime = new FormRuntime(10L, "1", status, null)) {
+                    FakeFormField target = runtime.addField("description", "");
+                    FakeFormField number = runtime.addField(reach, status == null ? null : 0);
+                    FakeFormField select = runtime.addField(CF_CONTRACT_TYPE, "-1");
+                    FakeFormField text = runtime.addField("summary", "  ");
+                    runtime.run(requireInlineScript(installed.getInit(), "initialiser"), null);
+                    assertEquals(status != null, target.isRequired());
+                    number.setFormValue("0");
+                    runtime.run(requireFieldScript(installed, reach), reach);
+                    assertTrue(target.isRequired());
+                    number.setFormValue(null);
+                    runtime.run(requireFieldScript(installed, reach), reach);
+                    assertFalse(target.isRequired());
+                    select.setFormValue("2001");
+                    runtime.run(requireFieldScript(installed, CF_CONTRACT_TYPE), CF_CONTRACT_TYPE);
+                    assertTrue(target.isRequired());
+                    text.setFormValue("-1");
+                    runtime.run(requireFieldScript(installed, "summary"), "summary");
+                    assertFalse(target.isRequired());
+                    text.setFormValue("");
+                    select.setFormValue(java.util.List.of());
+                    runtime.run(requireFieldScript(installed, CF_CONTRACT_TYPE), CF_CONTRACT_TYPE);
+                    assertFalse(target.isRequired());
+                }
+            }
+        }
+    }
+
+    @Test
     public void ac8_createLifecycleNdaTogglePreservesValueAndDefaultOnlyFillsEmpty() throws Exception {
         try (BehaviourConfigurationFixture f = new BehaviourConfigurationFixture()) {
             String literalWithInterpolation = "Auto: ${1+1} $x 'quoted'\nline2";
@@ -70,6 +160,8 @@ public class BehaviourFormTest {
             String initScript = requireInlineScript(installed.getInit(), "initialiser");
             String contractTypeScript = requireFieldScript(installed, CF_CONTRACT_TYPE);
             String trigger2Script = requireFieldScript(installed, CF_TRIGGER_2);
+            assertTrue(initScript.startsWith("// control-behaviour:v1:"));
+            assertTrue(contractTypeScript.startsWith("// control-behaviour:v1:field:"));
 
             try (FormRuntime runtime = new FormRuntime(10L, "1", null, null)) {
                 FakeFormField contractType = runtime.addField(CF_CONTRACT_TYPE, "");

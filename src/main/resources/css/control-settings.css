@@ -1,0 +1,47 @@
+/* Control administrator whitelist settings page. Scoped to #control-settings and .cs-user-item. */
+#control-settings {
+    max-width: 760px;
+}
+
+#control-settings .cs-hidden {
+    display: none;
+}
+
+#control-settings .select2-container-multi,
+#control-settings .select2-container {
+    width: 100%;
+    max-width: 560px;
+}
+
+#control-settings .cs-section-divider {
+    margin: 28px 0;
+    border: 0;
+    border-top: 1px solid #dfe1e6;
+}
+
+.cs-user-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    vertical-align: middle;
+}
+
+.cs-avatar {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    flex: 0 0 auto;
+}
+
+.cs-username {
+    color: #6b778c;
+}
+
+.cs-invalid-badge {
+    margin-left: 4px;
+}
+
+.cs-user-invalid .cs-display-name {
+    text-decoration: line-through;
+    color: #bf2600;
+}

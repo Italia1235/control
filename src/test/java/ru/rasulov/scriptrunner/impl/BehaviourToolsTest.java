@@ -38,7 +38,7 @@ public class BehaviourToolsTest {
         assertEquals("object", schema.path("type").textValue());
         assertEquals(JSON.getNodeFactory().booleanNode(false), schema.path("additionalProperties"));
         assertTrue("{} must be valid", schema.path("required").isMissingNode() || schema.path("required").isEmpty());
-        Map<String, String> types = Map.of("project", "string", "issueType", "string", "field", "string",
+        Map<String, String> types = Map.of("id", "string", "project", "string", "issueType", "string", "field", "string",
                 "offset", "integer", "limit", "integer", "includeDetails", "boolean");
         JsonNode properties = schema.path("properties");
         assertEquals(types.size(), properties.size());
@@ -47,6 +47,44 @@ public class BehaviourToolsTest {
         assertEquals(Integer.MAX_VALUE, properties.at("/offset/maximum").intValue());
         assertEquals(1, properties.at("/limit/minimum").intValue());
         assertEquals(50, properties.at("/limit/maximum").intValue());
+    }
+
+    @Test
+    public void exactIssueTypeNamePreservesTheIdFilterAndProjectScope() throws Exception {
+        BehaviourFixture f = new BehaviourFixture();
+        f.add(behaviour("match", field("summary")))
+                .add(behaviour("cross", field("summary")))
+                .project(10, null, new IssueType(2L, "match"), new IssueType(1L, "cross"))
+                .project(20, null, new IssueType(2L, "cross"));
+        JsonNode byId = f.page("{\"project\":\"NDA\",\"issueType\":\"002\"}");
+        assertEquals(List.of("match"), ids(byId));
+        verifyNoInteractions(f.issueTypes);
+
+        var feature = jiraType("2", "Feature Request");
+        var other = jiraType("1", "Feature Request Review");
+        when(f.issueTypes.getIssueTypes()).thenReturn(List.of(feature, other));
+        assertEquals(byId, f.page("{\"project\":\"NDA\",\"issueType\":\" Feature Request \"}"));
+    }
+
+    @Test
+    public void missingAndAmbiguousNamesNeverReadAnUnfilteredInventory() throws Exception {
+        BehaviourFixture f = new BehaviourFixture();
+        var first = jiraType("1", "Feature Request");
+        var second = jiraType("2", "Feature Request");
+        when(f.issueTypes.getIssueTypes()).thenReturn(List.of(first, second));
+        for (String name : List.of("Feature", "feature request", "Unknown", "Feature Request")) {
+            String error = errorText(f.call("{\"issueType\":\"" + name + "\"}"));
+            assertTrue(error, error.contains("issueType"));
+            assertEquals(error, name.equals("Feature Request"), error.contains("ambiguous"));
+        }
+        verifyNoInteractions(f.plugins, f.plugin);
+    }
+
+    private static com.atlassian.jira.issue.issuetype.IssueType jiraType(String id, String name) {
+        var type = mock(com.atlassian.jira.issue.issuetype.IssueType.class);
+        when(type.getId()).thenReturn(id);
+        when(type.getName()).thenReturn(name);
+        return type;
     }
 
     @Test

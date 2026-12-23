@@ -270,6 +270,7 @@ public final class JiraMocks {
             if (administratorAndNoFields) {
                 when(admin.getUsername()).thenReturn("admin");
                 when(admin.getKey()).thenReturn("admin");
+                when(admin.isActive()).thenReturn(true);
                 when(authenticationContext.getLoggedInUser()).thenReturn(admin);
                 when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
                 when(manager.getCustomFieldObjects()).thenReturn(Collections.<CustomField>emptyList());
@@ -283,7 +284,8 @@ public final class JiraMocks {
                     new IssueTypeResolver(issueTypeManager));
             this.validator = new CustomFieldRequestValidator(manager, suggester, new OptionsValidator(suggester),
                     contextValidator);
-            AdministratorGuard guard = new AdministratorGuard(authenticationContext, permissions);
+            AdministratorGuard guard = new AdministratorGuard(authenticationContext, permissions,
+                    ru.rasulov.common.impl.TestControlSettings.disabled());
             ApplicationUser actor = authenticationContext.getLoggedInUser();
             if (actor != null && actor.getKey() == null) when(actor.getKey()).thenReturn("admin");
             String actorKey = actor == null ? "admin" : actor.getKey();

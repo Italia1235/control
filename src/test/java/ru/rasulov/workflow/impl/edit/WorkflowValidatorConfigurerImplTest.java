@@ -151,7 +151,8 @@ public class WorkflowValidatorConfigurerImplTest {
 
         configurer = new WorkflowConfigurerImpl(guard, lock,
                 new WorkflowConfigurationPlanner(manager, inspector, null, null, null, null, null, fields, screens,
-                        null, null, null, gate, placement, new ActionPlanCodec(), mock(StepOccupancy.class), null),
+                        null, null, null, gate, placement, new ActionPlanCodec(), mock(StepOccupancy.class), null,
+                        ru.rasulov.common.impl.TestControlSettings.disabled()),
                 new WorkflowConfigurationWriter(manager, inspector, null, null, null, screens,
                         delegator, journalFixture.journal),
                 new PreviewPlanExecutor(InMemoryActionPlans.create(), new ActionPlanCodec()), journalFixture.journal);

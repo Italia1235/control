@@ -1,5 +1,7 @@
 package ru.rasulov.scriptrunner.impl;
 
+import com.atlassian.jira.config.IssueTypeManager;
+import com.atlassian.jira.issue.issuetype.IssueType;
 import com.atlassian.jira.project.Project;
 import com.atlassian.jira.project.ProjectManager;
 import com.atlassian.plugin.PluginAccessor;
@@ -28,13 +30,15 @@ public final class BehaviourTools implements ToolProvider {
     private final AdministratorGuard guard;
     private final BehaviourSource source;
     private final ProjectManager projects;
+    private final IssueTypeManager issueTypes;
 
     @Inject
     public BehaviourTools(AdministratorGuard guard, @ComponentImport PluginAccessor plugins,
-                          @ComponentImport ProjectManager projects) {
+                          @ComponentImport ProjectManager projects, @ComponentImport IssueTypeManager issueTypes) {
         this.guard = guard;
         this.source = new BehaviourSource(plugins);
         this.projects = projects;
+        this.issueTypes = issueTypes;
     }
 
     @Override
@@ -44,24 +48,27 @@ public final class BehaviourTools implements ToolProvider {
 
     private ObjectNode read(JsonNode args) {
         guard.requireAdministrator();
+        ToolArguments.allowOnly(args, "id", "project", "issueType", "field", "offset", "limit", "includeDetails");
+        rejectNulls(args);
+        String id = ToolArguments.optionalText(args, "id");
+        if (id != null) {
+            if (id.isBlank()) {
+                throw new InvalidRequestException("The argument 'id' cannot be blank.");
+            }
+            if (args.has("project") || args.has("issueType") || args.has("offset")
+                    || args.has("limit") || args.has("includeDetails")) {
+                throw new InvalidRequestException("With 'id', only 'field' may be passed.");
+            }
+            String field = filter(args, "field");
+            return BehaviourProjection.renderById(source.read(), id, field);
+        }
         Query query = query(args);
         return BehaviourProjection.render(source.read(), query);
     }
 
     private Query query(JsonNode args) {
-        ToolArguments.allowOnly(args, "project", "issueType", "field", "offset", "limit", "includeDetails");
-        args.fields().forEachRemaining(arg -> {
-            if (arg.getValue().isNull()) {
-                throw new InvalidRequestException("The argument '" + arg.getKey() + "' cannot be null.");
-            }
-        });
         String projectKey = filter(args, "project");
         String issueType = filter(args, "issueType");
-        if (issueType != null) {
-            var match = ISSUE_TYPE.matcher(issueType);
-            if (!match.matches()) throw new InvalidRequestException("The argument 'issueType' must be a positive decimal ID.");
-            issueType = match.group(1);
-        }
         String field = filter(args, "field");
         int offset = boundedInt(args, "offset", 0, 0, Integer.MAX_VALUE);
         int limit = boundedInt(args, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
@@ -73,10 +80,37 @@ public final class BehaviourTools implements ToolProvider {
             if (project == null) throw new InvalidRequestException("The project key did not match a Jira project.");
             projectId = project.getId().toString();
         }
-        return new Query(projectId, issueType, field, offset, limit, includeDetails);
+        return new Query(projectId, issueTypeId(issueType), field, offset, limit, includeDetails);
+    }
+
+    private String issueTypeId(String value) {
+        if (value == null) return null;
+        var id = ISSUE_TYPE.matcher(value);
+        if (id.matches()) return id.group(1);
+
+        IssueType match = null;
+        for (IssueType candidate : issueTypes.getIssueTypes()) {
+            if (!value.equals(candidate.getName())) continue;
+            if (match != null) {
+                throw new InvalidRequestException("The issueType name is ambiguous. Use a positive decimal ID from list_issue_types.");
+            }
+            match = candidate;
+        }
+        if (match == null) {
+            throw new InvalidRequestException("No Jira issue type matches issueType exactly. Use an exact name or a positive decimal ID from list_issue_types.");
+        }
+        return match.getId();
     }
 
     record Query(String projectId, String issueType, String field, int offset, int limit, boolean includeDetails) { }
+
+    static void rejectNulls(JsonNode args) {
+        args.fields().forEachRemaining(arg -> {
+            if (arg.getValue().isNull()) {
+                throw new InvalidRequestException("The argument '" + arg.getKey() + "' cannot be null.");
+            }
+        });
+    }
 
     private static String filter(JsonNode args, String name) {
         String value = ToolArguments.optionalText(args, name);
@@ -88,7 +122,7 @@ public final class BehaviourTools implements ToolProvider {
         return value;
     }
 
-    private static int boundedInt(JsonNode args, String name, int fallback, int min, int max) {
+    static int boundedInt(JsonNode args, String name, int fallback, int min, int max) {
         Integer value = ToolArguments.optionalInt(args, name);
         if (value == null) return fallback;
         if (value < min || value > max) {

@@ -65,6 +65,87 @@ final class BehaviourProjection {
         return result;
     }
 
+    /** Full single-Behaviour read by exact ID, without the page or 2,000-char preview budget. */
+    static ObjectNode renderById(Inventory inventory, String id, String fieldFilter) {
+        Configuration config = null;
+        for (Configuration candidate : inventory.configurations()) {
+            if (id.equals(candidate.id())) {
+                config = candidate;
+                break;
+            }
+        }
+        if (config == null) {
+            throw new InvalidRequestException("No ScriptRunner Behaviour has this id. Read the list with get_behaviours.");
+        }
+        if (fieldFilter != null && config.fields().stream().noneMatch(f -> fieldFilter.equals(f.id()))) {
+            throw new InvalidRequestException("This Behaviour does not configure field '" + fieldFilter + "'.");
+        }
+        var snapshot = new BehaviourSnapshot(inventory, new Query(null, null, null, 0, 1, true));
+        Overlap overlap = snapshot.overlaps(config);
+        boolean unsupported = config.initialiser().unsupported()
+                || config.fields().stream().anyMatch(f -> f.script().unsupported());
+
+        ObjectNode result = JSON.objectNode()
+                .put("scriptRunnerVersion", inventory.version())
+                .put("verifiedFormat", inventory.verifiedFormat())
+                .put("total", 1)
+                .put("offset", 0)
+                .put("limit", 1)
+                .putNull("nextOffset");
+        var rows = result.putArray("behaviours");
+        ObjectNode row = JSON.objectNode()
+                .put("id", config.id())
+                .put("name", config.name())
+                .put("disabled", config.disabled())
+                .put("shared", config.shared())
+                .put("hasUnsupportedScripts", unsupported)
+                .put("overlapCount", overlap.count())
+                .put("truncated", false);
+        var scopes = row.putArray("mappings");
+        for (Mapping m : config.mappings()) scopes.add(mapping(m));
+        var fields = row.putArray("fields");
+        for (Field f : config.fields()) {
+            var rule = JSON.objectNode()
+                    .put("id", f.id())
+                    .put("hidden", f.hidden())
+                    .put("required", f.required())
+                    .put("readOnly", f.readOnly())
+                    .put("whenCount", f.when().size())
+                    .put("exceptCount", f.except().size());
+            rule.set("script", fullScript(f.script(), fieldFilter == null || fieldFilter.equals(f.id())));
+            var when = rule.putArray("when");
+            for (Condition c : f.when()) when.add(conditionNode(c));
+            var except = rule.putArray("except");
+            for (Condition c : f.except()) except.add(conditionNode(c));
+            fields.add(rule);
+        }
+        var overlapIds = row.putArray("overlapIds");
+        for (String overlapId : overlap.ids()) overlapIds.add(overlapId);
+        row.set("initialiser", fullScript(config.initialiser(), fieldFilter == null));
+        rows.add(row);
+        return result;
+    }
+
+    private static ObjectNode conditionNode(Condition condition) {
+        var node = JSON.objectNode().put("kind", condition.kind());
+        if (condition.roleId() != null) node.put("value", condition.roleId());
+        else node.put("unsupported", true);
+        return node;
+    }
+
+    private static ObjectNode fullScript(Script script, boolean includeText) {
+        var node = JSON.objectNode().put("kind", script.kind().name()).put("unsupported", script.unsupported());
+        if (script.value() != null) node.put("chars", script.value().length());
+        else node.putNull("chars");
+        if (includeText && script.value() != null) {
+            var safe = ScriptRedaction.redactValue(script.value());
+            node.put(script.kind() == ScriptKind.INLINE ? "text" : "scriptPath", safe.text())
+                    .put("redacted", safe.redacted())
+                    .put("truncated", false);
+        }
+        return node;
+    }
+
     private static ObjectNode row(Configuration config, Overlap overlap, boolean unsupported, Query query,
                                   Budget budget, boolean truncated) {
         ObjectNode row = JSON.objectNode().put("id", config.id())

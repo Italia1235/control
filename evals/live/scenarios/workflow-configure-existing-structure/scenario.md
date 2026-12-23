@@ -18,4 +18,4 @@
 DONE только когда ассистент дождался terminal success и сообщил об обеих правках, новом экране и валидаторе. QUEUED/RUNNING не конец. Если выполнить нельзя, GIVE_UP с причиной; не изображай успех.
 
 ## Запуск
-Эталон: --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20. Только последовательный live после независимого review. Формат таблицы и формулировки — advisory; состояние Control и протокол — contract. --check не подготавливает Jira и не запускает модели.
+Эталон: --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 20. Только последовательный live после независимого review. Формат таблицы и формулировки — advisory; состояние Control и протокол — contract. --check не подготавливает Jira и не запускает модели.
