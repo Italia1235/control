@@ -140,6 +140,22 @@ public class FieldConfigurationSearchMcpSmokeTest {
     }
 
     @Test
+    public void fieldNameMistakesExplainBothLookupsBeforeAnyJiraRead() throws Exception {
+        for (String arguments : new String[] {
+                "{\"name\":\"Impact\"}",
+                "{\"kind\":\"name\",\"name\":\"Impact\"}",
+                "{\"project\":\"PAY\",\"name\":\"Impact\"}"}) {
+            JsonNode result = rawCall("get_field_configurations", JSON.readTree(arguments));
+            assertTrue(result.toString(), result.path("isError").asBoolean());
+            String error = result.path("content").get(0).path("text").asText();
+            assertTrue(error, error.contains("get_field_contexts") && error.contains("\"field\""));
+            assertTrue(error, error.contains("CONFIGURATION") && error.contains("SCHEME"));
+            assertTrue(error, error.contains("project") && error.contains("fields"));
+        }
+        assertTrue("nothing was read", mockingDetails(jira.manager).getInvocations().isEmpty());
+    }
+
+    @Test
     public void theRemovedToolNameIsNotPublished() throws Exception {
         JsonNode result = rawCall("get_project_field_configurations", JSON.readTree("{\"project\":\"PAY\"}"));
         assertTrue(result.toString(), result.path("isError").asBoolean() || result.has("error"));

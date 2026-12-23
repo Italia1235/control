@@ -35,9 +35,9 @@ import java.util.regex.Pattern;
  * initialiser and controlling-field scripts and compared byte-for-byte against the installed configuration.
  */
 final class BehaviourTemplateCodec {
-    static final int TEMPLATE_VERSION = 1;
-    private static final String INIT_HEADER_PREFIX = "// control-behaviour:v1:";
-    private static final String FIELD_HEADER_PREFIX = "// control-behaviour:v1:field:";
+    private static final int LEGACY_VERSION = 1;
+    private static final int TEMPLATE_VERSION = 2;
+    private static final String HEADER = "// control-behaviour:v";
     private static final Pattern POSITIVE_DECIMAL = Pattern.compile("[1-9][0-9]*");
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -49,23 +49,45 @@ final class BehaviourTemplateCodec {
             .comparingInt((RuleCondition c) -> c.kind().ordinal())
             .thenComparing(c -> nonNull(c.fieldId()))
             .thenComparing(c -> nonNull(c.id()))
-            .thenComparing(c -> nonNull(c.equalsValue()));
+            .thenComparing(c -> nonNull(c.equalsValue()))
+            .thenComparing(c -> c.operator() == null ? "" : c.operator().name())
+            .thenComparing(c -> c.children().isEmpty() ? "" : conditionJson(c).toString());
 
     private BehaviourTemplateCodec() { }
 
     enum Form { CREATE, EDIT }
 
-    enum ConditionKind { FIELD, STATUS, ROLE }
+    enum ConditionKind { FIELD, STATUS, ROLE, ANY, ALL }
+    enum Presence { IS_EMPTY, IS_NOT_EMPTY }
+    static final int MAX_GROUP_DEPTH = 2;
 
-    record RuleCondition(ConditionKind kind, String fieldId, String equalsValue, String id) {
+    record RuleCondition(ConditionKind kind, String fieldId, String equalsValue, String id,
+                         Presence operator, List<RuleCondition> children) {
         RuleCondition {
             Objects.requireNonNull(kind, "kind");
+            if (kind != ConditionKind.FIELD && operator != null) {
+                throw new IllegalArgumentException("Only FIELD supports a presence operator.");
+            }
+            if (kind != ConditionKind.ANY && kind != ConditionKind.ALL && !children.isEmpty()) {
+                throw new IllegalArgumentException("Only ANY and ALL accept conditions.");
+            }
             switch (kind) {
+                case ANY, ALL -> {
+                    if (children.isEmpty() || fieldId != null || id != null || equalsValue != null) {
+                        throw new IllegalArgumentException(kind + " requires a non-empty conditions array.");
+                    }
+                    if (new LinkedHashSet<>(children).size() != children.size()) {
+                        throw new IllegalArgumentException("Duplicate condition in " + kind + ".");
+                    }
+                    children = children.stream().sorted(CONDITION_ORDER).toList();
+                }
                 case FIELD -> {
                     if (blank(fieldId) || hasLineBreak(fieldId)) {
                         throw new IllegalArgumentException("FIELD condition requires non-blank single-line field.");
                     }
-                    if (equalsValue == null) throw new IllegalArgumentException("FIELD condition requires equals value.");
+                    if ((equalsValue == null) == (operator == null)) {
+                        throw new IllegalArgumentException("FIELD requires exactly one of equals or operator.");
+                    }
                     if (id != null) throw new IllegalArgumentException("FIELD condition must not set id.");
                 }
                 case STATUS, ROLE -> {
@@ -78,15 +100,28 @@ final class BehaviourTemplateCodec {
         }
 
         static RuleCondition field(String fieldId, String equalsValue) {
-            return new RuleCondition(ConditionKind.FIELD, fieldId, equalsValue, null);
+            return new RuleCondition(ConditionKind.FIELD, fieldId, equalsValue, null, null, List.of());
+        }
+
+        static RuleCondition presence(String fieldId, Presence operator) {
+            return new RuleCondition(ConditionKind.FIELD, fieldId, null, null, operator, List.of());
+        }
+
+        static RuleCondition group(ConditionKind kind, List<RuleCondition> children) {
+            return new RuleCondition(kind, null, null, null, null, children);
+        }
+
+        private void collectLeaves(List<RuleCondition> out) {
+            if (children.isEmpty()) out.add(this);
+            else for (RuleCondition child : children) child.collectLeaves(out);
         }
 
         static RuleCondition status(String id) {
-            return new RuleCondition(ConditionKind.STATUS, null, null, id);
+            return new RuleCondition(ConditionKind.STATUS, null, null, id, null, List.of());
         }
 
         static RuleCondition role(String id) {
-            return new RuleCondition(ConditionKind.ROLE, null, null, id);
+            return new RuleCondition(ConditionKind.ROLE, null, null, id, null, List.of());
         }
     }
 
@@ -135,30 +170,50 @@ final class BehaviourTemplateCodec {
             Set<RuleCondition> seen = new LinkedHashSet<>();
             for (RuleCondition condition : when) {
                 Objects.requireNonNull(condition, "condition");
-                if (condition.kind() == ConditionKind.STATUS && form == Form.CREATE) {
-                    throw new IllegalArgumentException("STATUS condition is only supported on EDIT form.");
-                }
                 if (!seen.add(condition)) {
                     throw new IllegalArgumentException("Duplicate condition in rule when clause.");
                 }
             }
             when = when.stream().sorted(CONDITION_ORDER).toList();
+            if (form == Form.CREATE && leaves(when).stream().anyMatch(c -> c.kind() == ConditionKind.STATUS)) {
+                throw new IllegalArgumentException("STATUS condition is only supported on EDIT form.");
+            }
+        }
+
+        List<RuleCondition> leaves() {
+            return leaves(when);
+        }
+
+        private static List<RuleCondition> leaves(List<RuleCondition> conditions) {
+            if (conditions.stream().allMatch(c -> c.children().isEmpty())) return conditions;
+            List<RuleCondition> result = new ArrayList<>();
+            for (RuleCondition c : conditions) c.collectLeaves(result);
+            return result;
         }
 
         Set<String> controllingFields() {
             Set<String> ids = new LinkedHashSet<>();
-            for (RuleCondition c : when) {
+            for (RuleCondition c : leaves()) {
                 if (c.kind() == ConditionKind.FIELD) ids.add(c.fieldId());
             }
             return ids;
         }
     }
 
-    record ManagedSpec(int version, List<ProjectPair> mappings, List<Rule> rules) {
-        ManagedSpec {
-            if (version != TEMPLATE_VERSION) {
-                throw new IllegalArgumentException("Unsupported template version: " + version);
+    // Preserve the original bytes and UNCHANGED semantics for rules supported by Control 1.4.1.
+    static int versionFor(List<Rule> rules) {
+        for (Rule rule : rules) {
+            for (RuleCondition c : rule.when()) {
+                if (c.operator() != null || !c.children().isEmpty()) return TEMPLATE_VERSION;
             }
+        }
+        return LEGACY_VERSION;
+    }
+
+    // Only select controls use Jira's "-1" empty sentinel. Persist their IDs for offline regeneration.
+    record ManagedSpec(int version, List<ProjectPair> mappings, List<Rule> rules, Set<String> presenceSelects) {
+        ManagedSpec {
+            presenceSelects = Set.copyOf(presenceSelects);
             if (mappings == null || mappings.isEmpty()) {
                 throw new IllegalArgumentException("Mappings must not be empty.");
             }
@@ -199,6 +254,9 @@ final class BehaviourTemplateCodec {
                             + r.targetFieldId() + "' on " + r.form() + ".");
                 }
             }
+            if (version != versionFor(normalizedRules) || (version == LEGACY_VERSION && !presenceSelects.isEmpty())) {
+                throw new IllegalArgumentException("Unsupported template version for these rules: " + version);
+            }
             validateCrossRuleVisibilityRequired(normalizedRules);
             rules = normalizedRules;
         }
@@ -234,7 +292,7 @@ final class BehaviourTemplateCodec {
         List<FieldScript> fieldScripts = new ArrayList<>(byControlField.size());
         for (Map.Entry<String, List<Rule>> entry : byControlField.entrySet()) {
             fieldScripts.add(new FieldScript(entry.getKey(),
-                    renderFieldScript(entry.getKey(), spec.mappings(), entry.getValue())));
+                    renderScript(HEADER + spec.version() + ":field:" + entry.getKey(), spec, entry.getValue())));
         }
         return new WriteRequest(name, "", spec.mappings(), initScript, fieldScripts);
     }
@@ -280,10 +338,10 @@ final class BehaviourTemplateCodec {
         int newline = initText.indexOf('\n');
         String firstLine = newline < 0 ? initText : initText.substring(0, newline);
         if (firstLine.endsWith("\r")) firstLine = firstLine.substring(0, firstLine.length() - 1);
-        if (!firstLine.startsWith(INIT_HEADER_PREFIX)) {
+        if (!firstLine.startsWith(HEADER + LEGACY_VERSION + ":") && !firstLine.startsWith(HEADER + TEMPLATE_VERSION + ":")) {
             return new DecodeResult.Unmanaged("Behaviour is not managed by Control.");
         }
-        String encoded = firstLine.substring(INIT_HEADER_PREFIX.length());
+        String encoded = firstLine.substring(firstLine.indexOf(':', HEADER.length()) + 1);
         if (encoded.isEmpty()) {
             return new DecodeResult.Unmanaged("Behaviour metadata header is empty.");
         }
@@ -334,6 +392,10 @@ final class BehaviourTemplateCodec {
             m.put("projectId", pair.projectId());
             m.put("issueTypeId", pair.issueTypeId());
         }
+        if (!spec.presenceSelects().isEmpty()) {
+            ArrayNode selects = root.putArray("presenceSelects");
+            spec.presenceSelects().stream().sorted().forEach(selects::add);
+        }
         ArrayNode rules = root.putArray("rules");
         for (Rule rule : spec.rules()) {
             rules.add(toRuleJson(rule));
@@ -343,7 +405,19 @@ final class BehaviourTemplateCodec {
 
     static ManagedSpec parseSpecJson(JsonNode root) {
         if (root == null || !root.isObject()) throw new IllegalArgumentException("Spec JSON must be an object.");
-        requireExactFields(root, Set.of("version", "mappings", "rules"));
+        Set<String> selects = new LinkedHashSet<>();
+        if (root.has("presenceSelects")) {
+            requireExactFields(root, Set.of("version", "mappings", "rules", "presenceSelects"));
+            JsonNode ids = root.get("presenceSelects");
+            if (!ids.isArray()) throw new IllegalArgumentException("presenceSelects must be an array.");
+            for (JsonNode id : ids) {
+                if (!id.isTextual() || !selects.add(id.textValue())) {
+                    throw new IllegalArgumentException("Invalid presenceSelects ID.");
+                }
+            }
+        } else {
+            requireExactFields(root, Set.of("version", "mappings", "rules"));
+        }
         JsonNode versionNode = root.get("version");
         if (!versionNode.isInt()) throw new IllegalArgumentException("version must be an integer.");
         int version = versionNode.asInt();
@@ -363,7 +437,23 @@ final class BehaviourTemplateCodec {
         for (JsonNode item : rulesNode) {
             rules.add(parseRuleJson(item));
         }
-        return new ManagedSpec(version, mappings, rules);
+        return new ManagedSpec(version, mappings, rules, selects);
+    }
+
+    static ObjectNode conditionJson(RuleCondition c) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("kind", c.kind().name());
+        if (!c.children().isEmpty()) {
+            ArrayNode children = node.putArray("conditions");
+            for (RuleCondition child : c.children()) children.add(conditionJson(child));
+        } else if (c.kind() == ConditionKind.FIELD) {
+            node.put("field", c.fieldId());
+            if (c.operator() == null) node.put("equals", c.equalsValue());
+            else node.put("operator", c.operator().name());
+        } else {
+            node.put("id", c.id());
+        }
+        return node;
     }
 
     private static ObjectNode toRuleJson(Rule rule) {
@@ -371,16 +461,7 @@ final class BehaviourTemplateCodec {
         node.put("form", rule.form().name());
         node.put("target", rule.targetFieldId());
         ArrayNode when = node.putArray("when");
-        for (RuleCondition c : rule.when()) {
-            ObjectNode cn = when.addObject();
-            cn.put("kind", c.kind().name());
-            if (c.kind() == ConditionKind.FIELD) {
-                cn.put("field", c.fieldId());
-                cn.put("equals", c.equalsValue());
-            } else {
-                cn.put("id", c.id());
-            }
-        }
+        for (RuleCondition c : rule.when()) when.add(conditionJson(c));
         node.set("then", toBranchJson(rule.thenBranch()));
         node.set("otherwise", toBranchJson(rule.otherwiseBranch()));
         return node;
@@ -405,11 +486,22 @@ final class BehaviourTemplateCodec {
         String target = requireText(node, "target");
         JsonNode whenNode = node.get("when");
         if (!whenNode.isArray()) throw new IllegalArgumentException("when must be an array.");
+        return new Rule(form, target, parseConditions(whenNode, 0), parseBranchJson(node.get("then")), parseBranchJson(node.get("otherwise")));
+    }
+
+    private static List<RuleCondition> parseConditions(JsonNode items, int depth) {
+        if (!items.isArray() || depth > MAX_GROUP_DEPTH) throw new IllegalArgumentException("Invalid condition group.");
         List<RuleCondition> conditions = new ArrayList<>();
-        for (JsonNode cn : whenNode) {
+        for (JsonNode cn : items) {
             if (!cn.isObject()) throw new IllegalArgumentException("condition must be an object.");
             ConditionKind kind = ConditionKind.valueOf(requireText(cn, "kind"));
-            if (kind == ConditionKind.FIELD) {
+            if (kind == ConditionKind.ANY || kind == ConditionKind.ALL) {
+                requireExactFields(cn, Set.of("kind", "conditions"));
+                conditions.add(RuleCondition.group(kind, parseConditions(cn.get("conditions"), depth + 1)));
+            } else if (kind == ConditionKind.FIELD && cn.has("operator")) {
+                requireExactFields(cn, Set.of("kind", "field", "operator"));
+                conditions.add(RuleCondition.presence(requireText(cn, "field"), Presence.valueOf(requireText(cn, "operator"))));
+            } else if (kind == ConditionKind.FIELD) {
                 requireExactFields(cn, Set.of("kind", "field", "equals"));
                 conditions.add(RuleCondition.field(requireText(cn, "field"), requireText(cn, "equals")));
             } else if (kind == ConditionKind.STATUS) {
@@ -420,7 +512,7 @@ final class BehaviourTemplateCodec {
                 conditions.add(RuleCondition.role(requireText(cn, "id")));
             }
         }
-        return new Rule(form, target, conditions, parseBranchJson(node.get("then")), parseBranchJson(node.get("otherwise")));
+        return conditions;
     }
 
     private static ActionBranch parseBranchJson(JsonNode node) {
@@ -472,20 +564,17 @@ final class BehaviourTemplateCodec {
         } catch (Exception failed) {
             throw new IllegalStateException("Could not encode Behaviour specification.", failed);
         }
-        return renderScript(INIT_HEADER_PREFIX + encoded, spec.mappings(), spec.rules());
+        return renderScript(HEADER + spec.version() + ":" + encoded, spec, spec.rules());
     }
 
-    private static String renderFieldScript(String controlFieldId, List<ProjectPair> mappings, List<Rule> rules) {
-        return renderScript(FIELD_HEADER_PREFIX + controlFieldId, mappings, rules);
-    }
-
-    private static String renderScript(String headerLine, List<ProjectPair> mappings, List<Rule> rules) {
+    private static String renderScript(String headerLine, ManagedSpec spec, List<Rule> rules) {
+        List<ProjectPair> mappings = spec.mappings();
         boolean usesField = false;
         boolean usesStatus = false;
         boolean usesRole = false;
         boolean usesDefault = false;
         for (Rule r : rules) {
-            for (RuleCondition c : r.when()) {
+            for (RuleCondition c : r.leaves()) {
                 if (c.kind() == ConditionKind.FIELD) usesField = true;
                 else if (c.kind() == ConditionKind.STATUS) usesStatus = true;
                 else if (c.kind() == ConditionKind.ROLE) usesRole = true;
@@ -554,12 +643,36 @@ final class BehaviourTemplateCodec {
         }
 
         for (int i = 0; i < rules.size(); i++) {
-            emitRule(sb, i, rules.get(i));
+            emitRule(sb, i, rules.get(i), spec.presenceSelects());
         }
         return sb.toString();
     }
 
-    private static void emitRule(StringBuilder sb, int index, Rule rule) {
+    private static void emitConditions(StringBuilder sb, List<RuleCondition> conditions, String join,
+                                       Map<String, String> fieldVars, Set<String> selects) {
+        for (int i = 0; i < conditions.size(); i++) {
+            if (i > 0) sb.append(join);
+            RuleCondition c = conditions.get(i);
+            switch (c.kind()) {
+                case ANY, ALL -> {
+                    sb.append('(');
+                    emitConditions(sb, c.children(), c.kind() == ConditionKind.ANY ? " || " : " && ", fieldVars, selects);
+                    sb.append(')');
+                }
+                case FIELD -> {
+                    if (c.operator() == Presence.IS_NOT_EMPTY) sb.append('!');
+                    if (c.operator() != null) sb.append('(');
+                    sb.append("__readFormVal(").append(fieldVars.get(c.fieldId())).append(')');
+                    if (c.operator() == null) sb.append(" == ").append(groovySingleQuoted(c.equalsValue()));
+                    else sb.append(selects.contains(c.fieldId()) ? ".trim() in ['', '-1'])" : ".trim().isEmpty())");
+                }
+                case STATUS -> sb.append("__statusId == ").append(groovySingleQuoted(c.id()));
+                case ROLE -> sb.append("__inRole(").append(c.id()).append("L)");
+            }
+        }
+    }
+
+    private static void emitRule(StringBuilder sb, int index, Rule rule, Set<String> selects) {
         String formVar = rule.form() == Form.CREATE ? "__isCreate" : "__isEdit";
         String targetVar = "__t" + index;
         sb.append("if (").append(formVar).append(") {\n");
@@ -568,7 +681,7 @@ final class BehaviourTemplateCodec {
 
         Map<String, String> fieldVars = new LinkedHashMap<>();
         int fi = 0;
-        for (RuleCondition c : rule.when()) {
+        for (RuleCondition c : rule.leaves()) {
             if (c.kind() == ConditionKind.FIELD && !fieldVars.containsKey(c.fieldId())) {
                 String var = "__f" + index + "_" + (fi++);
                 fieldVars.put(c.fieldId(), var);
@@ -584,16 +697,7 @@ final class BehaviourTemplateCodec {
         sb.append(") {\n");
 
         sb.append("        if (");
-        for (int i = 0; i < rule.when().size(); i++) {
-            if (i > 0) sb.append(" && ");
-            RuleCondition c = rule.when().get(i);
-            switch (c.kind()) {
-                case FIELD -> sb.append("__readFormVal(").append(fieldVars.get(c.fieldId()))
-                        .append(") == ").append(groovySingleQuoted(c.equalsValue()));
-                case STATUS -> sb.append("__statusId == ").append(groovySingleQuoted(c.id()));
-                case ROLE -> sb.append("__inRole(").append(c.id()).append("L)");
-            }
-        }
+        emitConditions(sb, rule.when(), " && ", fieldVars, selects);
         sb.append(") {\n");
         emitBranch(sb, targetVar, rule.thenBranch());
         sb.append("        } else {\n");
@@ -716,10 +820,16 @@ final class BehaviourTemplateCodec {
 
     private static boolean isConjunctionSatisfiable(List<RuleCondition> conditions) {
         Map<String, String> fieldValues = new LinkedHashMap<>();
+        Map<String, Presence> presence = new LinkedHashMap<>();
         String statusId = null;
         for (RuleCondition c : conditions) {
             switch (c.kind()) {
                 case FIELD -> {
+                    if (c.operator() != null) {
+                        Presence previous = presence.putIfAbsent(c.fieldId(), c.operator());
+                        if (previous != null && previous != c.operator()) return false;
+                        continue;
+                    }
                     String prev = fieldValues.putIfAbsent(c.fieldId(), c.equalsValue());
                     if (prev != null && !prev.equals(c.equalsValue())) return false;
                 }
@@ -729,6 +839,9 @@ final class BehaviourTemplateCodec {
                 }
                 case ROLE -> {
                     // A user may simultaneously hold multiple project roles.
+                }
+                case ANY, ALL -> {
+                    // Never assume disjoint branches without proof; ambiguous hide/require pairs stay blocked.
                 }
             }
         }

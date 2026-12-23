@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -40,7 +41,7 @@ final class BehaviourSource {
     private static final String BEHAVIOURS = "com.onresolve.jira.behaviours.";
     private static final String TYPES = BEHAVIOURS + "types.";
     private static final String MODEL = "com.onresolve.scriptrunner.model.";
-    private static final String WILDCARD = "*";
+    static final String WILDCARD = "*";
     private static final Pattern VERIFIED_VERSION = Pattern.compile("9\\.46\\.[0-9]+(?:[.+-].+)?");
 
     enum MappingKind { PROJECT, SERVICE_DESK }
@@ -134,6 +135,32 @@ final class BehaviourSource {
 
     record WriteOutcome(WriteStatus status, String behaviourId, Configuration persisted, String message) { }
 
+    record HandlerMeta(boolean present, String uuid, String validator, String validatorMethod,
+                       boolean exactClass, boolean scriptExactClass, String extraDigest, boolean extraVerifiable) {
+        static final HandlerMeta ABSENT = new HandlerMeta(false, null, null, null, true, true, "", true);
+    }
+
+    record FieldDetail(Field field, String name, HandlerMeta meta, Object rawField) { }
+
+    record FullConfig(Configuration config, HandlerMeta initMeta, List<FieldDetail> fields,
+                      boolean configExactClass, String extraDigest, boolean extraVerifiable,
+                      Object rawConfig, Object rawInit) { }
+
+    record FullInventory(String version, boolean verifiedFormat, List<FullConfig> configs,
+                         boolean configCopyable, boolean validatorCopyable,
+                         boolean fieldCopyable, boolean scriptCopyable) {
+        Inventory toInventory() {
+            return new Inventory(version, verifiedFormat, configs.stream().map(FullConfig::config).toList());
+        }
+
+        FullConfig findById(String id) {
+            for (FullConfig fc : configs) {
+                if (fc.config().id().equals(id)) return fc;
+            }
+            return null;
+        }
+    }
+
     private final PluginAccessor plugins;
 
     BehaviourSource(PluginAccessor plugins) {
@@ -142,7 +169,7 @@ final class BehaviourSource {
 
     Inventory read() {
         try {
-            Plugin plugin = enabledPlugin();
+            Plugin plugin = enabledPlugin(plugins);
             String version = pluginVersion(plugin);
             Shape shape = new Shape(plugin);
             Object manager = component(plugin, shape.getComponent, shape.manager);
@@ -168,7 +195,7 @@ final class BehaviourSource {
     /** Binds read and write shapes plus SR components once so recovery does not depend on reloading a disabled plugin. */
     WriteSession openWrite() {
         try {
-            Plugin plugin = enabledPlugin();
+            Plugin plugin = enabledPlugin(plugins);
             String version = pluginVersion(plugin);
             WriteShape writeShape = new WriteShape(plugin);
             Object manager = component(plugin, writeShape.read.getComponent, writeShape.read.manager);
@@ -183,7 +210,25 @@ final class BehaviourSource {
         }
     }
 
-    private Plugin enabledPlugin() {
+    /** Binds read, inline-script write, property copiers and SR Groovy parser once for configure_behaviour_script. */
+    ScriptWriteSession openScriptWrite() {
+        try {
+            Plugin plugin = enabledPlugin(plugins);
+            String version = pluginVersion(plugin);
+            ScriptWriteShape writeShape = new ScriptWriteShape(plugin);
+            Object manager = component(plugin, writeShape.read.getComponent, writeShape.read.manager);
+            Object mappingService = component(plugin, writeShape.read.getComponent, writeShape.read.mappingService);
+            return new ScriptWriteSession(plugins, version, isVerifiedVersion(version), writeShape, manager, mappingService);
+        } catch (SourceFailure safe) {
+            throw safe;
+        } catch (ClassNotFoundException | NoSuchMethodException | LinkageError incompatible) {
+            throw new SourceFailure("ScriptRunner has an incompatible Behaviour script write structure.");
+        } catch (ReflectiveOperationException | RuntimeException failed) {
+            throw new SourceFailure("ScriptRunner Behaviour script write components could not be initialized.");
+        }
+    }
+
+    static Plugin enabledPlugin(PluginAccessor plugins) {
         Plugin plugin = plugins.getEnabledPlugin(PLUGIN_KEY);
         if (plugin == null) {
             throw new SourceFailure(plugins.getPlugin(PLUGIN_KEY) == null
@@ -192,13 +237,13 @@ final class BehaviourSource {
         return plugin;
     }
 
-    private static String pluginVersion(Plugin plugin) {
+    static String pluginVersion(Plugin plugin) {
         PluginInformation info = plugin.getPluginInformation();
         String version = info == null ? null : info.getVersion();
         return blank(version) ? null : version;
     }
 
-    private static boolean isVerifiedVersion(String version) {
+    static boolean isVerifiedVersion(String version) {
         return version != null && VERIFIED_VERSION.matcher(version).matches();
     }
 
@@ -210,6 +255,13 @@ final class BehaviourSource {
             // Do not expose SR exception text.
         }
         // SR 9.46.0 keeps BehaviourMappingsService only as a bean of its own Spring context: getPluginComponent misses it.
+        Object bean = containerBean(plugin, type);
+        if (bean != null) return bean;
+        throw new SourceFailure("A required ScriptRunner Behaviour component is unavailable.");
+    }
+
+    /** The only bean of {@code type} in the plugin's own Spring context, or {@code null}. */
+    static Object containerBean(Plugin plugin, Class<?> type) {
         try {
             ContainerAccessor container = plugin instanceof ContainerManagedPlugin managed
                     ? managed.getContainerAccessor() : null;
@@ -221,7 +273,7 @@ final class BehaviourSource {
         } catch (RuntimeException | LinkageError unavailable) {
             // Do not expose SR exception text.
         }
-        throw new SourceFailure("A required ScriptRunner Behaviour component is unavailable.");
+        return null;
     }
 
     /** Binds all read accessors before either bulk read, including the element types of empty collections. */
@@ -1399,7 +1451,7 @@ final class BehaviourSource {
         }
     }
 
-    private static Constructor<?> noArgCtor(Class<?> type) throws NoSuchMethodException {
+    static Constructor<?> noArgCtor(Class<?> type) throws NoSuchMethodException {
         Constructor<?> ctor = type.getConstructor();
         if (!Modifier.isPublic(ctor.getModifiers()) || Modifier.isAbstract(type.getModifiers())) {
             throw new NoSuchMethodException();
@@ -1407,7 +1459,7 @@ final class BehaviourSource {
         return ctor;
     }
 
-    private static Method instanceMethod(Class<?> owner, String name, Class<?> result, Class<?>... params)
+    static Method instanceMethod(Class<?> owner, String name, Class<?> result, Class<?>... params)
             throws NoSuchMethodException {
         Method method = owner.getMethod(name, params);
         if (Modifier.isStatic(method.getModifiers())) throw new NoSuchMethodException();
@@ -1434,11 +1486,11 @@ final class BehaviourSource {
         }
     }
 
-    private static Class<?> load(Plugin plugin, String name) throws ClassNotFoundException {
+    static Class<?> load(Plugin plugin, String name) throws ClassNotFoundException {
         return plugin.loadClass(name, BehaviourSource.class);
     }
 
-    private static Method getter(Class<?> owner, String name, Class<?> result, Class<?>... elements)
+    static Method getter(Class<?> owner, String name, Class<?> result, Class<?>... elements)
             throws NoSuchMethodException {
         Method method = owner.getMethod(name);
         if (Modifier.isStatic(method.getModifiers())) throw new NoSuchMethodException();
@@ -1456,7 +1508,7 @@ final class BehaviourSource {
         return method;
     }
 
-    private static void requireSubtype(Class<?> expected, Class<?> actual) throws NoSuchMethodException {
+    static void requireSubtype(Class<?> expected, Class<?> actual) throws NoSuchMethodException {
         if (!expected.isAssignableFrom(actual)) throw new NoSuchMethodException();
     }
 
@@ -1494,7 +1546,510 @@ final class BehaviourSource {
         private MidWriteFailure(String message) { super(message); }
     }
 
-    private static final class SourceFailure extends ServiceException {
-        private SourceFailure(String message) { super(message); }
+    /**
+     * Inline-script write session for {@code configure_behaviour_script}. Never calls {@code createConfig}, never
+     * mutates cached ScriptRunner objects, copies all getter/setter properties dynamically, and never retries or
+     * compensates after a failure.
+     */
+    final class ScriptWriteSession {
+        private final PluginAccessor plugins;
+        private final String version;
+        private final boolean verifiedFormat;
+        private final ScriptWriteShape shape;
+        private final Object manager;
+        private final Object mappingService;
+
+        private ScriptWriteSession(PluginAccessor plugins, String version, boolean verifiedFormat,
+                                   ScriptWriteShape shape, Object manager, Object mappingService) {
+            this.plugins = plugins;
+            this.version = version;
+            this.verifiedFormat = verifiedFormat;
+            this.shape = shape;
+            this.manager = manager;
+            this.mappingService = mappingService;
+        }
+
+        String version() { return version; }
+
+        boolean verifiedFormat() { return verifiedFormat; }
+
+        ListenerSyntax.Problem checkSyntax(String code) {
+            return shape.syntax.check(code);
+        }
+
+        FullInventory readAll() {
+            ensureEnabled();
+            try {
+                Map<?, ?> configs = (Map<?, ?>) required(shape.read.getConfigs.invoke(manager));
+                Object mappings = required(shape.read.getMappings.invoke(mappingService));
+                List<FullConfig> full = shape.inspectAll(configs, mappings);
+                return new FullInventory(version, verifiedFormat, full,
+                        shape.configCopier.copyable, shape.validatorCopier.copyable,
+                        shape.fieldCopier.copyable, shape.scriptCopier.copyable);
+            } catch (SourceFailure safe) {
+                throw safe;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
+                throw new SourceFailure("ScriptRunner Behaviour data could not be read.");
+            }
+        }
+
+        FullConfig readById(String id) {
+            return readAll().findById(id);
+        }
+
+        PendingConfig prepareCreate(String name, boolean disabled, String initialiser, List<FieldScript> fieldScripts) {
+            try {
+                Object state = shape.newEditState.newInstance();
+                String id = (String) shape.read.configId.invoke(state);
+                if (blank(id)) throw malformed();
+                shape.setName.invoke(state, name);
+                shape.setDisabled.invoke(state, disabled);
+                if (initialiser != null) {
+                    shape.setInit.invoke(state, buildNewValidationField(initialiser));
+                } else {
+                    shape.setInit.invoke(state, (Object) null);
+                }
+                List<Object> fields = new ArrayList<>(fieldScripts.size());
+                for (FieldScript fs : fieldScripts) {
+                    fields.add(buildNewFieldState(fs));
+                }
+                shape.setFields.invoke(state, fields);
+                FullConfig prepared = shape.inspectSingle(state, List.of());
+                return new PendingConfig(id, prepared, state);
+            } catch (SourceFailure safe) {
+                throw safe;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
+                throw new SourceFailure("ScriptRunner Behaviour state could not be prepared.");
+            }
+        }
+
+        PendingConfig prepareUpdate(FullConfig current, boolean disabled, boolean initChanged, String newInitCode,
+                                    Map<String, String> updatedFieldScripts, List<FieldScript> addedFieldScripts) {
+            try {
+                if (!shape.configCopier.copyable || !current.configExactClass()) {
+                    throw new SourceFailure("ScriptRunner BehaviourEditState cannot be copied safely.");
+                }
+                Object state = shape.newEditState.newInstance();
+                shape.configCopier.copy(current.rawConfig(), state);
+                shape.setDisabled.invoke(state, disabled);
+                if (!initChanged) {
+                    shape.setInit.invoke(state, current.rawInit());
+                } else if (current.rawInit() == null) {
+                    shape.setInit.invoke(state, buildNewValidationField(newInitCode));
+                } else {
+                    if (!shape.validatorCopier.copyable || !current.initMeta().exactClass()) {
+                        throw new SourceFailure("ScriptRunner initialiser handler cannot be copied safely.");
+                    }
+                    Object nextInit = shape.newValidationField.newInstance();
+                    shape.validatorCopier.copy(current.rawInit(), nextInit);
+                    replaceScriptOnHandler(current.rawInit(), nextInit, newInitCode);
+                    shape.setInit.invoke(state, nextInit);
+                }
+                List<Object> nextFields = new ArrayList<>(current.fields().size() + addedFieldScripts.size());
+                for (FieldDetail fd : current.fields()) {
+                    String replacement = updatedFieldScripts.get(fd.field().id());
+                    if (replacement == null) {
+                        nextFields.add(fd.rawField());
+                    } else {
+                        if (!shape.fieldCopier.copyable || !fd.meta().exactClass()) {
+                            throw new SourceFailure("ScriptRunner field handler cannot be copied safely.");
+                        }
+                        Object nextField = shape.newFieldState.newInstance();
+                        shape.fieldCopier.copy(fd.rawField(), nextField);
+                        replaceScriptOnHandler(fd.rawField(), nextField, replacement);
+                        nextFields.add(nextField);
+                    }
+                }
+                for (FieldScript added : addedFieldScripts) {
+                    nextFields.add(buildNewFieldState(added));
+                }
+                shape.setFields.invoke(state, nextFields);
+                FullConfig prepared = shape.inspectSingle(state, current.config().mappings());
+                return new PendingConfig(current.config().id(), prepared, state);
+            } catch (SourceFailure safe) {
+                throw safe;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
+                throw new SourceFailure("ScriptRunner Behaviour state could not be prepared.");
+            }
+        }
+
+        private void replaceScriptOnHandler(Object sourceHandler, Object targetHandler, String newCode)
+                throws ReflectiveOperationException {
+            Object oldSc = shape.read.validatorScript.invoke(sourceHandler);
+            Object nextSc;
+            if (oldSc == null) {
+                nextSc = buildNewInlineScript(newCode);
+                String oldValidator = (String) shape.read.validator.invoke(sourceHandler);
+                if (blank(oldValidator)) {
+                    shape.setValidator.invoke(targetHandler, "server");
+                }
+            } else {
+                if (!shape.scriptCopier.copyable || oldSc.getClass() != shape.read.scriptType) {
+                    throw new SourceFailure("ScriptRunner ScriptConfiguration cannot be copied safely.");
+                }
+                nextSc = shape.newScriptConfig.newInstance();
+                shape.scriptCopier.copy(oldSc, nextSc);
+                shape.scriptSetScript.invoke(nextSc, newCode);
+            }
+            shape.setValidatorScript.invoke(targetHandler, nextSc);
+        }
+
+        private Object buildNewValidationField(String inlineScript) throws ReflectiveOperationException {
+            Object field = shape.newValidationField.newInstance();
+            shape.setValidator.invoke(field, "server");
+            shape.setValidatorMethod.invoke(field, (Object) null);
+            shape.setValidatorScript.invoke(field, buildNewInlineScript(inlineScript));
+            return field;
+        }
+
+        private Object buildNewFieldState(FieldScript fs) throws ReflectiveOperationException {
+            Object field = shape.newFieldState.newInstance();
+            shape.fieldSetId.invoke(field, fs.fieldId());
+            shape.fieldSetHidden.invoke(field, false);
+            shape.fieldSetRequired.invoke(field, false);
+            shape.fieldSetReadonly.invoke(field, false);
+            shape.fieldSetWhen.invoke(field, new ArrayList<>());
+            shape.fieldSetExcept.invoke(field, new ArrayList<>());
+            shape.setValidator.invoke(field, "server");
+            shape.setValidatorMethod.invoke(field, (Object) null);
+            shape.setValidatorScript.invoke(field, buildNewInlineScript(fs.script()));
+            return field;
+        }
+
+        private Object buildNewInlineScript(String code) throws ReflectiveOperationException {
+            Object sc = shape.newScriptConfig.newInstance();
+            shape.scriptSetScript.invoke(sc, code);
+            shape.scriptSetPath.invoke(sc, (Object) null);
+            shape.scriptSetSecure.invoke(sc, false);
+            shape.scriptSetParameters.invoke(sc, Map.of());
+            return sc;
+        }
+
+        /** One {@code addMapping} call for one project with all missing issue type IDs. */
+        boolean addProjectMappings(String behaviourId, long projectId, List<Long> issueTypeIds) {
+            try {
+                Object req = shape.newAddMappingRequest.newInstance();
+                shape.reqSetType.invoke(req, shape.mappingTypeProject);
+                shape.reqSetBehaviourId.invoke(req, behaviourId);
+                shape.reqSetProjectIds.invoke(req, List.of(projectId));
+                shape.reqSetIssueTypeIds.invoke(req, new ArrayList<>(issueTypeIds));
+                shape.addMapping.invoke(mappingService, req);
+                return true;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
+                return false;
+            }
+        }
+
+        private void ensureEnabled() {
+            if (plugins.getEnabledPlugin(PLUGIN_KEY) == null) {
+                throw new SourceFailure(plugins.getPlugin(PLUGIN_KEY) == null
+                        ? "ScriptRunner is not installed." : "ScriptRunner is disabled.");
+            }
+        }
+
+        final class PendingConfig {
+            private final String behaviourId;
+            private final FullConfig prepared;
+            private final Object rawState;
+
+            private PendingConfig(String behaviourId, FullConfig prepared, Object rawState) {
+                this.behaviourId = behaviourId;
+                this.prepared = prepared;
+                this.rawState = rawState;
+            }
+
+            String behaviourId() { return behaviourId; }
+
+            FullConfig prepared() { return prepared; }
+
+            /** {@code false} if SR threw; that does not prove nothing was saved. */
+            boolean save() {
+                try {
+                    shape.setConfig.invoke(manager, rawState);
+                    return true;
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    private static final class PropertyPair {
+        final String name;
+        final Method getter;
+        final Method setter;
+
+        private PropertyPair(String name, Method getter, Method setter) {
+            this.name = name;
+            this.getter = getter;
+            this.setter = setter;
+        }
+    }
+
+    /**
+     * Copies every public getter/setter property dynamically. A public 1-arg setter without a compatible public 0-arg
+     * getter makes {@code copyable = false} so Control refuses to copy rather than silently dropping unknown state.
+     */
+    private static final class PropertyCopier {
+        final boolean copyable;
+        private final List<PropertyPair> pairs;
+
+        private PropertyCopier(Class<?> type) {
+            List<PropertyPair> found = new ArrayList<>();
+            boolean ok = true;
+            for (Method method : type.getMethods()) {
+                if (Modifier.isStatic(method.getModifiers()) || method.isBridge() || method.isSynthetic()
+                        || method.getDeclaringClass() == Object.class) {
+                    continue;
+                }
+                String name = method.getName();
+                if (!name.startsWith("set") || name.length() <= 3 || !Character.isUpperCase(name.charAt(3))
+                        || method.getParameterCount() != 1) {
+                    continue;
+                }
+                Class<?> paramType = method.getParameterTypes()[0];
+                if ("setMetaClass".equals(name) && "groovy.lang.MetaClass".equals(paramType.getName())) {
+                    continue;
+                }
+                String prop = name.substring(3);
+                Method getter = findCompatibleGetter(type, prop, paramType);
+                if (getter == null) {
+                    ok = false;
+                } else {
+                    found.add(new PropertyPair(prop, getter, method));
+                }
+            }
+            found.sort(Comparator.comparing(p -> p.name));
+            this.copyable = ok;
+            this.pairs = List.copyOf(found);
+        }
+
+        private static Method findCompatibleGetter(Class<?> type, String prop, Class<?> paramType) {
+            Method get = findNoArgPublicMethod(type, "get" + prop);
+            if (get != null && isCompatible(paramType, get.getReturnType())) return get;
+            if (paramType == boolean.class || paramType == Boolean.class) {
+                Method is = findNoArgPublicMethod(type, "is" + prop);
+                if (is != null && isCompatible(paramType, is.getReturnType())) return is;
+            }
+            return null;
+        }
+
+        private static Method findNoArgPublicMethod(Class<?> type, String name) {
+            try {
+                Method m = type.getMethod(name);
+                if (Modifier.isStatic(m.getModifiers()) || m.getReturnType() == void.class) return null;
+                return m;
+            } catch (NoSuchMethodException missing) {
+                return null;
+            }
+        }
+
+        private static boolean isCompatible(Class<?> paramType, Class<?> returnType) {
+            if (paramType.isAssignableFrom(returnType)) return true;
+            return boxed(paramType) == boxed(returnType);
+        }
+
+        private static Class<?> boxed(Class<?> type) {
+            if (type == boolean.class) return Boolean.class;
+            if (type == int.class) return Integer.class;
+            if (type == long.class) return Long.class;
+            if (type == double.class) return Double.class;
+            if (type == float.class) return Float.class;
+            if (type == short.class) return Short.class;
+            if (type == byte.class) return Byte.class;
+            if (type == char.class) return Character.class;
+            return type;
+        }
+
+        void copy(Object src, Object dst) throws ReflectiveOperationException {
+            for (PropertyPair pair : pairs) {
+                Object val = pair.getter.invoke(src);
+                Class<?> paramType = pair.setter.getParameterTypes()[0];
+                if (val instanceof List<?> list) {
+                    List<Object> copied = new ArrayList<>(list);
+                    if (paramType.isInstance(copied)) val = copied;
+                } else if (val instanceof Map<?, ?> map) {
+                    Map<Object, Object> copied = new LinkedHashMap<>(map);
+                    if (paramType.isInstance(copied)) val = copied;
+                } else if (val instanceof Set<?> set) {
+                    Set<Object> copied = new LinkedHashSet<>(set);
+                    if (paramType.isInstance(copied)) val = copied;
+                }
+                pair.setter.invoke(dst, val);
+            }
+        }
+
+        DigestResult digestExtra(Object obj, Set<String> knownProps) throws ReflectiveOperationException {
+            Map<String, Object> extra = new TreeMap<>();
+            for (PropertyPair pair : pairs) {
+                if (!knownProps.contains(pair.name)) {
+                    extra.put(pair.name, pair.getter.invoke(obj));
+                }
+            }
+            if (extra.isEmpty()) return new DigestResult("", true);
+            return digestCanonical(extra);
+        }
+    }
+
+    private static final class ScriptWriteShape {
+        private static final Set<String> KNOWN_CONFIG_PROPS = Set.of(
+                "Id", "Name", "Description", "GuideWorkflow", "Disabled", "Init", "Fields");
+        private static final Set<String> KNOWN_VALIDATOR_PROPS = Set.of(
+                "Uuid", "Validator", "ValidatorMethod", "ValidatorScript");
+        private static final Set<String> KNOWN_FIELD_PROPS = Set.of(
+                "Id", "Name", "Readonly", "Hidden", "Required", "When", "Except",
+                "Uuid", "Validator", "ValidatorMethod", "ValidatorScript");
+        private static final Set<String> KNOWN_SCRIPT_PROPS = Set.of(
+                "Script", "ScriptPath", "Secure", "Parameters");
+
+        private final Shape read;
+        private final Object mappingTypeProject;
+        private final Constructor<?> newEditState, newValidationField, newFieldState, newScriptConfig, newAddMappingRequest;
+        private final Method setConfig, addMapping;
+        private final Method reqSetType, reqSetBehaviourId, reqSetProjectIds, reqSetIssueTypeIds;
+        private final Method setName, setDisabled, setInit, setFields;
+        private final Method getUuid, fieldGetName;
+        private final Method setValidatorScript, setValidator, setValidatorMethod;
+        private final Method fieldSetId, fieldSetHidden, fieldSetRequired, fieldSetReadonly, fieldSetWhen, fieldSetExcept;
+        private final Method scriptSetScript, scriptSetPath, scriptSetParameters, scriptSetSecure;
+        private final PropertyCopier configCopier, validatorCopier, fieldCopier, scriptCopier;
+        private final ListenerSyntax syntax;
+
+        private ScriptWriteShape(Plugin plugin) throws ClassNotFoundException, NoSuchMethodException {
+            this.read = new Shape(plugin);
+            Class<?> addRequestType = load(plugin, BEHAVIOURS + "AddMappingRequest");
+            Class<?> mappingType = load(plugin, BEHAVIOURS + "BehaviourMappingType");
+            if (!mappingType.isEnum()) throw new NoSuchMethodException();
+            Object projectEnum = null;
+            for (Object constant : mappingType.getEnumConstants()) {
+                if ("PROJECT".equals(((Enum<?>) constant).name())) {
+                    projectEnum = constant;
+                    break;
+                }
+            }
+            if (projectEnum == null) throw new NoSuchMethodException();
+            this.mappingTypeProject = projectEnum;
+
+            this.newEditState = noArgCtor(read.configType);
+            this.newValidationField = noArgCtor(read.validatorType);
+            this.newFieldState = noArgCtor(read.fieldType);
+            this.newScriptConfig = noArgCtor(read.scriptType);
+            this.newAddMappingRequest = noArgCtor(addRequestType);
+
+            this.setConfig = instanceMethod(read.manager, "setConfig", void.class, read.configType);
+            this.addMapping = instanceMethod(read.mappingService, "addMapping", void.class, addRequestType);
+
+            this.reqSetType = instanceMethod(addRequestType, "setType", void.class, mappingType);
+            this.reqSetBehaviourId = instanceMethod(addRequestType, "setBehaviourId", void.class, String.class);
+            this.reqSetProjectIds = instanceMethod(addRequestType, "setProjectIds", void.class, List.class);
+            this.reqSetIssueTypeIds = instanceMethod(addRequestType, "setIssueTypeIds", void.class, List.class);
+
+            this.setName = instanceMethod(read.configType, "setName", void.class, String.class);
+            this.setDisabled = instanceMethod(read.configType, "setDisabled", void.class, boolean.class);
+            this.setInit = instanceMethod(read.configType, "setInit", void.class, read.validatorType);
+            this.setFields = instanceMethod(read.configType, "setFields", void.class, List.class);
+
+            this.getUuid = getter(read.validatorType, "getUuid", String.class);
+            this.fieldGetName = getter(read.fieldType, "getName", String.class);
+
+            this.setValidatorScript = instanceMethod(read.validatorType, "setValidatorScript", void.class, read.scriptType);
+            this.setValidator = instanceMethod(read.validatorType, "setValidator", void.class, String.class);
+            this.setValidatorMethod = instanceMethod(read.validatorType, "setValidatorMethod", void.class, String.class);
+
+            this.fieldSetId = instanceMethod(read.fieldType, "setId", void.class, String.class);
+            this.fieldSetHidden = instanceMethod(read.fieldType, "setHidden", void.class, boolean.class);
+            this.fieldSetRequired = instanceMethod(read.fieldType, "setRequired", void.class, boolean.class);
+            this.fieldSetReadonly = instanceMethod(read.fieldType, "setReadonly", void.class, boolean.class);
+            this.fieldSetWhen = instanceMethod(read.fieldType, "setWhen", void.class, List.class);
+            this.fieldSetExcept = instanceMethod(read.fieldType, "setExcept", void.class, List.class);
+
+            this.scriptSetScript = instanceMethod(read.abstractScript, "setScript", void.class, String.class);
+            this.scriptSetPath = instanceMethod(read.abstractScript, "setScriptPath", void.class, String.class);
+            this.scriptSetParameters = instanceMethod(read.abstractScript, "setParameters", void.class, Map.class);
+            this.scriptSetSecure = instanceMethod(read.abstractScript, "setSecure", void.class, boolean.class);
+
+            this.configCopier = new PropertyCopier(read.configType);
+            this.validatorCopier = new PropertyCopier(read.validatorType);
+            this.fieldCopier = new PropertyCopier(read.fieldType);
+            this.scriptCopier = new PropertyCopier(read.scriptType);
+            this.syntax = new ListenerSyntax(load(plugin, "org.codehaus.groovy.control.SourceUnit"));
+        }
+
+        private List<FullConfig> inspectAll(Map<?, ?> configs, Object mappings) throws ReflectiveOperationException {
+            Map<String, LinkedHashSet<Mapping>> byConfig = new HashMap<>();
+            read.projects.index(mappings, configs, byConfig);
+            read.servicedesks.index(mappings, configs, byConfig);
+            List<FullConfig> out = new ArrayList<>(configs.size());
+            for (Map.Entry<?, ?> entry : configs.entrySet()) {
+                Object config = instance(read.configType, entry.getValue());
+                String id = identifier(read.configId.invoke(config));
+                if (!id.equals(entry.getKey())) throw malformed();
+                Set<Mapping> scopes = byConfig.get(id);
+                out.add(inspectSingle(config, scopes == null ? List.of() : List.copyOf(scopes)));
+            }
+            return List.copyOf(out);
+        }
+
+        private FullConfig inspectSingle(Object config, List<Mapping> scopes) throws ReflectiveOperationException {
+            String id = identifier(read.configId.invoke(config));
+            String name = (String) required(read.configName.invoke(config));
+            String description = (String) read.configDescription.invoke(config);
+            String guideWorkflow = (String) read.configGuideWorkflow.invoke(config);
+            boolean disabled = (boolean) read.disabled.invoke(config);
+            boolean configExact = config.getClass() == read.configType;
+            DigestResult cfgExtra = configExact
+                    ? configCopier.digestExtra(config, KNOWN_CONFIG_PROPS)
+                    : DigestResult.UNVERIFIABLE;
+
+            Object rawInit = read.init.invoke(config);
+            Script initScript = read.scriptOf(rawInit);
+            HandlerMeta initMeta = inspectHandler(rawInit, read.validatorType, validatorCopier, KNOWN_VALIDATOR_PROPS);
+
+            List<?> rawFields = (List<?>) required(read.fields.invoke(config));
+            List<Field> fields = new ArrayList<>(rawFields.size());
+            List<FieldDetail> details = new ArrayList<>(rawFields.size());
+            for (Object value : rawFields) {
+                Object rf = instance(read.fieldType, value);
+                String fid = identifier(read.fieldId.invoke(rf));
+                String fname = (String) fieldGetName.invoke(rf);
+                boolean hidden = (boolean) read.hidden.invoke(rf);
+                boolean required = (boolean) read.required.invoke(rf);
+                boolean readOnly = (boolean) read.readOnly.invoke(rf);
+                List<Condition> when = read.conditions(read.when.invoke(rf));
+                List<Condition> except = read.conditions(read.except.invoke(rf));
+                Script fScript = read.scriptOf(rf);
+                Field field = new Field(fid, hidden, required, readOnly, when, except, fScript);
+                HandlerMeta fMeta = inspectHandler(rf, read.fieldType, fieldCopier, KNOWN_FIELD_PROPS);
+                fields.add(field);
+                details.add(new FieldDetail(field, fname, fMeta, rf));
+            }
+            Configuration cfg = new Configuration(id, name, description, guideWorkflow, disabled,
+                    List.copyOf(scopes), List.copyOf(fields), initScript);
+            return new FullConfig(cfg, initMeta, List.copyOf(details), configExact,
+                    cfgExtra.digest(), cfgExtra.verifiable(), config, rawInit);
+        }
+
+        private HandlerMeta inspectHandler(Object handler, Class<?> exactType, PropertyCopier copier,
+                                           Set<String> knownProps) throws ReflectiveOperationException {
+            if (handler == null) return HandlerMeta.ABSENT;
+            String uuid = (String) getUuid.invoke(handler);
+            String validator = (String) read.validator.invoke(handler);
+            String validatorMethod = (String) read.validatorMethod.invoke(handler);
+            boolean exact = handler.getClass() == exactType;
+            Object sc = read.validatorScript.invoke(handler);
+            boolean scriptExact = sc == null || sc.getClass() == read.scriptType;
+
+            DigestResult extra = exact ? copier.digestExtra(handler, knownProps) : DigestResult.UNVERIFIABLE;
+            DigestResult scExtra = sc == null
+                    ? new DigestResult("", true)
+                    : (scriptExact ? scriptCopier.digestExtra(sc, KNOWN_SCRIPT_PROPS) : DigestResult.UNVERIFIABLE);
+            boolean verifiable = extra.verifiable() && scExtra.verifiable();
+            String combinedDigest = verifiable ? extra.digest() + "|" + scExtra.digest() : null;
+            return new HandlerMeta(true, uuid, validator, validatorMethod, exact, scriptExact, combinedDigest, verifiable);
+        }
+    }
+
+    static final class SourceFailure extends ServiceException {
+        SourceFailure(String message) { super(message); }
     }
 }

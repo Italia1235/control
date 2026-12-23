@@ -1,5 +1,6 @@
 package ru.rasulov.scriptrunner.impl;
 
+import com.atlassian.jira.config.IssueTypeManager;
 import com.atlassian.jira.project.ProjectManager;
 import com.atlassian.jira.util.BuildUtilsInfo;
 import com.atlassian.plugin.Plugin;
@@ -22,6 +23,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -55,7 +57,8 @@ public final class BehaviourFixture {
             Map.entry(TYPES + "Condition", Condition.class),
             Map.entry(TYPES + "RoleCondition", RoleCondition.class),
             Map.entry(MODEL + "ScriptConfiguration", ScriptConfiguration.class),
-            Map.entry(MODEL + "AbstractScriptConfiguration", AbstractScriptConfiguration.class));
+            Map.entry(MODEL + "AbstractScriptConfiguration", AbstractScriptConfiguration.class),
+            Map.entry("org.codehaus.groovy.control.SourceUnit", org.codehaus.groovy.control.SourceUnit.class));
     private static final ThreadLocal<BehaviourFixture> CURRENT = new ThreadLocal<>();
     private static volatile BehaviourFixture SCOPED;
 
@@ -63,6 +66,7 @@ public final class BehaviourFixture {
     /** Like SR 9.46.0: BehaviourMappingsService is reachable only through the plugin's Spring container. */
     final Plugin plugin = mock(Plugin.class, withSettings().extraInterfaces(ContainerManagedPlugin.class));
     final ProjectManager projects = mock(ProjectManager.class);
+    final IssueTypeManager issueTypes = mock(IssueTypeManager.class);
     final AdministratorGuard guard = mock(AdministratorGuard.class);
     final Map<String, BehaviourEditState> configurations = new LinkedHashMap<>();
     final BehaviourMappings mappings = new BehaviourMappings(new LinkedHashSet<>(), new LinkedHashSet<>());
@@ -98,6 +102,20 @@ public final class BehaviourFixture {
     int writeCount;
     int nextCreatedId = 1;
     int executions;
+    int createConfigCalls;
+    int setConfigCalls;
+    int addMappingCalls;
+    int deleteConfigCalls;
+    int deleteMappingCalls;
+    boolean failConfigReads;
+    boolean failSetConfigBeforeSave;
+    boolean failSetConfigAfterSave;
+    int failAddMappingBeforeMutateCall;
+    Runnable beforeSetConfig;
+    Runnable afterSetConfig;
+    boolean setterWithoutGetter;
+    boolean xmlEmptyStringsOnCopy;
+    static volatile boolean corruptPreparedName;
 
     BehaviourFixture() throws ClassNotFoundException {
         when(plugins.getPlugin(PLUGIN_KEY)).thenAnswer(invocation -> installed ? plugin : null);
@@ -127,6 +145,12 @@ public final class BehaviourFixture {
             if (inheritedMappingWriteMethods && (BEHAVIOURS + "BehaviourMappingsService").equals(name)) {
                 return ru.rasulov.scriptrunner.impl.inherited.InheritedMappingsService.class;
             }
+            if (setterWithoutGetter && (BEHAVIOURS + "BehaviourManager").equals(name)) {
+                return BehaviourManagerWithWriteOnly.class;
+            }
+            if (setterWithoutGetter && (TYPES + "BehaviourEditState").equals(name)) {
+                return BehaviourEditStateWithWriteOnlyProperty.class;
+            }
             Class<?> type = SHAPE.get(name);
             if (type == null) throw new ClassNotFoundException(name);
             return type;
@@ -142,7 +166,7 @@ public final class BehaviourFixture {
         BuildUtilsInfo build = mock(BuildUtilsInfo.class);
         when(build.getVersion()).thenReturn("10.3.24");
         server = new McpServer(guard, new ToolCatalog(plugins), new ToolRegistry(List.of(
-                new BehaviourTools(guard, plugins, projects), new KnowledgeTools(plugins, build, mock(DraftArchive.class)))));
+                new BehaviourTools(guard, plugins, projects, issueTypes), new KnowledgeTools(plugins, build, mock(DraftArchive.class)))));
     }
 
     BehaviourFixture add(BehaviourEditState config) {
@@ -276,6 +300,59 @@ public final class BehaviourFixture {
         return out.toString();
     }
 
+    String fullStoreSnapshot() {
+        StringBuilder out = new StringBuilder();
+        configurations.keySet().stream().sorted().forEach(id -> {
+            BehaviourEditState cfg = configurations.get(id);
+            out.append("CFG[").append(id).append("|name=").append(cfg.getName())
+                    .append("|description=").append(cfg.getDescription())
+                    .append("|guideWorkflow=").append(cfg.getGuideWorkflow())
+                    .append("|disabled=").append(cfg.isDisabled())
+                    .append("|init=").append(formatFullHandler(cfg.getInit())).append("|fields=");
+            if (cfg.getFields() != null) {
+                for (FieldState f : cfg.getFields()) {
+                    out.append("(").append(f.getId())
+                            .append(",name=").append(f.getName())
+                            .append(",r=").append(f.isReadonly())
+                            .append(",h=").append(f.isHidden())
+                            .append(",req=").append(f.isRequired())
+                            .append(",w=").append(f.getWhen())
+                            .append(",e=").append(f.getExcept())
+                            .append(",s=").append(formatFullHandler(f)).append(")");
+                }
+            }
+            out.append("]\n");
+        });
+        List<String> mapLines = new ArrayList<>();
+        for (Project p : mappings.getProjects()) {
+            if (p.getConfiguration() != null) {
+                mapLines.add("PROJECT:" + p.getId() + ":*=" + p.getConfiguration());
+            }
+            for (IssueType t : p.getIssueTypes()) {
+                if (t.getConfiguration() != null) {
+                    mapLines.add("PROJECT:" + p.getId() + ":" + t.getId() + "=" + t.getConfiguration());
+                }
+            }
+        }
+        for (ServiceDesk s : mappings.getServicedesks()) {
+            if (s.getConfiguration() != null) {
+                mapLines.add("SERVICE_DESK:" + s.getId() + ":*=" + s.getConfiguration());
+            }
+            for (RequestType r : s.getRequestTypes()) {
+                if (r.getConfiguration() != null) {
+                    mapLines.add("SERVICE_DESK:" + s.getId() + ":" + r.getId() + "=" + r.getConfiguration());
+                }
+            }
+        }
+        mapLines.stream().sorted().forEach(line -> out.append(line).append('\n'));
+        return out.toString();
+    }
+
+    private static String formatFullHandler(ServerValidationField f) {
+        if (f == null) return "null";
+        return formatHandler(f) + "|uuid=" + f.getUuid();
+    }
+
     private static String formatHandler(ServerValidationField f) {
         if (f == null) return "null";
         ScriptConfiguration sc = f.getValidatorScript();
@@ -305,6 +382,9 @@ public final class BehaviourFixture {
             if (type == BehaviourManager.class) {
                 return fixture.missingComponent ? null : type.cast(new BehaviourManager(fixture));
             }
+            if (type == BehaviourManagerWithWriteOnly.class) {
+                return fixture.missingComponent ? null : type.cast(new BehaviourManagerWithWriteOnly(fixture));
+            }
             // Mapping services are not plugin components in SR 9.46.0; they come from the Spring container.
             return null;
         }
@@ -313,6 +393,24 @@ public final class BehaviourFixture {
     public static final class BehaviourManagerWithoutWrite {
         public Map<String, BehaviourEditState> getAllConfigs() {
             return current().configurations;
+        }
+    }
+
+    public static final class BehaviourManagerWithWriteOnly {
+        private final BehaviourFixture owner;
+
+        BehaviourManagerWithWriteOnly(BehaviourFixture owner) { this.owner = owner; }
+
+        public Map<String, BehaviourEditStateWithWriteOnlyProperty> getAllConfigs() {
+            Map<String, BehaviourEditStateWithWriteOnlyProperty> out = new LinkedHashMap<>();
+            owner.configurations.forEach((k, v) -> out.put(k, (BehaviourEditStateWithWriteOnlyProperty) v));
+            return out;
+        }
+
+        public void setConfig(BehaviourEditStateWithWriteOnlyProperty state) {
+            owner.writeCount++;
+            owner.setConfigCalls++;
+            owner.configurations.put(state.getId(), state);
         }
     }
 
@@ -334,6 +432,9 @@ public final class BehaviourFixture {
         public Map<String, BehaviourEditState> getAllConfigs() {
             BehaviourFixture fixture = fixture();
             fixture.configReads++;
+            if (fixture.failConfigReads) {
+                throw new IllegalStateException("Config read failed: " + PRIVATE_MARKER);
+            }
             return fixture.configurations;
         }
 
@@ -351,6 +452,7 @@ public final class BehaviourFixture {
         public String createConfig(String name, String description) {
             BehaviourFixture fixture = fixture();
             fixture.writeCount++;
+            fixture.createConfigCalls++;
             if (fixture.failCreateConfigAfterForeignSameName) {
                 fixture.failCreateConfigAfterForeignSameName = false;
                 BehaviourEditState foreign = new BehaviourEditState(
@@ -373,10 +475,45 @@ public final class BehaviourFixture {
         public void setConfig(BehaviourEditState state) {
             BehaviourFixture fixture = fixture();
             fixture.writeCount++;
+            fixture.setConfigCalls++;
+            if (fixture.beforeSetConfig != null) {
+                Runnable hook = fixture.beforeSetConfig;
+                fixture.beforeSetConfig = null;
+                hook.run();
+            }
+            if (fixture.failSetConfigBeforeSave) {
+                fixture.failSetConfigBeforeSave = false;
+                throw new IllegalStateException("setConfig failed before persisting: " + PRIVATE_MARKER);
+            }
             if (state == null || state.getId() == null) {
                 throw new IllegalArgumentException("BehaviourEditState id is required: " + PRIVATE_MARKER);
             }
-            fixture.configurations.put(state.getId(), state.copy());
+            BehaviourEditState stored = state.copy();
+            if (fixture.xmlEmptyStringsOnCopy) {
+                if (stored.getDescription() == null) stored.setDescription("");
+                if (stored.getGuideWorkflow() == null) stored.setGuideWorkflow("");
+                if (stored.getInit() != null) {
+                    if (stored.getInit().getValidatorMethod() == null) stored.getInit().setValidatorMethod("");
+                    if (stored.getInit().getValidator() == null) stored.getInit().setValidator("");
+                }
+                if (stored.getFields() != null) {
+                    for (FieldState fs : stored.getFields()) {
+                        if (fs.getName() == null) fs.setName("");
+                        if (fs.getValidatorMethod() == null) fs.setValidatorMethod("");
+                        if (fs.getValidator() == null) fs.setValidator("");
+                    }
+                }
+            }
+            fixture.configurations.put(state.getId(), stored);
+            if (fixture.afterSetConfig != null) {
+                Runnable hook = fixture.afterSetConfig;
+                fixture.afterSetConfig = null;
+                hook.run();
+            }
+            if (fixture.failSetConfigAfterSave) {
+                fixture.failSetConfigAfterSave = false;
+                throw new IllegalStateException("setConfig failed after persisting: " + PRIVATE_MARKER);
+            }
             if (fixture.disableAfterConfigWrite) {
                 fixture.disableAfterConfigWrite = false;
                 fixture.enabled = false;
@@ -387,6 +524,7 @@ public final class BehaviourFixture {
         public void deleteConfig(String id) {
             BehaviourFixture fixture = fixture();
             fixture.writeCount++;
+            fixture.deleteConfigCalls++;
             if (fixture.failRecovery) {
                 throw new IllegalStateException("Recovery failed: " + PRIVATE_MARKER);
             }
@@ -440,6 +578,10 @@ public final class BehaviourFixture {
         public void addMapping(AddMappingRequest request) {
             BehaviourFixture fixture = fixture();
             fixture.writeCount++;
+            fixture.addMappingCalls++;
+            if (fixture.failAddMappingBeforeMutateCall > 0 && --fixture.failAddMappingBeforeMutateCall == 0) {
+                throw new IllegalStateException("addMapping failed before mutating cache: " + PRIVATE_MARKER);
+            }
             if (fixture.failNextMappingWriteOnce) {
                 fixture.failNextMappingWriteOnce = false;
                 throw new IllegalStateException("ScriptRunner disabled during addMapping: " + PRIVATE_MARKER);
@@ -481,6 +623,7 @@ public final class BehaviourFixture {
         public void deleteProjectMapping(Long projectId, Long issueTypeId, String behaviourId) {
             BehaviourFixture fixture = fixture();
             fixture.writeCount++;
+            fixture.deleteMappingCalls++;
             if (fixture.failNextMappingWriteOnce) {
                 fixture.failNextMappingWriteOnce = false;
                 throw new IllegalStateException("ScriptRunner disabled during deleteProjectMapping: " + PRIVATE_MARKER);
@@ -514,6 +657,7 @@ public final class BehaviourFixture {
         public void deleteMappingsByBehaviourId(String behaviourId) {
             BehaviourFixture fixture = fixture();
             fixture.writeCount++;
+            fixture.deleteMappingCalls++;
             if (fixture.failRecovery) {
                 throw new IllegalStateException("Recovery deleteMappingsByBehaviourId failed: " + PRIVATE_MARKER);
             }
@@ -575,7 +719,7 @@ public final class BehaviourFixture {
         public void setRequestTypes(List<Long> requestTypes) { this.requestTypes = requestTypes; }
     }
 
-    public static final class BehaviourEditState {
+    public static class BehaviourEditState {
         private String id;
         private String name;
         private String description;
@@ -585,6 +729,7 @@ public final class BehaviourFixture {
         private List<FieldState> fields;
 
         public BehaviourEditState() {
+            this.id = UUID.randomUUID().toString();
             this.fields = new ArrayList<>();
         }
 
@@ -600,7 +745,7 @@ public final class BehaviourFixture {
         public String getId() { return id; }
         public void setId(String id) { this.id = id; }
         public String getName() { return name; }
-        public void setName(String name) { this.name = name; }
+        public void setName(String name) { this.name = corruptPreparedName ? name + " [corrupted]" : name; }
         public String getDescription() { return description; }
         public void setDescription(String description) { this.description = description; }
         public String getGuideWorkflow() { return guideWorkflow; }
@@ -621,6 +766,11 @@ public final class BehaviourFixture {
             copy.setGuideWorkflow(guideWorkflow);
             return copy;
         }
+    }
+
+    public static final class BehaviourEditStateWithWriteOnlyProperty extends BehaviourEditState {
+        @SuppressWarnings("unused")
+        public void setWriteOnlySecret(String value) { }
     }
 
     public static class ServerValidationField {
@@ -658,7 +808,7 @@ public final class BehaviourFixture {
         }
     }
 
-    public static final class FieldState extends ServerValidationField {
+    public static class FieldState extends ServerValidationField {
         private String id;
         private String name;
         private boolean readonly;

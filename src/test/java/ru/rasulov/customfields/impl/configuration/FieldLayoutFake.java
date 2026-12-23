@@ -73,10 +73,12 @@ final class FieldLayoutFake {
         JiraAuthenticationContext authentication = mock(JiraAuthenticationContext.class);
         GlobalPermissionManager permissions = mock(GlobalPermissionManager.class);
         ApplicationUser admin = mock(ApplicationUser.class);
+        when(admin.isActive()).thenReturn(true);
         when(authentication.getLoggedInUser()).thenReturn(admin);
         when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
         when(admin.getKey()).thenReturn("admin-key");
-        guard = new AdministratorGuard(authentication, permissions);
+        guard = new AdministratorGuard(authentication, permissions,
+                ru.rasulov.common.impl.TestControlSettings.disabled());
 
         defaultLayout = layoutMock(FieldLayout.class, null, "Default Field Configuration", true);
         when(manager.getFieldLayout()).thenReturn(defaultLayout);

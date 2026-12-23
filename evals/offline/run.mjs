@@ -24,6 +24,7 @@ import { generateWorkflowDraftPublishScenario, nextWorkflowDraftPublishUser, gra
 import { DEPENDENT_PREVIEW_SCENARIO, generateDependentPreviewScenario, nextDependentPreviewUser,
   authorizePendingStep, gradeDependentPreview } from "./workflow-dependent-preview.mjs";
 import { BULK_VALIDATION, VALIDATION_REPLY, bulkScenario, bulkMock, gradeBulk } from "./scriptrunner-bulk-validation.mjs";
+import { RICE, riceScenario, riceMock, nextRiceUser, gradeRice } from "./scriptrunner-rice.mjs";
 import { RESPONSE_PROTOCOL_SCENARIO, generateResponseProtocolScenario, nextResponseProtocolUser, authorizeResponseProtocol,
   createResponseProtocolMock, gradeResponseProtocol } from "./workflow-response-protocol.mjs";
 import { validatorScenarios, generateWorkflowValidatorsScenario, createValidatorsMock, nextWorkflowValidatorsUser, gradeWorkflowValidators } from "./workflow-validators.mjs";
@@ -669,6 +670,7 @@ function projectDocumentSimulator(scenario) {
   const screenLayout = scenario.validation === "screen_layout_dialogues" ? createScreenLayoutMock(scenario) : null;
   const transcriptDialogue = scenario.validation === "workflow_transcript_dialogues" ? createTranscriptDialogueMock(scenario) : null;
   const responseProtocol = scenario.validation === RESPONSE_PROTOCOL_SCENARIO ? createResponseProtocolMock()
+    : scenario.validation === RICE ? riceMock(scenario, applied)
     : scenario.validation === BULK_VALIDATION ? bulkMock : null;
   const validatorsMock = scenario.validation === "workflow_validators" ? createValidatorsMock(scenario) : null;
   const issueTypesRemoveMock = scenario.validation === "issuetypes_remove_with_issues" ? createIssueTypesRemoveMock(scenario) : null;
@@ -949,6 +951,7 @@ async function nextSyntheticUser(config, userPrompt, scenario, conversation, tra
   if (scenario.validation === DEPENDENT_PREVIEW_SCENARIO) return nextDependentPreviewUser(conversation, trace);
   if (scenario.validation === RESPONSE_PROTOCOL_SCENARIO) return nextResponseProtocolUser(conversation, trace);
   if (scenario.validation === BULK_VALIDATION) return VALIDATION_REPLY;
+  if (scenario.validation === RICE) return nextRiceUser(scenario, conversation, trace);
   if (scenario.validation === "workflow_validators") return nextWorkflowValidatorsUser(scenario, conversation, trace);
   if (scenario.validation === "issuetypes_partial_result") return nextIssueTypesPartialResultUser(scenario, conversation, trace);
   if (scenario.validation === "issuetypes_remove_with_issues") return nextIssueTypesRemoveWithIssuesUser(scenario, conversation, trace);
@@ -1143,6 +1146,8 @@ async function main() {
       ? generateDependentPreviewScenario()
       : scenarioName === BULK_VALIDATION
       ? bulkScenario()
+      : scenarioName === RICE
+      ? riceScenario()
       : scenarioName === RESPONSE_PROTOCOL_SCENARIO
       ? generateResponseProtocolScenario()
       : await jsonFile(`evals/offline/${scenarioName}.json`);
@@ -1406,6 +1411,8 @@ async function main() {
       verdict = gradeDependentPreview({ scenario, trace, conversation });
     } else if (scenario.validation === BULK_VALIDATION) {
       verdict = gradeBulk({ trace, conversation });
+    } else if (scenario.validation === RICE) {
+      verdict = gradeRice({ scenario, trace, conversation });
     } else if (scenario.validation === RESPONSE_PROTOCOL_SCENARIO) {
       verdict = gradeResponseProtocol({ scenario, trace, conversation });
     } else if (scenario.validation === "workflow_validators") {
@@ -1460,6 +1467,8 @@ async function main() {
       ? gradeDependentPreview({ scenario, trace, conversation })
       : scenario?.validation === BULK_VALIDATION
       ? gradeBulk({ trace, conversation })
+      : scenario?.validation === RICE
+      ? gradeRice({ scenario, trace, conversation })
       : scenario?.validation === RESPONSE_PROTOCOL_SCENARIO
       ? gradeResponseProtocol({ scenario, trace, conversation })
       : scenario?.validation === "workflow_validators"

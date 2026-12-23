@@ -75,7 +75,8 @@ public class EnsurePlacementMcpSmokeTest {
             JiraThreadLocalUtil locals = mock(JiraThreadLocalUtil.class);
             doAnswer(call -> { finished.release(); return null; }).when(locals).postCall(any(org.slf4j.Logger.class));
             ApplyJournal applies = mock(ApplyJournal.class);
-            AdministratorGuard guard = new AdministratorGuard(world.authenticationContext, world.permissions);
+            AdministratorGuard guard = new AdministratorGuard(world.authenticationContext, world.permissions,
+                    ru.rasulov.common.impl.TestControlSettings.disabled());
             runner = new OperationRunner(world.journal, guard, () -> registry[0], catalog, world.authenticationContext,
                     locals, world.plans, applies);
             CustomFieldTools tools = new CustomFieldTools(mock(ru.rasulov.customfields.api.CustomFieldCreator.class),

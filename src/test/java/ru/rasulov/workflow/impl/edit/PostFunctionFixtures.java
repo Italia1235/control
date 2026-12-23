@@ -149,13 +149,18 @@ final class PostFunctionFixtures {
      * (script file at position 2); common 41 Close; initial 1 Create.
      */
     static WorkflowDescriptor copyWorkflow() {
+        return copyWorkflow(SR_INLINE);
+    }
+
+    /** {@link #copyWorkflow()} with another source function at position 2 of 31 Reopen. */
+    static WorkflowDescriptor copyWorkflow(String reopenFunction) {
         String system = HISTORY + REINDEX + EVENT;
         String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + DTD + "\n<workflow>"
                 + "<meta name=\"jira.description\">Support</meta>"
                 + "<initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" "
                 + "status=\"open\" step=\"1\"><post-functions>" + fn(CREATE_CLASS) + REINDEX
                 + "</post-functions></unconditional-result></results></action></initial-actions>"
-                + "<global-actions>" + action(31, "Reopen", 1, STATUS + SR_INLINE + system)
+                + "<global-actions>" + action(31, "Reopen", 1, STATUS + reopenFunction + system)
                 + action(32, "Tester", 1, STATUS + system) + action(33, "Developer", 1, STATUS + system)
                 + action(34, "Reviewer", 1, STATUS + system) + "</global-actions>"
                 + "<common-actions>" + action(41, "Close", 1, STATUS + system) + "</common-actions>"

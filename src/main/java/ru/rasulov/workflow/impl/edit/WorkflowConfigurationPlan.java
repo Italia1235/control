@@ -1,16 +1,20 @@
 package ru.rasulov.workflow.impl.edit;
 
+import com.atlassian.jira.issue.fields.screen.FieldScreen;
 import com.opensymphony.workflow.loader.WorkflowDescriptor;
 import ru.rasulov.common.impl.ActionPlanCodec;
+import ru.rasulov.common.impl.settings.ControlSettingsService;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowResponse;
 import ru.rasulov.workflow.impl.ResolvedWorkflow;
 import ru.rasulov.common.impl.undo.WorkflowReceiptCodec;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /** Request-local immutable intent plus explicitly tracked read dependencies. No native writes. */
@@ -22,6 +26,9 @@ final class WorkflowConfigurationPlan {
     final Map<String,Supplier<Object>> readers = new LinkedHashMap<>();
     final Map<String,ConfigureWorkflowRequest.NewScreen> screens = new LinkedHashMap<>();
     final Map<Integer,String> screenKeys = new LinkedHashMap<>();
+    final Set<Integer> settingsScreenActions = new LinkedHashSet<>();
+    ControlSettingsService.CommentScreenSnapshot commentRequiredScreenSnapshot;
+    FieldScreen commentRequiredSettingScreen;
     final List<Map<String,Object>> steps = new ArrayList<>();
     final List<StatusIntent> statusIntents = new ArrayList<>();
     static final class StatusIntent {

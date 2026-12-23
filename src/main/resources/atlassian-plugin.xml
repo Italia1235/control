@@ -20,6 +20,15 @@
 
         <context>control</context>
     </web-resource>
+    <web-resource key="control-settings-resources" name="Control Settings Web Resources">
+        <dependency>com.atlassian.auiplugin:ajs</dependency>
+        <dependency>com.atlassian.auiplugin:aui-select2</dependency>
+
+        <resource type="download" name="control-settings.css" location="/css/control-settings.css"/>
+        <resource type="download" name="control-settings.js" location="/js/control-settings.js"/>
+
+        <context>control-settings</context>
+    </web-resource>
     <ao key="rollback-journal" name="Durable rollback journal" namespace="ru.rasulov.control.undo">
         <entity>ru.rasulov.common.impl.undo.JournalSession</entity>
         <entity>ru.rasulov.common.impl.undo.JournalChangeSet</entity>
@@ -44,11 +53,19 @@
         <link linkId="control-drafts-link">/plugins/servlet/control/drafts</link>
         <condition class="com.atlassian.jira.plugin.webfragment.conditions.UserIsAdminCondition"/>
     </web-item>
+    <web-item key="control-settings-item" name="Control settings" section="admin_plugins_menu/control-admin-section" weight="30">
+        <label key="control.settings.title"/>
+        <link linkId="control-settings-link">/plugins/servlet/control/settings</link>
+        <condition class="com.atlassian.jira.plugin.webfragment.conditions.UserIsSysAdminCondition"/>
+    </web-item>
     <servlet key="control-drafts-servlet" name="Draft archive" class="ru.rasulov.common.web.DraftsAdminServlet">
         <url-pattern>/control/drafts</url-pattern>
     </servlet>
     <servlet key="control-applies-servlet" name="Apply journal page" class="ru.rasulov.common.web.AppliesAdminServlet">
         <url-pattern>/control/applies</url-pattern>
+    </servlet>
+    <servlet key="control-settings-servlet" name="Control settings" class="ru.rasulov.common.web.SettingsAdminServlet">
+        <url-pattern>/control/settings</url-pattern>
     </servlet>
     <!-- Jira's REST scanner discovers annotated resources in the root plugin JAR, not nested modules. -->
     <rest key="control-rest" path="control" version="1.0">

@@ -51,6 +51,10 @@ public class FieldConfigurationTools implements ToolProvider {
         return tools;
     }
 
+    private static final String LOOKUP_GUIDANCE =
+            "To find a custom field, use get_field_contexts with {\"field\":\"exact field name\"}. "
+            + "For required/hidden flags, use 'project' with a 'fields' array.";
+
     /** Two exclusive modes: {project[, fields]} reads one project; {kind, id|name[, offset, limit]} searches. */
     private Object getFieldConfigurations(JsonNode arguments) {
         ToolArguments.allowOnly(arguments, "project", "fields", "kind", "id", "name", "offset", "limit",
@@ -61,16 +65,22 @@ public class FieldConfigurationTools implements ToolProvider {
                 || arguments.has("usageLimit");
         if (project == search) {
             throw new InvalidRequestException("Give either 'project' (optionally 'fields') to read one project, or "
-                    + "'kind' with 'id' or 'name' to search; the two modes cannot be mixed.");
+                    + "'kind' (CONFIGURATION or SCHEME) with 'id' or 'name' to search; the two modes cannot be mixed. "
+                    + LOOKUP_GUIDANCE);
         }
         if (project) return reader.read(ToolArguments.text(arguments, "project"), texts(arguments, "fields"));
 
+        if (!arguments.hasNonNull("kind")) {
+            throw new InvalidRequestException("'kind' is required: CONFIGURATION or SCHEME. "
+                    + "'name' and 'id' refer to a Field Configuration or Scheme. " + LOOKUP_GUIDANCE);
+        }
         String kindText = ToolArguments.text(arguments, "kind");
         FieldConfigurationSearchResponse.Kind kind;
         try {
             kind = FieldConfigurationSearchResponse.Kind.valueOf(kindText);
         } catch (IllegalArgumentException e) {
-            throw new InvalidRequestException("'kind' must be CONFIGURATION or SCHEME, not '" + kindText + "'.");
+            throw new InvalidRequestException("'kind' must be CONFIGURATION or SCHEME, not '" + kindText + "'. "
+                    + LOOKUP_GUIDANCE);
         }
         String id = ToolArguments.optionalText(arguments, "id");
         String name = ToolArguments.optionalText(arguments, "name");

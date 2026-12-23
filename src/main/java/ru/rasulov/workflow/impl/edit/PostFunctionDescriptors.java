@@ -47,6 +47,7 @@ final class PostFunctionDescriptors {
             "com.atlassian.jira.workflow.function.issue.IssueReindexFunction",
             "com.atlassian.jira.workflow.function.event.FireIssueEventFunction");
     private static final int SHOWN_VALUE = 60;
+    private static final int SHOWN_KEY = 100;
 
     enum Kind { UPDATE_ISSUE_FIELD, ASSIGN_TO_REPORTER, ASSIGN_TO_CURRENT_USER, STANDARD, OTHER }
 
@@ -59,15 +60,75 @@ final class PostFunctionDescriptors {
     record Entry(int position, Kind kind, String className, String cannedScript, String fieldId, String value,
                  FunctionDescriptor function) { }
 
+    static final String SCRIPT_PLUGIN_CLASS = "com.onresolve.jira.groovy.GroovyFunctionPlugin";
+    private static final String CUSTOM_SCRIPT = "com.onresolve.scriptrunner.canned.jira.workflow.postfunctions.CustomScriptFunction";
     /**
-     * Whether {@code copy_existing.argOverrides} must never replace the argument: by name, case-insensitively, so that no code-bearing
-     * argument is missed. Protected are class.name, full.module.key, canned-script, every key starting with FIELD_ (the internal fields of
-     * ScriptRunner) and every key containing "script" or "condition".
+     * The only arguments {@code copy_existing.argOverrides} may replace, by the exact descriptor type, class.name and canned-script of the
+     * source: Control cannot know what an argument of any other function means, so it may carry code.
      */
-    static boolean protectedArg(String key) {
-        String name = key.toLowerCase(java.util.Locale.ROOT);
-        return name.equals(ARG_CLASS) || name.equals(ARG_MODULE) || name.equals(ARG_CANNED) || name.startsWith("field_")
-                || name.contains("script") || name.contains("condition");
+    private static final Map<List<String>, Set<String>> REPLACEABLE = Map.of(
+            List.of(TYPE_CLASS, SCRIPT_PLUGIN_CLASS, CUSTOM_SCRIPT), Set.of("field"));
+
+    /** The keys that may be replaced in a copy of the function, empty when none may. */
+    static Set<String> replaceableArgs(String type, Map<String, String> args) {
+        // Arrays.asList: any of the three may be absent, which List.of refuses.
+        return REPLACEABLE.getOrDefault(java.util.Arrays.asList(type, args.get(ARG_CLASS), args.get(ARG_CANNED)), Set.of());
+    }
+
+    /** Why nothing of the function may be replaced; type, class.name and canned-script are shown, argument values never. */
+    static String irreplaceableReason(String type, Map<String, String> args) {
+        if (!TYPE_CLASS.equals(type)) return "the function " + (type == null || type.isEmpty() ? "has no type" : "has type '" + escaped(type) + "'")
+                + ", not 'class', so its arguments are not replaced";
+        String className = args.get(ARG_CLASS);
+        if (className == null || className.isEmpty()) return "the function has no class.name, so its arguments are not replaced";
+        if (!SCRIPT_PLUGIN_CLASS.equals(className)) return "arguments of the function " + escaped(className) + " cannot be replaced through Control";
+        String canned = args.get(ARG_CANNED);
+        return "arguments of GroovyFunctionPlugin are replaced only when canned-script is CustomScriptFunction, and here "
+                + (canned == null || canned.isEmpty() ? "there is no canned-script" : "it is '" + escaped(canned) + "'");
+    }
+
+    /**
+     * One line that hides nothing: backslash, quote, line feed, carriage return and tab as two characters; every other control, format,
+     * surrogate, private, unassigned or separator code point but the plain space, and the listed blank or invisible code points of other
+     * categories (fillers, variation selectors, the blank braille pattern), as the codes of its UTF-16 units.
+     */
+    static String escaped(String value) {
+        StringBuilder text = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); ) {
+            int code = value.codePointAt(i), next = i + Character.charCount(code);
+            switch (code) {
+                case '\\' -> text.append("\\\\");
+                case '\'' -> text.append("\\'");
+                case '\n' -> text.append("\\n");
+                case '\r' -> text.append("\\r");
+                case '\t' -> text.append("\\t");
+                default -> {
+                    if (code != ' ' && invisible(code)) for (int unit = i; unit < next; unit++) text.append(String.format("\\u%04x", (int) value.charAt(unit)));
+                    else text.appendCodePoint(code);
+                }
+            }
+            i = next;
+        }
+        return text.toString();
+    }
+
+    /** A key of the request as a refusal shows it: at most 100 characters, never half a surrogate pair, then {@link #escaped}. */
+    static String shownKey(String key) {
+        if (key.length() <= SHOWN_KEY) return escaped(key);
+        int end = Character.isHighSurrogate(key.charAt(SHOWN_KEY - 1)) ? SHOWN_KEY - 1 : SHOWN_KEY;
+        return escaped(key.substring(0, end)) + "\u2026";
+    }
+
+    private static boolean invisible(int code) {
+        // Drawn as nothing or blank although their category (Mn, Lo, So) says otherwise.
+        if (code == 0x034F || code == 0x2800 || code == 0x3164 || code == 0xFFA0
+                || code >= 0x115F && code <= 0x1160 || code >= 0x17B4 && code <= 0x17B5 || code >= 0x180B && code <= 0x180F
+                || code >= 0xFE00 && code <= 0xFE0F || code >= 0xE0100 && code <= 0xE01EF) return true;
+        return switch (Character.getType(code)) {
+            case Character.CONTROL, Character.FORMAT, Character.SURROGATE, Character.PRIVATE_USE, Character.UNASSIGNED,
+                    Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR, Character.SPACE_SEPARATOR -> true;
+            default -> false;
+        };
     }
 
     /**
@@ -87,13 +148,13 @@ final class PostFunctionDescriptors {
             return text.append(" copied from ").append(fromActionId).append(" position ").append(fromPosition).toString();
         }
 
-        /** {@code ; argOverrides key 'old' -> 'new', ...} in key order, or an empty text without overrides. */
+        /** {@code ; argOverrides key 'old' -> 'new', ...} in key order, both values in full and {@link #escaped}; empty without overrides. */
         String overridesText() {
             if (overrides.isEmpty()) return "";
             List<String> parts = new ArrayList<String>();
             for (Map.Entry<String, String> entry : new java.util.TreeMap<String, String>(overrides).entrySet()) {
-                parts.add(entry.getKey() + " '" + shown(RuleDescriptorSupport.shownArg(entry.getKey(), sourceArgs.get(entry.getKey()))) + "' -> '"
-                        + shown(RuleDescriptorSupport.shownArg(entry.getKey(), entry.getValue())) + "'");
+                parts.add(entry.getKey() + " '" + escaped(RuleDescriptorSupport.shownArg(entry.getKey(), sourceArgs.get(entry.getKey()))) + "' -> '"
+                        + escaped(RuleDescriptorSupport.shownArg(entry.getKey(), entry.getValue())) + "'");
             }
             return "; argOverrides " + String.join(", ", parts);
         }

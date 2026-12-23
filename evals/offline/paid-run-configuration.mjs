@@ -29,7 +29,7 @@ const WORKFLOW_DEPENDENT_PREVIEW_PAID_RUN = Object.freeze({
 // GH-7: protocol evals from manual dialogues (simulated Jira, real model). The fallback model is accepted only when the
 // approved one is unavailable (provider usage limit); run-paid.mjs --model selects it, nothing selects it implicitly.
 export const GH7_PAID_RUNS = Object.freeze(['workflow_validators_status_message', 'screen_layout_remove_one_screen']
-  .map(scenario => Object.freeze({ ...LAB_PAID_RUN, scenario, fallbackModels: Object.freeze(['anthropic/claude-sonnet-5-5']) })));
+  .map(scenario => Object.freeze({ ...LAB_PAID_RUN, scenario, fallbackModels: Object.freeze(['anthropic/claude-sonnet-5-6']) })));
 
 export const PAID_RUNS = Object.freeze({
   [LAB_PAID_RUN.scenario]: LAB_PAID_RUN,

@@ -89,11 +89,13 @@ public class FieldRequirementRoundTripTest {
         JiraAuthenticationContext authentication = mock(JiraAuthenticationContext.class);
         GlobalPermissionManager permissions = mock(GlobalPermissionManager.class);
         ApplicationUser admin = mock(ApplicationUser.class);
+        when(admin.isActive()).thenReturn(true);
         when(authentication.getLoggedInUser()).thenReturn(admin);
         when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
         when(admin.getKey()).thenReturn("admin-key");
 
-        service = new FieldRequirementServiceImpl(new AdministratorGuard(authentication, permissions),
+        service = new FieldRequirementServiceImpl(new AdministratorGuard(authentication, permissions,
+                ru.rasulov.common.impl.TestControlSettings.disabled()),
                 new NamedLock(JiraMocks.lockService(mock(ClusterLock.class))), projects, issueTypes,
                 new ConfigurableFieldResolver(new FieldSelector(customFields), systemFields), world.manager,
                 new RequirementScreens().manager,

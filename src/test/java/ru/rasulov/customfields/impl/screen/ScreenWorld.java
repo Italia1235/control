@@ -64,6 +64,7 @@ final class ScreenWorld {
 
     ScreenWorld() throws Exception {
         when(admin.getKey()).thenReturn("admin");
+        when(admin.isActive()).thenReturn(true);
         when(authenticationContext.getLoggedInUser()).thenReturn(admin);
         when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
         when(lock.tryLock(NamedLock.WAIT_SECONDS, TimeUnit.SECONDS)).thenReturn(true);
@@ -72,7 +73,8 @@ final class ScreenWorld {
         for (String id : new String[] {"summary", "description", "labels"}) systemField(id);
         journal = FieldJournalTestSupport.journal("admin");
         service = new FieldScreenServiceImpl(customFieldManager, fieldManager,
-                new AdministratorGuard(authenticationContext, permissions),
+                new AdministratorGuard(authenticationContext, permissions,
+                        ru.rasulov.common.impl.TestControlSettings.disabled()),
                 new NamedLock(JiraMocks.lockService(lock)), mock(ScreenPlanner.class), new ScreenWriter(screenManager),
                 new ContextSummarizer(), new PreviewPlanExecutor(plans, codec), codec,
                 journal);

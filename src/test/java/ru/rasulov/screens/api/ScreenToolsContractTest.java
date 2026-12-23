@@ -398,6 +398,19 @@ public class ScreenToolsContractTest {
         assertTrue("the line is inside MULTI-STEP REQUESTS", rules.indexOf("create_screen_scheme") > section);
     }
 
+    @Test
+    public void listScreensDescriptionExplainsCommentRequiredSettingsFallback() throws Exception {
+        String description = tool("list_screens").get("description").textValue();
+        assertTrue("list_screens description must mention comment_required",
+                description.contains("comment_required"));
+        assertTrue("list_screens description must instruct models to call configure_workflow without screen before searching",
+                description.contains("configure_workflow") && description.contains("without screen"));
+        assertTrue("list_screens description must specify the screenSource: \"SETTINGS\" preview marker",
+                description.contains("screenSource: \"SETTINGS\""));
+        assertTrue("list_screens description must restrict searching or creating screens to after TRANSITION_SCREEN_MISSING",
+                description.contains("TRANSITION_SCREEN_MISSING"));
+    }
+
     private static List<JsonNode> allTools() throws Exception {
         InputStream in = ScreenToolsContractTest.class.getResourceAsStream("/llm/screens-tools.json");
         assertNotNull(in);

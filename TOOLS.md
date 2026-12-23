@@ -2,7 +2,7 @@
 
 English | [Русский](TOOLS.ru.md)
 
-The contract of each of the 63 MCP tools: inputs, results, error codes and limits. The "preview → confirmation → apply" cycle is described in the [README](README.md#how-changes-work), model behavior rules in [`rules.md`](src/main/resources/llm/rules.md), internals in [howitworks](howitworks/). They are not repeated here.
+The contract of each of the 68 MCP tools: inputs, results, error codes and limits. The "preview → confirmation → apply" cycle is described in the [README](README.md#how-changes-work), model behavior rules in [`rules.md`](src/main/resources/llm/rules.md), internals in [howitworks](howitworks/). They are not repeated here.
 
 ## General rules
 
@@ -22,6 +22,15 @@ These apply to all writing tools; the sections below name only the differences.
 - `start_operation` itself waits up to 10 seconds for the operation to finish. If the start returned a final state with a result, no extra read is needed. Otherwise `get_operation` waits up to `waitSeconds` (0–20, default 20). `QUEUED`, `RUNNING`, `CANCEL_REQUESTED` are not an outcome. Do not look up the operation or the created object by name, and do not repeat create to recover.
 - `PREVIEW_STALE` with `staleReason:EXPIRED` — the plan expired; with `NOT_FOUND` — the plan is unavailable: a new preview and a new confirmation are needed, even if the request is the same. `CONSUMED` — the plan is already bound to another tool; do not repeat the write (the same tool usually returns the existing operation).
 - A rejection for a missing or stale plan happens before the operation is created: the domain tool is not called, and there is no row in the apply log.
+
+## Access and the administrator whitelist
+
+- **Who may work with Control.** MCP, REST (`/rest/control/1.0/changes`, `/rest/control/1.0/applies` and its `/facets`) and the Audit and Drafts pages need an active Jira administrator (`ADMINISTER`). An inactive account is refused even when the whitelist is off.
+- **Whitelist.** Manage apps → Control → **Settings** (`/plugins/servlet/control/settings`), off by default. When it is on, the user must also be in the list. There is no bypass for system administrators, and an administrator removed from the list cannot start an operation even with a `planId` received earlier. The list stores user keys: renaming an account keeps its access, and a new account with an old login does not inherit it.
+- **Who manages it.** Every active Jira system administrator, in the list or not; other administrators get 403 and do not see the menu item. Whoever saves the enabled list must include themselves. Saving it as disabled drops entries that are no longer valid (deleted, inactive or no longer administrators).
+- **Failures.** If the stored list is corrupted, access is closed and Settings shows a warning; a system administrator can save a new list over it. If the settings storage cannot be read, access and saving are closed until it is available again.
+- **403** means: an inactive account or no `ADMINISTER`; not in the enabled whitelist; the list is corrupted or unavailable; a foreign `Origin`; or Settings opened by someone who is not a system administrator or posted without a valid XSRF token.
+- **Default screen for `comment_required`.** A separate section of the same page: the screen `configure_workflow` puts on a transition that gets `comment_required` and has no usable screen. It is saved independently of the whitelist. If the chosen screen was deleted, the section shows a warning.
 
 ## Projects
 
@@ -535,7 +544,7 @@ Read-only: `{"workflow":"<exact name>","version":"ACTIVE"|"DRAFT"}`. Returns `re
 
 Reads the source of a ScriptRunner script; administrators only. Does not run or compile Groovy and does not need ScriptRunner. Two modes, never mixed:
 
-- **File:** `{"scriptPath":"com/acme/Helper.groovy"}` — a `.groovy` or `.java` file from the ScriptRunner script roots (`<shared home>/scripts`, `<local home>/scripts` and `plugin.script.roots`); the path is relative or absolute inside a root, the first root that has the file wins. Imported classes are read with separate calls.
+- **File:** `{"scriptPath":"com/acme/Helper.groovy"}` — a `.groovy` or `.java` file from the ScriptRunner script roots (`<shared home>/scripts`, `<local home>/scripts` and `plugin.script.roots`); the path is relative or absolute inside a root, the first root that has the file wins. Imported classes are read with separate calls. The script file of a Behaviour, Listener or Job is read the same way, by the `scriptPath` in its read.
 - **Workflow rule:** `{"workflow","version","actionId","ruleType":"VALIDATOR"|"CONDITION"|"POST_FUNCTION","fingerprint"}` with `fingerprint` from `get_workflow_validators`/`get_workflow_conditions`/`get_workflow_postfunctions` of the same version. Returns the inline script (`origin:"INLINE"`) or the rule's file (`origin:"FILE"`).
 
 Response: `origin`, `scriptPath`, `root` (for `FILE`), `text`, `length`, `truncated` (cut to 100,000 characters), `redacted` (secrets replaced with `[REDACTED]`, heuristically). Limits: `.groovy`/`.java` only, no `..`, no paths or symlinks outside the roots, up to 4 MiB, UTF-8. Errors: `SCRIPT_ROOTS_UNAVAILABLE`, `SCRIPT_EXTENSION_NOT_ALLOWED`, `SCRIPT_PATH_OUTSIDE_ROOTS`, `SCRIPT_NOT_FOUND`, `SCRIPT_TOO_LARGE`, `SCRIPT_UNREADABLE`, `TRANSITION_NOT_FOUND`, `RULE_NOT_FOUND` (re-read `get_workflow_*`), `RULE_HAS_NO_SCRIPT`.
@@ -651,7 +660,7 @@ Result: `((only_assignee OR project_role [..]) AND NOT project_role [..])`.
 
 **Post-functions.** `addPostFunctions` adds up to 10 native Jira functions per plain local/global transition. Use `update_issue_field` with `parameters:{fieldId,value}` (`priority` with an existing Jira priority ID from `list_priorities`, or `summary`, `description`, `environment` with fixed text), or `assign_to_reporter` / `assign_to_current_user` without parameters. The functions run in request order before the first history, reindex or event function (or at the end if none exists). The same function is not duplicated. Writing a different value to the same field or combining the two assignment functions is refused. No arbitrary scripts, interpolation or reordering; removal and replacement only through `removePostFunctions`. The initial Create, common, duplicate and conditional-result transitions do not support these additions. Publishing an active workflow's draft remains a separate operation.
 
-**Copying a post-function.** `addPostFunctions:[{template:"copy_existing", parameters:{fromActionId, position, expectedFingerprint, argOverrides?}}]` copies an unrecognized (`OTHER`, for example ScriptRunner) post-function from another transition of the same workflow, `existing` only. The source is addressed as in `removePostFunctions`, from `get_workflow_postfunctions` of the same version; `STANDARD`, the Resolution writer and recognized functions are not copied (they have their own templates). `argOverrides:[{key, value}]` (up to 12) changes only arguments the source already has; new keys and class, module, script or condition keys — `VALIDATION_ERROR`: Control copies the script but does not install arbitrary Groovy. A copy equal to a function already present is not duplicated. A ScriptRunner source with ScriptRunner disabled — `SCRIPTRUNNER_UNAVAILABLE`. The preview does not show script text; a workflow change after the preview — `PREVIEW_STALE`.
+**Copying a post-function.** `addPostFunctions:[{template:"copy_existing", parameters:{fromActionId, position, expectedFingerprint, argOverrides?}}]` copies an unrecognized (`OTHER`, for example ScriptRunner) post-function from another transition of the same workflow, `existing` only. The source is addressed as in `removePostFunctions`, from `get_workflow_postfunctions` of the same version; `STANDARD`, the Resolution writer and recognized functions are not copied (they have their own templates). `argOverrides:[{key, value}]` changes only the `field` argument of a ScriptRunner `CustomScriptFunction`, and only if the source has it; any other key or function — `VALIDATION_ERROR`, because Control does not know what the arguments of other functions mean and they may hold code. Without `argOverrides` any `OTHER` function can be copied. A new value that looks like a secret is refused too. The preview shows the old and new values in full, with secrets in the old one masked. A copy equal to a function already present is not duplicated. A ScriptRunner source with ScriptRunner disabled — `SCRIPTRUNNER_UNAVAILABLE`. The preview does not show script text; a workflow change after the preview — `PREVIEW_STALE`.
 
 **Removing rules.** Only for `existing` and a transition addressed by the `actionId` that was read: in `create` and by `transitionKey` — `VALIDATION_ERROR`; on COMMON and duplicate `actionId` — `UNSUPPORTED_DESCRIPTOR`. The address comes from a read of the same version taken immediately before the request; a rule is removed only if `expectedFingerprint` (64 lowercase hex) exactly matches at that address. Otherwise, and for an out-of-range or repeated address — `VALIDATION_ERROR`: the message names the transition and the address, the actual fingerprint is not disclosed, neighboring rules are not searched, nothing changes. A workflow change between the read and the preview — `VERSION_CONFLICT`, after the preview — `PREVIEW_STALE`. Removal does not need ScriptRunner. A plan with a removal is never `UNCHANGED`; the draft is not published and the workflow is not assigned to projects.
 - `removeValidators:[{position, expectedFingerprint}]` (up to 20) — addresses from `get_workflow_validators`; INITIAL, LOCAL and GLOBAL.
@@ -665,7 +674,7 @@ Preview: a transition's removal lines come in `diff` before its `ADD_*`, with th
 
 **Screens.** `transitionRules[].screen:{action:"SET", screenId | screenName | screenKey}` sets the reference and the `fieldscreen` view together; `"KEEP"` checks nothing. An ambiguous name gives `AMBIGUOUS_SCREEN`. A new screen is declared in `newScreens` (one `Field Tab` tab with existing orderable fields in order) and used via `screenKey`; a key shared by several transitions is one screen. Duplicates, an unknown field or key, an unused screen — refused. An existing screen with the same name is not reused (warning).
 
-**Final `existing` check** covers added transitions, transitions with an explicit SET/CLEAR and the targets of non-empty `addValidators`/`addConditions`. `comment_required` without a usable screen gives `TRANSITION_SCREEN_MISSING`; a `required_fields` field not on the screen is a warning; unrecognized validators give a "not analyzed" warning. Other transitions are not blocked by old defects.
+**Final `existing` check** covers added transitions, transitions with an explicit SET/CLEAR and the targets of non-empty `addValidators`/`addConditions`. `comment_required` added to a transition without a usable screen and without an explicit `screen` in the request gets the default screen from Control Settings: `SET_SCREEN` in `diff`, `screenSource:"SETTINGS"` in `transitions[]` and a warning; a change of the setting or of that screen after the preview — `PREVIEW_STALE`. With no default screen, or if it was deleted or cannot be read — `TRANSITION_SCREEN_MISSING`. The INITIAL transition gets no screen. A `required_fields` field not on the screen is a warning; unrecognized validators give a "not analyzed" warning. Other transitions are not blocked by old defects.
 
 **Transition kinds.** LOCAL/GLOBAL — rules and screen; COMMON — screen only (the preview shows all steps); INITIAL — rules without a screen.
 
@@ -782,7 +791,7 @@ Creates a global Resolution value for **all of Jira**. Preview: `name`, optional
 
 ## ScriptRunner
 
-Three read-only tools help the model write Groovy for ScriptRunner on Jira Data Center and statically check a draft. They do not compile, run or install the script and do not fetch external sites; the plugin works without ScriptRunner too. Scripts rely on documented HAPI and, where there is none, on the public Jira Java API; catalog cards are examples, not a list of allowed APIs.
+Three read-only reference tools help the model write Groovy for ScriptRunner on Jira Data Center and statically check a draft. They do not compile, run or install the script and do not fetch external sites; the plugin works without ScriptRunner too. Scripts rely on documented HAPI and, where there is none, on the public Jira Java API; catalog cards are examples, not a list of allowed APIs.
 
 Answers state their assurance: `VERIFIED_ON_PAIR` (checked on Jira Data Center 10.3.24 / ScriptRunner 9.47.0) or `DOCUMENTED_ONLY` (from documentation, not checked on an instance), and `instanceMatch` — whether the installed version pair matches the catalog. On a mismatch the reference material is returned with both version pairs, not as a claim of compatibility.
 
@@ -805,16 +814,19 @@ Statically checks a concrete Groovy draft and its planned ScriptRunner configura
 
 Optional diagnostics (off by default): an administrator can keep a short-lived log of draft checks in Control settings; it is a temporary aid and will be removed in a later version.
 
-Behaviours: `get_behaviours` only reads the installed settings, `configure_behaviour` creates and replaces Behaviours managed by Control through a preview and `start_operation`.
+Writing a script and installing it are different requests. A script is installed only at an explicit request, by `configure_listener`, `configure_scheduled_job` or `configure_behaviour_script`, through a preview and `start_operation`.
+
+Behaviours: `get_behaviours` only reads the installed settings, `configure_behaviour` creates and replaces Behaviours managed by Control from typed rules, `configure_behaviour_script` installs and edits inline Groovy in any Behaviour.
 
 ### `get_behaviours`
 
-Reads existing ScriptRunner Behaviours and configures nothing; administrators only. `{}` returns the first page (up to 20), including disabled and unmapped ones. Filter: `{"project":"OPS","issueType":"10001","field":"customfield_12345","includeDetails":true,"limit":10}` — project key, issue type and field ids; project and type must match within one mapping, `*` included.
+Reads existing ScriptRunner Behaviours and configures nothing; administrators only. `{}` returns the first page (up to 20), including disabled and unmapped ones. Filter: `{"project":"OPS","issueType":"Feature Request","field":"customfield_12345","includeDetails":true,"limit":10}` — project key, issue type id or exact name (case-sensitive), field id. A number is always read as an id; an unknown or ambiguous name is an error. Project and type must match within one mapping, `*` included.
 
 - The response shows all mappings of the matched records; `shared` — several mappings or a `*`. Field flags are settings, not the computed form; `overlapCount` and up to 10 `overlapIds` are a possible overlap, not a proven conflict.
 - `scriptRunnerVersion`; `verifiedFormat=true` — the 9.46.x format. An unavailable or incompatible ScriptRunner is an error, not an empty catalog.
-- Without `includeDetails` there is no script text or path; with it — role ids and up to 2,000 characters of an inline script or a file path after heuristic secret redaction. Files are not read, scripts are not run.
+- Without `includeDetails` there is no script text or path; with it — role ids and up to 2,000 characters of an inline script or a file path after heuristic secret redaction. Files are not read (use `get_script_source` with the `scriptPath`), scripts are not run. `unsupported:true` on a script means only that Control does not manage this code; the text or path shown is the real setting.
 - Paging: `nextOffset` → `offset` with the same filters, `null` — the end; `total`, `limit` 1–50.
+- **Full read by `id`:** the exact `id`, optionally with `field`, and no other parameters. Returns one Behaviour with the whole inline code, secrets masked, and `chars` for each script. If the answer is over the 500,000-character limit, pass `field` to get the text of that field only.
 
 ### `configure_behaviour`
 
@@ -834,7 +846,60 @@ Creates or fully replaces a Behaviour **managed by Control** from typed rules �
 
 - Only a Behaviour created by Control and not changed outside it is replaced; foreign code, files, extra settings — `BLOCKED` without a plan. The Field Configuration of each pair is checked (hiding or weakening a required field — `BLOCKED`), and so are overlaps with active Behaviours (the same target field — `BLOCKED`, others — warnings).
 - A change of the target, mappings, Jira flags, overlaps or the ScriptRunner version after the preview — `PREVIEW_STALE`. A failure between steps — restore (`FAILED`) or an honest `PARTIAL`/`UNKNOWN`. Repeating the same state — `UNCHANGED`.
+- A `FIELD` condition can use `operator` (`IS_EMPTY` or `IS_NOT_EMPTY`) instead of `equals`, for text, number and single-select fields. Spaces and no selection count as empty, `0` as filled. Conditions can be combined in non-empty groups `{"kind":"ANY"|"ALL","conditions":[…]}` up to two levels deep. For example, "at least one of two fields is filled": `when:[{"kind":"ANY","conditions":[{"kind":"FIELD","field":"summary","operator":"IS_NOT_EMPTY"},{"kind":"FIELD","field":"description","operator":"IS_NOT_EMPTY"}]}]`. After a downgrade to Control 1.4.1 a Behaviour with such conditions stays in ScriptRunner, but the older version cannot update it.
 - Rules act only on the Create and Edit forms (not on transitions); hiding does not clear a value; `default` fills only an empty field. There is no server-side REST validation; permissions, screens and Field Configuration are not changed.
+
+### `configure_behaviour_script`
+
+Creates a Behaviour with inline Groovy or edits any existing one, including those made by hand: replaces the inline code of the Initialiser and field scripts, adds fields and mappings, turns the Behaviour on and off. Administrators only. There is no deletion and no undo: restore the old code with a new edit, or turn the Behaviour off with `enabled:false`.
+
+- **Create** (no `id`): `name` (1–255, unique ignoring case), `mappings[]` (1–100 exact `{project, issueType}` pairs, no `*` and no Service Desk) and `initialiser` and/or `fieldScripts[]` (`{field, script}`, 1–20 fields); `enabled` is `true` by default.
+- **Edit** (exact `id` from `get_behaviours`): at least one of `mappings`, `initialiser`, `fieldScripts`, `enabled`; `name` is not accepted. Everything not passed stays as it was. `mappings` only adds missing pairs.
+- **Code:** up to 50,000 characters per script and 100,000 per request. Only inline and empty scripts are replaced; files and unrecognized or duplicate ones — `SCRIPT_NOT_EDITABLE`. Only the syntax is checked, by ScriptRunner's Groovy parser: unknown methods, types and runtime errors are not caught. Return `[REDACTED]` lines unchanged and the old value is kept; if it cannot be restored unambiguously — `REDACTED_NOT_RESTORABLE`.
+- **Preview statuses:** `WOULD_CREATE`, `WOULD_UPDATE`, `UNCHANGED`, `NOT_FOUND`, `BLOCKED`. `scope[]` lists all resulting mappings.
+- **Conflicts:** `NAME_EXISTS`, `SCRIPT_NOT_EDITABLE`, `REDACTED_NOT_RESTORABLE`, `SYNTAX_ERROR` (with line and column), `CODE_TOO_LARGE`, `UNVERIFIABLE_STATE`.
+- **Warnings:** `SERVER_CODE`, `OVERLAP` (other enabled Behaviours on the same scope, the order is not guaranteed), `UNINSPECTED_CODE` (active scripts the preview does not show), `MASKED_CODE`, `CONTROL_MANAGED` (after the edit `configure_behaviour` can no longer update or roll back this Behaviour), `UNVERIFIED_SR_VERSION`.
+
+| Result | Meaning |
+| --- | --- |
+| `CREATED` / `UPDATED` | saved and confirmed by a read |
+| `PARTIAL` (`WRITE_INCOMPLETE`) | the settings are saved, but the write reported an error or some mappings were not added (`missingMappings[]`). Read the Behaviour by `behaviourId` and add the missing pairs with a new preview |
+| `FAILED` (`WRITE_REJECTED`) | not saved |
+| `FAILED` (`PREVIEW_STALE`) | Control wrote nothing: the plan or the state is out of date, a new preview and a new "yes" are needed |
+| `UNKNOWN` (`WRITE_UNKNOWN`) | the outcome is not confirmed: read the Behaviour by `behaviourId`, do not create it again |
+
+ScriptRunner keeps the mappings of all Behaviours in one document without a version, so a simultaneous manual edit in ScriptRunner may be lost, on a cluster too. A runtime error in the code affects everyone who opens the form: check the draft with `check_scriptrunner_draft` and turn the Behaviour off if needed.
+
+### `get_listeners`
+
+Reads ScriptRunner listeners; changes and runs nothing; administrators only. Without `id` — a page without code (`offset`, `limit` 1–50, default 20; `nextOffset:null` — the end). With `id` — one listener, and for a Custom Listener its whole inline code; `id` is not combined with paging, an unknown `id` is an error.
+
+Each record: `id`, `version`, `name`, `kind` (`CUSTOM` or the class of a built-in listener), `editable` (only `CUSTOM`), `enabled`, `events`, `allIssueEvents`, `projects`, `allProjects`; for `CUSTOM` also `script` with `kind` (`INLINE`, `FILE`, `NONE`, `UNKNOWN`). A file is read with `get_script_source`. Secrets are replaced with `[REDACTED]`, heuristically. `verifiedFormat:false` — ScriptRunner is not 9.46.x; reading still works.
+
+### `configure_listener`
+
+Creates or changes one Custom Listener with inline Groovy, turns it on and off. Administrators only. The code runs on the Jira server without a sandbox. There is no deletion and no undo.
+
+- **Create** (no `id`): `name`, `script` (up to 50,000 characters), `events` and either `projects` or `allProjects:true`; `enabled` is `true` by default.
+- **Edit** (exact `id` from `get_listeners`): only the fields passed change; an array replaces the old one completely. Code in a file or of an unknown kind cannot be replaced.
+- `events` — ids from `list_issue_events` or full event class names. Only the syntax is checked. Return `[REDACTED]` lines unchanged.
+- **Preview statuses:** `WOULD_CREATE`, `WOULD_UPDATE`, `UNCHANGED`, `NOT_FOUND`, `BLOCKED`. **Conflicts:** `NAME_EXISTS`, `UNSUPPORTED_KIND`, `SCRIPT_NOT_EDITABLE`, `SYNTAX_ERROR`, `UNKNOWN_EVENT`, `UNKNOWN_PROJECT`, `REDACTED_NOT_RESTORABLE`. **Warnings:** `SERVER_CODE`, `UNVERIFIED_SR_VERSION`, `ALL_PROJECTS`, `EVENT_WITHOUT_PROJECT`, `MASKED_CODE`.
+- **Result:** `CREATED` / `UPDATED`; `PARTIAL` (`ACTIVATION_UNCONFIRMED`) — saved, but ScriptRunner may not have refreshed the active listeners; `FAILED` (`WRITE_REJECTED`, `PREVIEW_STALE`); `UNKNOWN` (`WRITE_UNKNOWN`) — read the listener by `listenerId`, do not repeat blindly.
+
+### `get_scheduled_jobs`
+
+Reads ScriptRunner Jobs; changes and runs nothing; administrators only. Without `id` — a page without code (`offset`, `limit` 1–50, default 20). With `id` — one Job, and for a Custom scheduled job its whole inline code with secrets masked; `id` is not combined with paging, an unknown `id` is an error.
+
+Each record: `id`, `version`, `name`, `kind`, `editable`, `enabled`, `username`, `userKey`, `scheduleType` (`CRON`, `INTERVAL` — minutes, `ONCE`, `UNKNOWN`), `cronExpression`, `runOnceDate`, `nextRunTime` (for reference, may be `null`); for `CUSTOM` also `script`.
+
+### `configure_scheduled_job`
+
+Creates or changes one Custom scheduled job with inline Groovy, turns it on and off. Administrators only. The code runs on the Jira server without a sandbox, with the permissions of the chosen user, on every launch. There is no "run now", no deletion and no undo.
+
+- **Create** (no `id`): `name`, `username`, `cronExpression` (Quartz with seconds, for example `0 0 3 * * ?`), `script` (up to 50,000 characters); `enabled` is `true` by default.
+- **Edit** (exact `id` from `get_scheduled_jobs`): only the fields passed change. A numeric interval cannot be set; a one-time Job cannot get a cron expression or be turned on again after its date. Turning off works even if the Job's user was deleted.
+- **Preview statuses:** `WOULD_CREATE`, `WOULD_UPDATE`, `UNCHANGED`, `NOT_FOUND`, `BLOCKED`. **Conflicts:** `UNSUPPORTED_KIND`, `NAME_EXISTS`, `UNSUPPORTED_SCHEDULE`, `UNKNOWN_USER`, `INACTIVE_USER`, `INVALID_CRON`, `SCRIPT_NOT_EDITABLE`, `SCRIPT_MISSING` (turning on a Job without code), `SYNTAX_ERROR`, `REDACTED_NOT_RESTORABLE`. **Warnings:** `SERVER_CODE`, `UNINSPECTED_CODE`, `UNVERIFIED_SR_VERSION`, `FREQUENT_SCHEDULE`, `MASKED_CODE`.
+- **Result:** `CREATED` / `UPDATED`; `PARTIAL` (`ACTIVATION_UNCONFIRMED`) — saved, but ScriptRunner may not have rescheduled the Jobs; `FAILED` (`WRITE_REJECTED`, `PREVIEW_STALE`); `UNKNOWN` (`WRITE_UNKNOWN`) — read the Job by `jobId`, do not repeat blindly.
 
 ## Issue types
 

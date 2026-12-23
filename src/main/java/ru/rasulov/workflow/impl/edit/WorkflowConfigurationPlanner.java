@@ -21,6 +21,7 @@ import com.atlassian.plugin.spring.scanner.annotation.imports.ComponentImport;
 import com.opensymphony.workflow.loader.ActionDescriptor;
 import com.opensymphony.workflow.loader.WorkflowDescriptor;
 import ru.rasulov.common.impl.ActionPlanCodec;
+import ru.rasulov.common.impl.settings.ControlSettingsService;
 import ru.rasulov.workflow.api.dto.WorkflowStatusView;
 import ru.rasulov.workflow.api.dto.TransitionDefinition;
 import ru.rasulov.workflow.api.dto.configure.ConfigureWorkflowRequest;
@@ -53,6 +54,7 @@ public final class WorkflowConfigurationPlanner {
     private final ProjectRoleManager roles;
     private final ValidatorFieldPlacement placement;
     private final ActionPlanCodec codec;
+    private final ControlSettingsService controlSettings;
     private final PlannerLookups lookups;
     private final StructuralChangesPlanner changes;
     private final ValidatorPlanner validatorRules;
@@ -64,10 +66,12 @@ public final class WorkflowConfigurationPlanner {
             StatusCatalog statuses, @ComponentImport ConstantsManager constants, @ComponentImport FieldManager fields,
             @ComponentImport FieldScreenManager screens, TransitionScreenCatalog screenCatalog,
             @ComponentImport GroupManager groups, @ComponentImport ProjectRoleManager roles, ScriptRunnerGate gate,
-            ValidatorFieldPlacement placement, ActionPlanCodec codec, StepOccupancy occupancy, @ComponentImport UserManager users) {
+            ValidatorFieldPlacement placement, ActionPlanCodec codec, StepOccupancy occupancy, @ComponentImport UserManager users,
+            ControlSettingsService controlSettings) {
         this.workflows=workflows;this.inspector=inspector;this.graphValidator=graphValidator;this.builder=builder;
         this.matcher=matcher;this.statuses=statuses;this.constants=constants;this.fields=fields;this.screens=screens;
         this.screenCatalog=screenCatalog;this.roles=roles;this.placement=placement;this.codec=codec;
+        this.controlSettings=controlSettings;
         this.lookups=new PlannerLookups(fields,groups,roles,users,gate);
         this.changes=new StructuralChangesPlanner(inspector,graphValidator,statuses,constants,groups,users,occupancy,lookups);
         this.validatorRules=new ValidatorPlanner(lookups);
@@ -91,7 +95,7 @@ public final class WorkflowConfigurationPlanner {
         List<String> warnings=new ArrayList<>(), diff=new ArrayList<>();
         List<Map<String,Object>> objects=new ArrayList<>(), transitions=new ArrayList<>();
         Map<String,Integer> keys=new LinkedHashMap<>();
-        Set<Integer> originalActions=new HashSet<>(), finalChecks=new LinkedHashSet<>(), structuralScreens=new HashSet<>();
+        Set<Integer> originalActions=new HashSet<>(), finalChecks=new LinkedHashSet<>(), structuralScreens=new HashSet<>(), createScreens=new HashSet<>();
         Object consumers=null;
         if (r.create()!=null) {
             p.name=r.create().getName();p.graph=graphValidator.validate(r.create(),user);p.name=p.graph.getName();
@@ -99,7 +103,9 @@ public final class WorkflowConfigurationPlanner {
             for(int i=0;i<r.create().getTransitions().size();i++) {
                 TransitionDefinition transition=r.create().getTransitions().get(i);
                 String key=key(transition.getKey(),"transition key");
-                if(keys.put(key,11+10*i)!=null) fail("VALIDATION_ERROR","Transition key '"+key+"' is repeated.");
+                int allocated=11+10*i;
+                if(keys.put(key,allocated)!=null) fail("VALIDATION_ERROR","Transition key '"+key+"' is repeated.");
+                if(transition.getScreen()!=null && !transition.getScreen().isBlank()) createScreens.add(allocated);
             }
             JiraWorkflow existing=findWorkflow(p.name);
             if(existing!=null) {
@@ -236,6 +242,12 @@ public final class WorkflowConfigurationPlanner {
                         +(located.kind()==DescriptorFacts.Kind.COMMON?"; used by steps "+located.sources():""),diff);
             } else if(rule.screen()!=null && (rule.screen().screenId()!=null || rule.screen().screenName()!=null || rule.screen().screenKey()!=null)) fail("VALIDATION_ERROR","KEEP has no screen reference.");
             validatorRules.addValidators(p,action,actionId,validators,diff);
+            boolean addsCommentRequired=validators.stream().anyMatch(v->v!=null && "comment_required".equals(v.template()));
+            boolean explicitScreen=structuralScreens.contains(actionId) || createScreens.contains(actionId)
+                    || (rule.screen()!=null && !"KEEP".equals(rule.screen().action()));
+            if(addsCommentRequired && !explicitScreen && located.kind()!=DescriptorFacts.Kind.INITIAL) {
+                maybeApplyCommentRequiredSettingScreen(p,located,diff,warnings);
+            }
             if(tree!=null) conditionRules.treeConditions(p,located,tree,diff,warnings,treeWidening,treeNotes,addedPrevious,treeActions);
             conditionRules.addConditions(p,located,actionId,conditions,diff,warnings,addedPrevious,flatAdded);
             if(cleared.contains(actionId)) (ConditionDescriptors.hasConditions(action)?replaced:open).add(actionId);
@@ -354,6 +366,53 @@ public final class WorkflowConfigurationPlanner {
         return templates.isEmpty()?"Nothing changes; existing screens and rules are preserved."
                 :"The requested rules are already present: "+String.join(", ",templates)+". Nothing is changed.";
     }
+    private void maybeApplyCommentRequiredSettingScreen(WorkflowConfigurationPlan p,DescriptorFacts.Located located,
+            List<String> diff,List<String> warnings) {
+        int id=located.id();ActionDescriptor action=located.action();
+        String key=p.screenKeys.get(id), meta=DescriptorFacts.meta(action).get(DescriptorFacts.SCREEN_META);
+        FieldScreen currentScreen=null;
+        if(key==null && meta!=null) {try{currentScreen=screens.getFieldScreen(Long.valueOf(meta));}catch(NumberFormatException ignored){}}
+        if(CommentRequiredDescriptor.hasScreenView(action) && (key!=null || currentScreen!=null)) return;
+
+        ControlSettingsService.CommentScreenSnapshot snap=p.commentRequiredScreenSnapshot;
+        if(snap==null) {
+            snap=controlSettings==null
+                    ?new ControlSettingsService.CommentScreenSnapshot(ControlSettingsService.ScreenSettingStatus.ABSENT,null,null)
+                    :controlSettings.readCommentRequiredScreen();
+            p.commentRequiredScreenSnapshot=snap;
+        }
+        String baseError="Transition "+id+" '"+action.getName()+"' has comment_required but no usable final transition screen with view=\"fieldscreen\". ";
+        if(snap.status()==ControlSettingsService.ScreenSettingStatus.ABSENT) return;
+        if(snap.status()==ControlSettingsService.ScreenSettingStatus.CORRUPTED)
+            fail("TRANSITION_SCREEN_MISSING",baseError+"Control settings (comment_required screen) contains a corrupted value and cannot be used; fix or clear it on the Control Settings page (/plugins/servlet/control/settings) or set a screen explicitly in this configure_workflow request.");
+        if(snap.status()==ControlSettingsService.ScreenSettingStatus.UNAVAILABLE)
+            fail("TRANSITION_SCREEN_MISSING",baseError+"Control settings (comment_required screen) could not be read from Jira storage; check the Control Settings page (/plugins/servlet/control/settings) or set a screen explicitly in this configure_workflow request.");
+
+        FieldScreen settingScreen=p.commentRequiredSettingScreen;
+        if(settingScreen==null) {
+            settingScreen=screens.getFieldScreen(snap.screenId());
+            if(settingScreen==null)
+                fail("TRANSITION_SCREEN_MISSING",baseError+"Screen ID "+snap.screenId()+" configured in Control settings was not found in Jira; choose an existing screen on the Control Settings page (/plugins/servlet/control/settings) or set a screen explicitly in this configure_workflow request.");
+            p.commentRequiredSettingScreen=settingScreen;
+        }
+
+        String depKey="setting:"+ControlSettingsService.COMMENT_REQUIRED_SCREEN_KEY;
+        if(!p.readers.containsKey(depKey)) {
+            p.readers.put(depKey,this::commentRequiredScreenSettingFact);
+            p.dependencies.put(depKey,snap.rawValue());
+        }
+        dependScreen(p,settingScreen.getId());
+        WorkflowDescriptorPatcher.applyScreen(action,settingScreen.getId().toString(),"transition "+id
+                +(located.kind()==DescriptorFacts.Kind.COMMON?"; used by steps "+located.sources():""),diff);
+        p.settingsScreenActions.add(id);
+        warnings.add("Transition "+id+" '"+action.getName()+"': transition screen '"+settingScreen.getName()+"' (ID "+settingScreen.getId()+") was automatically selected from Control settings for comment_required.");
+    }
+    private Object commentRequiredScreenSettingFact() {
+        if(controlSettings==null) return null;
+        ControlSettingsService.CommentScreenSnapshot snap=controlSettings.readCommentRequiredScreen();
+        if(snap.status()==ControlSettingsService.ScreenSettingStatus.UNAVAILABLE) return map("unavailable",true);
+        return snap.rawValue();
+    }
     void checkFinalScreen(WorkflowConfigurationPlan p,DescriptorFacts.Located located,List<String> warnings) {
         int id=located.id();ActionDescriptor action=located.action();
         boolean initial=located.kind()==DescriptorFacts.Kind.INITIAL;
@@ -408,13 +467,15 @@ public final class WorkflowConfigurationPlanner {
         if(screenKey==null && screenId!=null)try{screen=screens.getFieldScreen(Long.valueOf(screenId));}catch(NumberFormatException ignored){}
         if(screen!=null)dependScreen(p,screen.getId());
         String screenName=screenKey!=null?p.screens.get(screenKey).name():screen==null?null:screen.getName();
-        return map("actionId",located.id(),"name",action.getName(),"kind",located.kind().name(),"usingSteps",located.sources(),"from",from,"to",to,
+        Map<String,Object> view=map("actionId",located.id(),"name",action.getName(),"kind",located.kind().name(),"usingSteps",located.sources(),"from",from,"to",to,
                 "resolution",map("action",resolution.action(),"value",resolution.value(),"name",resolved==null?null:resolved.getName(),"description",resolved==null?null:resolved.getDescription()),
                 "screenId",screenId,"screenName",screenName,"screenKey",screenKey,"view",action.getView(),"validators",validators,
                 "unrecognizedValidators",validators.stream().filter(v->"OTHER".equals(v.get("kind"))).count(),
                 "conditions",ConditionDescriptors.read(action,id->{p.depend("role-id:"+id,()->{ProjectRole role=roles.getProjectRole(id);return role==null?null:roleFacts(role);});return lookups.roleName(id);},
                         statusId->{p.depend("previous-status:"+statusId,()->statusFacts(statuses.findById(statusId)));Status status=statuses.findById(statusId);return status==null?null:status.getName();}),
                 "conditionSemantics","For an AND root all conditions must be satisfied; group: user is a member of the named group; project_role: member of any listed role in the issue project (inverted: member of none); only_reporter: user is the issue reporter; only_assignee: user is the current assignee; hide_transition: unavailable for normal execution; users: matches any listed user key; user_in_fields: matches at least one listed user or group field (inverted membership checks require no match); previous_status (ScriptRunner built-in condition \"Checks the issue has been in a status previously\", no inversion): IMMEDIATELY_PREVIOUS: the issue came into its current status directly from the status, ANY_PREVIOUS: the issue has ever been in the status, the current stay included; the result for the transition is determined by the group operators of the tree. A nested or root group is satisfied when all (AND) or at least one (OR) of its children is; an OTHER condition is not evaluated by Control");
+        if(p.settingsScreenActions.contains(located.id())) view.put("screenSource","SETTINGS");
+        return view;
     }
     private static List<String> stepNames(WorkflowDescriptor descriptor,List<Integer> ids) {
         List<String> names=new ArrayList<>();

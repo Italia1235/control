@@ -162,6 +162,31 @@ public class BehaviourConfigurationMcpTest {
     }
 
     @Test
+    public void unsupportedRuleExplainsHowToRecoverWithoutIssuingAPlan() throws Exception {
+        try (BehaviourConfigurationFixture f = new BehaviourConfigurationFixture()) {
+            String error = errorText(f.callRaw(CONFIG_TOOL, """
+                    {"dryRun":true,"create":{"name":"Unsupported"},
+                     "mappings":[{"project":"NDA","issueType":"1"}],
+                     "rules":[{"form":"CREATE","target":"summary","when":[{"kind":"EXPRESSION"}],
+                               "then":{"required":true},"otherwise":{"required":false}}]}
+                    """));
+            assertTrue(error, error.contains("rules[0].when[0].kind"));
+            assertTrue(error, error.contains("search_scriptrunner_knowledge"));
+            assertTrue(error, error.contains("ANY") && error.contains("IS_NOT_EMPTY"));
+            String badForm = errorText(f.callRaw(CONFIG_TOOL, """
+                    {"dryRun":true,"create":{"name":"Bad form"},
+                     "mappings":[{"project":"NDA","issueType":"1"}],
+                     "rules":[{"form":"VIEW","target":"summary","when":[],
+                               "then":{"required":true},"otherwise":{"required":false}}]}
+                    """));
+            assertTrue(badForm, badForm.contains("CREATE or EDIT"));
+            assertFalse(badForm, badForm.contains("search_scriptrunner_knowledge"));
+            assertFalse(error, error.contains("planId"));
+            assertEquals(0, f.sr.writeCount);
+        }
+    }
+
+    @Test
     public void ac7_checksWriteShapeEvenWhenCatalogEmptyAndHandlesVersionsDisabledAndSafeErrors() throws Exception {
         try (BehaviourConfigurationFixture f = new BehaviourConfigurationFixture()) {
             // Missing write method even on empty catalog
@@ -549,7 +574,30 @@ public class BehaviourConfigurationMcpTest {
                     schema.path("oneOf").isArray() && schema.path("oneOf").size() == 2);
             JsonNode whenItems = schema.at("/properties/rules/items/properties/when/items");
             assertTrue("when.items schema must declare discriminated oneOf variants",
-                    whenItems.path("oneOf").isArray() && whenItems.path("oneOf").size() == 2);
+                    whenItems.path("oneOf").isArray() && whenItems.path("oneOf").size() == 4);
+            String grouped = """
+                    {"dryRun":true,"create":{"name":"Grouped"},"mappings":[{"project":"NDA","issueType":"1"}],
+                     "rules":[{"form":"CREATE","target":"summary","when":[{"kind":"ANY","conditions":[
+                       {"kind":"ALL","conditions":[{"kind":"FIELD","field":"description","operator":"IS_EMPTY"}]}]}],
+                       "then":{"required":true},"otherwise":{"required":false}}]}
+                    """;
+            assertTrue(matchesJsonSchema(schema, JSON.readTree(grouped)));
+            for (String invalid : List.of(
+                    grouped.replace("IS_EMPTY", "IS_UNKNOWN"),
+                    grouped.replace("\"operator\"", "\"equals\":\"x\",\"operator\""),
+                    grouped.replace("\"kind\":\"ALL\"", "\"kind\":\"ALL\",\"id\":\"1\""),
+                    grouped.replace("[{\"kind\":\"FIELD\",\"field\":\"description\",\"operator\":\"IS_EMPTY\"}]", "[]"))) {
+                assertFalse(invalid, matchesJsonSchema(schema, JSON.readTree(invalid)));
+                errorText(f.callRaw(CONFIG_TOOL, invalid));
+            }
+            errorText(f.callRaw(CONFIG_TOOL, grouped.replace(
+                    "\"kind\":\"FIELD\",\"field\":\"description\",\"operator\":\"IS_EMPTY\"",
+                    "\"kind\":\"STATUS\",\"id\":\"1\"")));
+            String leaf = "{\"kind\":\"FIELD\",\"field\":\"description\",\"operator\":\"IS_EMPTY\"}";
+            assertTrue(f.preview(grouped).hasNonNull("planId"));
+            String tooDeep = grouped.replace(leaf, "{\"kind\":\"ANY\",\"conditions\":[" + leaf + "]}");
+            assertFalse(matchesJsonSchema(schema, JSON.readTree(tooDeep)));
+            assertTrue(errorText(f.callRaw(CONFIG_TOOL, tooDeep)).contains("depth"));
 
             // Valid payloads (must match the published schema)
             List<String> validPayloads = List.of(

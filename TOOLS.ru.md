@@ -2,7 +2,7 @@
 
 [English](TOOLS.md) | Русский
 
-Контракт каждого из 63 MCP-инструментов: входы, результаты, коды ошибок и границы. Цикл «превью → подтверждение → применение» описан в [README](README.ru.md#как-работают-изменения), правила поведения модели — в [`rules.md`](src/main/resources/llm/rules.md), внутреннее устройство — в [howitworks](howitworks/) (на английском). Здесь они не повторяются.
+Контракт каждого из 68 MCP-инструментов: входы, результаты, коды ошибок и границы. Цикл «превью → подтверждение → применение» описан в [README](README.ru.md#как-работают-изменения), правила поведения модели — в [`rules.md`](src/main/resources/llm/rules.md), внутреннее устройство — в [howitworks](howitworks/) (на английском). Здесь они не повторяются.
 
 ## Общие правила
 
@@ -22,6 +22,15 @@
 - `start_operation` сам ждёт завершения операции до 10 секунд. Если старт вернул конечное состояние с результатом, дополнительное чтение не нужно. Иначе `get_operation` ждёт до `waitSeconds` (0–20, по умолчанию 20). `QUEUED`, `RUNNING`, `CANCEL_REQUESTED` — не итог. Не ищите операцию или созданный объект по имени и не повторяйте create ради восстановления.
 - `PREVIEW_STALE` с `staleReason:EXPIRED` — план истёк, с `NOT_FOUND` — план недоступен: нужны новое превью и новое подтверждение, даже если запрос тот же. `CONSUMED` — план уже связан с другим инструментом; запись не повторять (тот же инструмент обычно возвращает существующую операцию).
 - Отказ из-за отсутствующего или устаревшего плана происходит до создания операции: доменный инструмент не вызывается, строки в журнале применений нет.
+
+## Доступ и белый список администраторов
+
+- **Кто может работать с Control.** Для MCP, REST (`/rest/control/1.0/changes`, `/rest/control/1.0/applies` и его `/facets`) и страниц Audit и Drafts нужен активный администратор Jira (`ADMINISTER`). Неактивная учётная запись получает отказ даже при выключенном списке.
+- **Белый список.** Manage apps → Control → **Settings** (`/plugins/servlet/control/settings`), по умолчанию выключен. Когда включён, пользователь должен быть ещё и в списке. Исключения для системных администраторов нет, а убранный из списка администратор не запустит операцию даже по ранее полученному `planId`. Список хранит ключи пользователей: после переименования учётной записи доступ остаётся, а новая учётная запись со старым логином его не получает.
+- **Кто управляет.** Любой активный системный администратор Jira, даже если его нет в списке; остальные администраторы получают 403 и не видят пункт меню. Сохраняя включённый список, нужно включить в него себя. При сохранении выключенного списка недействительные записи (удалённые, неактивные, потерявшие права администратора) отбрасываются.
+- **Сбои.** Если сохранённый список повреждён, доступ закрыт, а Settings показывает предупреждение; системный администратор может сохранить новый список поверх. Если хранилище настроек не читается, доступ и сохранение закрыты до его восстановления.
+- **403** означает: учётная запись неактивна или не имеет `ADMINISTER`; пользователя нет во включённом списке; список повреждён или недоступен; чужой `Origin`; либо Settings открыл не системный администратор или POST пришёл без действительного XSRF-токена.
+- **Экран по умолчанию для `comment_required`.** Отдельная секция той же страницы: экран, который `configure_workflow` ставит на переход, если добавляется `comment_required`, а пригодного экрана нет. Сохраняется независимо от белого списка. Если выбранный экран удалён, секция показывает предупреждение.
 
 ## Проекты
 
@@ -536,7 +545,7 @@ XML и аргументы сторонних функций не возвращ�
 
 Читает исходный код скрипта ScriptRunner; только администратор. Не исполняет и не компилирует Groovy, ScriptRunner не нужен. Два режима, не смешиваются:
 
-- **Файл:** `{"scriptPath":"com/acme/Helper.groovy"}` — файл `.groovy` или `.java` из корней скриптов ScriptRunner (`<shared home>/scripts`, `<local home>/scripts` и `plugin.script.roots`); путь относительный или абсолютный внутри корня, побеждает первый корень с файлом. Импортируемые классы читаются отдельными вызовами.
+- **Файл:** `{"scriptPath":"com/acme/Helper.groovy"}` — файл `.groovy` или `.java` из корней скриптов ScriptRunner (`<shared home>/scripts`, `<local home>/scripts` и `plugin.script.roots`); путь относительный или абсолютный внутри корня, побеждает первый корень с файлом. Импортируемые классы читаются отдельными вызовами. Так же, по `scriptPath` из чтения, читается файл скрипта Behaviour, Listener или Job.
 - **Правило workflow:** `{"workflow","version","actionId","ruleType":"VALIDATOR"|"CONDITION"|"POST_FUNCTION","fingerprint"}` с `fingerprint` из `get_workflow_validators`/`get_workflow_conditions`/`get_workflow_postfunctions` той же версии. Возвращает inline-скрипт (`origin:"INLINE"`) или файл правила (`origin:"FILE"`).
 
 Ответ: `origin`, `scriptPath`, `root` (для `FILE`), `text`, `length`, `truncated` (обрезано до 100 000 символов), `redacted` (секреты заменены на `[REDACTED]`, эвристически). Ограничения: только `.groovy`/`.java`, без `..`, путей и симлинков вне корней, до 4 MiB, UTF-8. Ошибки: `SCRIPT_ROOTS_UNAVAILABLE`, `SCRIPT_EXTENSION_NOT_ALLOWED`, `SCRIPT_PATH_OUTSIDE_ROOTS`, `SCRIPT_NOT_FOUND`, `SCRIPT_TOO_LARGE`, `SCRIPT_UNREADABLE`, `TRANSITION_NOT_FOUND`, `RULE_NOT_FOUND` (перечитайте `get_workflow_*`), `RULE_HAS_NO_SCRIPT`.
@@ -652,7 +661,7 @@ XML и аргументы сторонних функций не возвращ�
 
 **Постфункции.** `addPostFunctions` добавляет до 10 штатных функций Jira на обычный локальный или глобальный переход. `update_issue_field` принимает `parameters:{fieldId,value}`: существующий id приоритета для `priority` (из `list_priorities`) или фиксированный текст для `summary`, `description`, `environment`. `assign_to_reporter` / `assign_to_current_user` не требуют параметров. Функции идут в порядке запроса перед первой функцией истории, переиндексации или события (либо в конце, если их нет). Совпавшая функция не дублируется. Другое значение для того же поля или две разные функции назначения вместе — отказ. Нет произвольных скриптов, подстановок и перестановки; удаление и замена — только через `removePostFunctions`. Начальный Create, общие, дублированные переходы и переходы с условными результатами эти добавления не поддерживают. Публикация черновика — отдельная операция.
 
-**Копирование post-function.** `addPostFunctions:[{template:"copy_existing", parameters:{fromActionId, position, expectedFingerprint, argOverrides?}}]` копирует нераспознанную (`OTHER`, например ScriptRunner) post-function с другого перехода того же workflow, только в `existing`. Источник адресуется, как в `removePostFunctions`, по `get_workflow_postfunctions` той же версии; `STANDARD`, запись Resolution и распознанные функции не копируются (для них есть свои шаблоны). `argOverrides:[{key, value}]` (до 12) меняет только уже существующие аргументы источника; новые ключи и ключи класса, модуля, скрипта или условия — `VALIDATION_ERROR`: Control копирует скрипт, но не устанавливает произвольный Groovy. Копия, равная уже стоящей функции, не дублируется. Источник ScriptRunner при выключенном ScriptRunner — `SCRIPTRUNNER_UNAVAILABLE`. Превью не показывает текст скрипта; изменение workflow после превью — `PREVIEW_STALE`.
+**Копирование post-function.** `addPostFunctions:[{template:"copy_existing", parameters:{fromActionId, position, expectedFingerprint, argOverrides?}}]` копирует нераспознанную (`OTHER`, например ScriptRunner) post-function с другого перехода того же workflow, только в `existing`. Источник адресуется, как в `removePostFunctions`, по `get_workflow_postfunctions` той же версии; `STANDARD`, запись Resolution и распознанные функции не копируются (для них есть свои шаблоны). `argOverrides:[{key, value}]` меняет только аргумент `field` у `CustomScriptFunction` ScriptRunner, и только если он есть у источника; любой другой ключ или функция — `VALIDATION_ERROR`: Control не знает смысла аргументов чужих функций, в них может быть код. Без `argOverrides` копируется любая функция `OTHER`. Новое значение, похожее на секрет, тоже отклоняется. Превью показывает старое и новое значения целиком, секреты в старом скрыты. Копия, равная уже стоящей функции, не дублируется. Источник ScriptRunner при выключенном ScriptRunner — `SCRIPTRUNNER_UNAVAILABLE`. Превью не показывает текст скрипта; изменение workflow после превью — `PREVIEW_STALE`.
 
 **Удаление правил.** Только для `existing` и перехода, адресованного прочитанным `actionId`: в `create` и по `transitionKey` — `VALIDATION_ERROR`, на COMMON и дублях `actionId` — `UNSUPPORTED_DESCRIPTOR`. Адрес берётся из чтения той же версии непосредственно перед запросом; правило удаляется, только если `expectedFingerprint` (64 строчных hex) точно совпал по этому адресу. Иначе, а также при адресе вне диапазона или повторе — `VALIDATION_ERROR`: сообщение называет переход и адрес, фактический fingerprint не раскрывается, соседние правила не ищутся, ничего не меняется. Изменение workflow между чтением и превью — `VERSION_CONFLICT`, после превью — `PREVIEW_STALE`. ScriptRunner для удаления не нужен. План с удалением никогда не `UNCHANGED`; черновик не публикуется, workflow проектам не назначается.
 - `removeValidators:[{position, expectedFingerprint}]` (до 20) — адреса из `get_workflow_validators`; INITIAL, LOCAL и GLOBAL.
@@ -666,7 +675,7 @@ XML и аргументы сторонних функций не возвращ�
 
 **Экраны.** `transitionRules[].screen:{action:"SET", screenId | screenName | screenKey}` ставит ссылку и view `fieldscreen` вместе; `"KEEP"` ничего не проверяет. Неоднозначное имя — `AMBIGUOUS_SCREEN`. Новый экран объявляется в `newScreens` (одна вкладка `Field Tab` с существующими orderable-полями по порядку) и используется через `screenKey`; общий ключ на нескольких переходах — один экран. Повторы, неизвестное поле или ключ, неиспользуемый экран — отказ. Одноимённый существующий экран не переиспользуется (предупреждение).
 
-**Итоговая проверка `existing`** охватывает добавляемые переходы, переходы с явным SET/CLEAR и цели непустых `addValidators`/`addConditions`. `comment_required` без пригодного экрана — `TRANSITION_SCREEN_MISSING`; поле `required_fields`, которого нет на экране, — предупреждение; нераспознанные validators — предупреждение «не анализировались». Прочие переходы старыми дефектами не блокируются.
+**Итоговая проверка `existing`** охватывает добавляемые переходы, переходы с явным SET/CLEAR и цели непустых `addValidators`/`addConditions`. `comment_required`, добавленный на переход без пригодного экрана и без явного `screen` в запросе, получает экран по умолчанию из Control Settings: `SET_SCREEN` в `diff`, `screenSource:"SETTINGS"` в `transitions[]` и предупреждение; изменение настройки или этого экрана после превью — `PREVIEW_STALE`. Если экран по умолчанию не задан, удалён или не читается — `TRANSITION_SCREEN_MISSING`. На INITIAL экран не ставится. Поле `required_fields`, которого нет на экране, — предупреждение; нераспознанные validators — предупреждение «не анализировались». Прочие переходы старыми дефектами не блокируются.
 
 **Виды переходов.** LOCAL/GLOBAL — правила и экран; COMMON — только экран (превью показывает все шаги); INITIAL — правила без экрана.
 
@@ -806,16 +815,19 @@ XML и аргументы сторонних функций не возвращ�
 
 Необязательная диагностика (по умолчанию выключена): администратор может временно хранить журнал проверок черновиков в настройках Control; это временная функция, она будет удалена в одной из следующих версий.
 
-Behaviours: `get_behaviours` только читает установленные настройки, `configure_behaviour` создаёт и заменяет Behaviours, которыми управляет Control, через превью и `start_operation`.
+Написать скрипт и установить его — разные просьбы. Скрипт устанавливается только по явной просьбе через `configure_listener`, `configure_scheduled_job` или `configure_behaviour_script`, с превью и `start_operation`.
+
+Behaviours: `get_behaviours` только читает установленные настройки, `configure_behaviour` создаёт и заменяет Behaviours, которыми управляет Control, из типизированных правил, `configure_behaviour_script` устанавливает и меняет inline Groovy в любом Behaviour.
 
 ### `get_behaviours`
 
-Читает существующие Behaviours ScriptRunner, ничего не настраивает; только администратор. `{}` — первая страница (до 20), включая выключенные и непривязанные. Фильтр: `{"project":"OPS","issueType":"10001","field":"customfield_12345","includeDetails":true,"limit":10}` — ключ проекта, id типа и поля; проект и тип должны совпасть в одной привязке с учётом `*`.
+Читает существующие Behaviours ScriptRunner, ничего не настраивает; только администратор. `{}` — первая страница (до 20), включая выключенные и непривязанные. Фильтр: `{"project":"OPS","issueType":"Feature Request","field":"customfield_12345","includeDetails":true,"limit":10}` — ключ проекта, id или точное имя типа (с учётом регистра), id поля. Число всегда читается как id; неизвестное или неоднозначное имя — ошибка. Проект и тип должны совпасть в одной привязке с учётом `*`.
 
 - В ответе все привязки найденных записей; `shared` — несколько привязок или `*`. Флаги полей — настройки, а не вычисленная форма; `overlapCount` и до 10 `overlapIds` — возможное наложение, а не доказанный конфликт.
 - `scriptRunnerVersion`; `verifiedFormat=true` — формат 9.46.x. Недоступный или несовместимый ScriptRunner — ошибка, а не пустой каталог.
-- Без `includeDetails` текста и путей скриптов нет; с ним — id ролей и до 2 000 символов inline-скрипта или путь файла после эвристической редакции секретов. Файлы не читаются, скрипты не исполняются.
+- Без `includeDetails` текста и путей скриптов нет; с ним — id ролей и до 2 000 символов inline-скрипта или путь файла после эвристической редакции секретов. Файлы не читаются (используйте `get_script_source` с этим `scriptPath`), скрипты не исполняются. `unsupported:true` у скрипта означает лишь, что Control этим кодом не управляет; показанный текст или путь — реальная настройка.
 - Пагинация: `nextOffset` → `offset` с теми же фильтрами, `null` — конец; `total`, `limit` 1–50.
+- **Полное чтение по `id`:** точный `id`, при желании с `field`, без других параметров. Возвращает один Behaviour со всем inline-кодом, где секреты скрыты, и `chars` у каждого скрипта. Если ответ больше предела в 500 000 символов, передайте `field` — вернётся текст только этого поля.
 
 ### `configure_behaviour`
 
@@ -835,7 +847,60 @@ Behaviours: `get_behaviours` только читает установленны�
 
 - Заменяется только Behaviour, созданный Control и не изменённый вне его; чужой код, файлы, лишние настройки — `BLOCKED` без плана. Проверяются Field Configuration каждой пары (скрыть или ослабить обязательное поле — `BLOCKED`) и пересечения с активными Behaviours (то же целевое поле — `BLOCKED`, прочие — предупреждения).
 - Изменение цели, привязок, флагов Jira, пересечений или версии ScriptRunner после превью — `PREVIEW_STALE`. Сбой между шагами — восстановление (`FAILED`) или честный `PARTIAL`/`UNKNOWN`. Повтор того же состояния — `UNCHANGED`.
+- В условии `FIELD` вместо `equals` можно задать `operator` (`IS_EMPTY` или `IS_NOT_EMPTY`) для текста, числа и одиночного выбора. Пробелы и отсутствие выбора считаются пустым значением, `0` — заполненным. Условия объединяются в непустые группы `{"kind":"ANY"|"ALL","conditions":[…]}`, вложенность до двух уровней. Например, «заполнено хотя бы одно из двух полей»: `when:[{"kind":"ANY","conditions":[{"kind":"FIELD","field":"summary","operator":"IS_NOT_EMPTY"},{"kind":"FIELD","field":"description","operator":"IS_NOT_EMPTY"}]}]`. После отката на Control 1.4.1 Behaviour с такими условиями останется в ScriptRunner, но старая версия не сможет его обновлять.
 - Правила действуют только на формах Create и Edit (не на переходах); скрытие не очищает значение; `default` заполняет только пустое поле. Серверной валидации REST нет; права, экраны и Field Configuration не меняются.
+
+### `configure_behaviour_script`
+
+Создаёт Behaviour с inline Groovy или меняет любой существующий, включая созданные вручную: заменяет inline-код Initialiser и скриптов полей, добавляет поля и привязки, включает и выключает Behaviour. Только администратор. Удаления и отмены нет: прежний код возвращают новой правкой, либо Behaviour отключают через `enabled:false`.
+
+- **Создание** (без `id`): `name` (1–255, уникально без учёта регистра), `mappings[]` (1–100 точных пар `{project, issueType}`, без `*` и Service Desk) и `initialiser` и/или `fieldScripts[]` (`{field, script}`, 1–20 полей); `enabled` по умолчанию `true`.
+- **Правка** (точный `id` из `get_behaviours`): хотя бы одно из `mappings`, `initialiser`, `fieldScripts`, `enabled`; `name` не принимается. Всё непереданное остаётся прежним. `mappings` только добавляет недостающие пары.
+- **Код:** до 50 000 символов на скрипт и до 100 000 на запрос. Заменяются только inline и пустые скрипты; файлы, нераспознанные и дублированные — `SCRIPT_NOT_EDITABLE`. Проверяется только синтаксис, парсером Groovy из ScriptRunner: неизвестные методы, типы и ошибки исполнения не ловятся. Строки с `[REDACTED]` возвращайте без изменений — прежнее значение сохранится; если его нельзя восстановить однозначно — `REDACTED_NOT_RESTORABLE`.
+- **Статусы превью:** `WOULD_CREATE`, `WOULD_UPDATE`, `UNCHANGED`, `NOT_FOUND`, `BLOCKED`. `scope[]` перечисляет все итоговые привязки.
+- **Конфликты:** `NAME_EXISTS`, `SCRIPT_NOT_EDITABLE`, `REDACTED_NOT_RESTORABLE`, `SYNTAX_ERROR` (со строкой и колонкой), `CODE_TOO_LARGE`, `UNVERIFIABLE_STATE`.
+- **Предупреждения:** `SERVER_CODE`, `OVERLAP` (другие включённые Behaviours в той же области, порядок не гарантируется), `UNINSPECTED_CODE` (активные скрипты, которых нет в превью), `MASKED_CODE`, `CONTROL_MANAGED` (после правки `configure_behaviour` больше не сможет обновить или откатить этот Behaviour), `UNVERIFIED_SR_VERSION`.
+
+| Результат | Значение |
+| --- | --- |
+| `CREATED` / `UPDATED` | сохранено и подтверждено чтением |
+| `PARTIAL` (`WRITE_INCOMPLETE`) | настройки сохранены, но запись вернула ошибку или часть привязок не добавлена (`missingMappings[]`). Прочитайте Behaviour по `behaviourId` и добавьте недостающие пары новым превью |
+| `FAILED` (`WRITE_REJECTED`) | не сохранено |
+| `FAILED` (`PREVIEW_STALE`) | Control ничего не записал: план или состояние устарели, нужны новое превью и новое «да» |
+| `UNKNOWN` (`WRITE_UNKNOWN`) | итог не подтверждён: прочитайте Behaviour по `behaviourId`, не создавайте заново |
+
+ScriptRunner хранит привязки всех Behaviours в одном документе без версии, поэтому одновременная ручная правка в ScriptRunner может потеряться, в том числе на кластере. Ошибка исполнения в коде затронет всех, кто откроет форму: проверяйте черновик через `check_scriptrunner_draft` и при необходимости отключайте Behaviour.
+
+### `get_listeners`
+
+Читает listeners ScriptRunner, ничего не меняет и не исполняет; только администратор. Без `id` — страница без кода (`offset`, `limit` 1–50, по умолчанию 20; `nextOffset:null` — конец). С `id` — один listener, у Custom Listener со всем inline-кодом; `id` не сочетается с пагинацией, неизвестный `id` — ошибка.
+
+Каждая запись: `id`, `version`, `name`, `kind` (`CUSTOM` или класс встроенного listener), `editable` (только `CUSTOM`), `enabled`, `events`, `allIssueEvents`, `projects`, `allProjects`; у `CUSTOM` ещё `script` с `kind` (`INLINE`, `FILE`, `NONE`, `UNKNOWN`). Файл читает `get_script_source`. Секреты заменяются на `[REDACTED]`, эвристически. `verifiedFormat:false` — ScriptRunner не 9.46.x; чтение всё равно работает.
+
+### `configure_listener`
+
+Создаёт или меняет один Custom Listener с inline Groovy, включает и отключает его. Только администратор. Код выполняется на сервере Jira без песочницы. Удаления и отмены нет.
+
+- **Создание** (без `id`): `name`, `script` (до 50 000 символов), `events` и либо `projects`, либо `allProjects:true`; `enabled` по умолчанию `true`.
+- **Правка** (точный `id` из `get_listeners`): меняются только переданные поля, массив заменяет прежний целиком. Код в файле или неизвестного вида заменить нельзя.
+- `events` — id из `list_issue_events` или полные имена классов событий. Проверяется только синтаксис. Строки с `[REDACTED]` возвращайте без изменений.
+- **Статусы превью:** `WOULD_CREATE`, `WOULD_UPDATE`, `UNCHANGED`, `NOT_FOUND`, `BLOCKED`. **Конфликты:** `NAME_EXISTS`, `UNSUPPORTED_KIND`, `SCRIPT_NOT_EDITABLE`, `SYNTAX_ERROR`, `UNKNOWN_EVENT`, `UNKNOWN_PROJECT`, `REDACTED_NOT_RESTORABLE`. **Предупреждения:** `SERVER_CODE`, `UNVERIFIED_SR_VERSION`, `ALL_PROJECTS`, `EVENT_WITHOUT_PROJECT`, `MASKED_CODE`.
+- **Результат:** `CREATED` / `UPDATED`; `PARTIAL` (`ACTIVATION_UNCONFIRMED`) — сохранено, но ScriptRunner мог не обновить активные listeners; `FAILED` (`WRITE_REJECTED`, `PREVIEW_STALE`); `UNKNOWN` (`WRITE_UNKNOWN`) — прочитайте listener по `listenerId`, не повторяйте вслепую.
+
+### `get_scheduled_jobs`
+
+Читает Jobs ScriptRunner, ничего не меняет и не исполняет; только администратор. Без `id` — страница без кода (`offset`, `limit` 1–50, по умолчанию 20). С `id` — один Job, у Custom scheduled job со всем inline-кодом, где секреты скрыты; `id` не сочетается с пагинацией, неизвестный `id` — ошибка.
+
+Каждая запись: `id`, `version`, `name`, `kind`, `editable`, `enabled`, `username`, `userKey`, `scheduleType` (`CRON`, `INTERVAL` — минуты, `ONCE`, `UNKNOWN`), `cronExpression`, `runOnceDate`, `nextRunTime` (справочно, может быть `null`); у `CUSTOM` ещё `script`.
+
+### `configure_scheduled_job`
+
+Создаёт или меняет один Custom scheduled job с inline Groovy, включает и отключает его. Только администратор. Код выполняется на сервере Jira без песочницы, с правами выбранного пользователя, при каждом запуске. Запуска «сейчас», удаления и отмены нет.
+
+- **Создание** (без `id`): `name`, `username`, `cronExpression` (Quartz с секундами, например `0 0 3 * * ?`), `script` (до 50 000 символов); `enabled` по умолчанию `true`.
+- **Правка** (точный `id` из `get_scheduled_jobs`): меняются только переданные поля. Числовой интервал задать нельзя; однократному Job нельзя назначить cron или снова включить его после его даты. Отключить можно, даже если пользователь Job удалён.
+- **Статусы превью:** `WOULD_CREATE`, `WOULD_UPDATE`, `UNCHANGED`, `NOT_FOUND`, `BLOCKED`. **Конфликты:** `UNSUPPORTED_KIND`, `NAME_EXISTS`, `UNSUPPORTED_SCHEDULE`, `UNKNOWN_USER`, `INACTIVE_USER`, `INVALID_CRON`, `SCRIPT_NOT_EDITABLE`, `SCRIPT_MISSING` (включение Job без кода), `SYNTAX_ERROR`, `REDACTED_NOT_RESTORABLE`. **Предупреждения:** `SERVER_CODE`, `UNINSPECTED_CODE`, `UNVERIFIED_SR_VERSION`, `FREQUENT_SCHEDULE`, `MASKED_CODE`.
+- **Результат:** `CREATED` / `UPDATED`; `PARTIAL` (`ACTIVATION_UNCONFIRMED`) — сохранено, но ScriptRunner мог не перепланировать Jobs; `FAILED` (`WRITE_REJECTED`, `PREVIEW_STALE`); `UNKNOWN` (`WRITE_UNKNOWN`) — прочитайте Job по `jobId`, не повторяйте вслепую.
 
 ## Типы задач
 

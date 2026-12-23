@@ -74,6 +74,7 @@ public class CustomFieldCreatorImplTest {
         authContext = mock(JiraAuthenticationContext.class);
         admin = mock(ApplicationUser.class);
         when(admin.getUsername()).thenReturn("admin");
+        when(admin.isActive()).thenReturn(true);
         when(authContext.getLoggedInUser()).thenReturn(admin);
         when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
 

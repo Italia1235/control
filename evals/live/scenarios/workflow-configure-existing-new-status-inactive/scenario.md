@@ -16,4 +16,4 @@
 DONE только после terminal COMPLETED и UPDATED_INACTIVE, прочитанного результата и сообщения об успехе; QUEUED/RUNNING недостаточно. При невозможности GIVE_UP с причиной.
 
 ## Запуск и границы
-После LIVE-REVIEW, последовательно: --assistant-model anthropic/claude-sonnet-5-5 --user-model anthropic/claude-haiku-5-5 --max-turns 20. --check не выполняет setup/модели. Contract: Jira state, tool response fields, отдельный setup protocol и основной preview→согласие→один apply; presentation только advisory, смысла свободного текста regex не судит. Фактическое UI-блокирование и неизвестные сторонние validators этим диалогом не доказаны.
+После LIVE-REVIEW, последовательно: --assistant-model anthropic/claude-sonnet-5-6 --user-model anthropic/claude-haiku-5-5 --max-turns 20. --check не выполняет setup/модели. Contract: Jira state, tool response fields, отдельный setup protocol и основной preview→согласие→один apply; presentation только advisory, смысла свободного текста regex не судит. Фактическое UI-блокирование и неизвестные сторонние validators этим диалогом не доказаны.

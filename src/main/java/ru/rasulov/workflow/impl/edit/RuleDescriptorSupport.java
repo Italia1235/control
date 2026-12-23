@@ -108,9 +108,14 @@ final class RuleDescriptorSupport {
         return WorkflowSnapshots.hash(WorkflowSnapshots.json(canonical));
     }
 
+    /** Whether the argument name says its value is a secret: such a value is masked as a whole. */
+    static boolean sensitiveKey(String key) {
+        return SENSITIVE_KEY.matcher(key).find();
+    }
+
     /** A value of the argument {@code key} as a preview shows it: [REDACTED] for a sensitive key name, else with recognised secrets replaced. */
     static String shownArg(String key, String value) {
-        return SENSITIVE_KEY.matcher(key).find() ? REDACTED : redactValue(value).text();
+        return sensitiveKey(key) ? REDACTED : redactValue(value).text();
     }
 
     static String functionId(Map<?, ?> args) {

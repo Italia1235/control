@@ -4,6 +4,8 @@ For a Jira Data Center administrator who asks the assistant to write Groovy. How
 
 **What you get:** a script draft. Control gives the model local documentation through MCP, the model writes the code. A request "write a script" does not create a listener, run Groovy or send an email.
 
+Installing a Listener (`configure_listener`), setting up a Custom scheduled job (`configure_scheduled_job`) and installing or changing inline Groovy in a Behaviour (`configure_behaviour_script`) each need a separate explicit request: the model shows a preview with the full code, the scope and the warnings, and writes only after your "yes".
+
 ## Instructions: from request to code
 
 1. Connect the `jira-control` MCP to your client with Jira administrator rights. Connecting a client is described in the [README](../../README.md#connecting-a-client).

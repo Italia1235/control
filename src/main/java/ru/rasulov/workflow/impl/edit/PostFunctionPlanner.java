@@ -106,7 +106,7 @@ final class PostFunctionPlanner {
      * copy_existing: the function at {@code position} of transition {@code fromActionId} of the version that get_workflow_postfunctions
      * read (p.target), addressed like removePostFunctions. Every check is made before anything is changed. Only a function of an unrecognized
      * (OTHER) form is copied: the recognized kinds have templates with their own checks. The copy keeps type, name and arguments of the source
-     * and takes new values only for arguments the source has, never for those that identify it or its script.
+     * and takes new values only for the arguments of {@link PostFunctionDescriptors#replaceableArgs} that the source has.
      */
     private PostFunctionDescriptors.Candidate copyExisting(WorkflowConfigurationPlan p,DescriptorFacts.Located target,PostFunctionParameters params) {
         if(p.target==null) fail("VALIDATION_ERROR","copy_existing copies a post-function that get_workflow_postfunctions read from a workflow that exists: use existing, not create.");
@@ -141,17 +141,9 @@ final class PostFunctionPlanner {
         Map<String,String> overrides=new TreeMap<>();
         if(params.argOverrides()!=null) for(ConfigureWorkflowRequest.ArgOverride override:params.argOverrides()) {
             if(override==null || override.key()==null || override.key().isEmpty() || override.value()==null) fail("VALIDATION_ERROR",label+": every argOverrides entry requires a nonempty key and a value.");
-            if(overrides.put(override.key(),override.value())!=null) fail("VALIDATION_ERROR",label+": argOverrides key '"+override.key()+"' is listed more than once.");
+            if(overrides.put(override.key(),override.value())!=null) fail("VALIDATION_ERROR",label+": argOverrides key '"+PostFunctionDescriptors.shownKey(override.key())+"' is listed more than once.");
         }
-        List<String> allowed=new ArrayList<>();
-        for(String key:new TreeSet<>(sourceArgs.keySet())) if(!PostFunctionDescriptors.protectedArg(key)) allowed.add(key);
-        for(Map.Entry<String,String> override:overrides.entrySet()) {
-            String key=override.getKey();
-            if(PostFunctionDescriptors.protectedArg(key)) fail("VALIDATION_ERROR",label+": argOverrides cannot replace '"+key+"': it identifies the function, its script or its id; Control copies a script, it does not install one.");
-            if(!sourceArgs.containsKey(key)) fail("VALIDATION_ERROR",label+": argOverrides key '"+key+"' is not an argument of the source function. Arguments that can be replaced: "+(allowed.isEmpty()?"none":String.join(", ",allowed))+".");
-            if(override.getValue().length()>1000) fail("VALIDATION_ERROR",label+": argOverrides value of '"+key+"' is longer than 1000 characters.");
-            xmlText(override.getValue());
-        }
+        if(!overrides.isEmpty()) checkOverrides(label,entry.function().getType(),sourceArgs,overrides);
         if(entry.className()!=null && entry.className().startsWith("com.onresolve.")) {
             ScriptRunnerStatus status=gate.status();
             if(!status.isInstalled() || !status.isEnabled()) fail("SCRIPTRUNNER_UNAVAILABLE",label+": "+status.getReason());
@@ -161,6 +153,28 @@ final class PostFunctionPlanner {
         if(args.containsKey("FIELD_FUNCTION_ID")) args.put("FIELD_FUNCTION_ID",functionId(target.id(),"copy:"+from+":"+position+":"+String.join("\n",overrides.entrySet().stream().map(e->e.getKey()+"="+e.getValue()).toList())));
         args.putAll(overrides);
         return PostFunctionDescriptors.Candidate.copy(new PostFunctionDescriptors.Copy(from,position,entry.function().getType(),entry.function().getName(),args,overrides,sourceArgs));
+    }
+    /** The white list first, then every key, then every value; keys in their natural order. Override values never enter a refusal. */
+    private static void checkOverrides(String label,String type,Map<String,String> sourceArgs,Map<String,String> overrides) {
+        Set<String> replaceable=PostFunctionDescriptors.replaceableArgs(type,sourceArgs);
+        if(replaceable.isEmpty()) fail("VALIDATION_ERROR",label+": argOverrides cannot replace '"+PostFunctionDescriptors.shownKey(overrides.keySet().iterator().next())+"': "+PostFunctionDescriptors.irreplaceableReason(type,sourceArgs)+". Copy the function without argOverrides.");
+        for(String key:overrides.keySet()) {
+            boolean listed=replaceable.contains(key);
+            if(listed && sourceArgs.containsKey(key)) continue;
+            List<String> present=new ArrayList<>();
+            for(String candidate:new TreeSet<>(replaceable)) if(sourceArgs.containsKey(candidate)) present.add(candidate);
+            String shown=PostFunctionDescriptors.shownKey(key);
+            fail("VALIDATION_ERROR",label+(listed?": argOverrides key '"+shown+"' is not an argument of the source function":": argOverrides cannot replace '"+shown+"'")
+                    +". Arguments that can be replaced: "+(present.isEmpty()?"none":String.join(", ",present))+".");
+        }
+        for(Map.Entry<String,String> override:overrides.entrySet()) {
+            String key=override.getKey(),value=override.getValue();
+            if(value.length()>1000) fail("VALIDATION_ERROR",label+": argOverrides value of '"+PostFunctionDescriptors.shownKey(key)+"' is longer than 1000 characters.");
+            xmlText(value);
+            // A value the preview would redact could hide a part of the override; a sensitive key is masked as a whole.
+            if(!RuleDescriptorSupport.sensitiveKey(key) && !RuleDescriptorSupport.shownArg(key,value).equals(value))
+                fail("VALIDATION_ERROR",label+": argOverrides value of '"+PostFunctionDescriptors.shownKey(key)+"' looks like it contains a secret, so the preview could not show it in full. Nothing is copied.");
+        }
     }
     private PostFunctionDescriptors.Candidate postFunction(WorkflowConfigurationPlan p,DescriptorFacts.Located target,PostFunction postFunction) {
         if(postFunction==null) fail("VALIDATION_ERROR","addPostFunctions cannot contain null.");

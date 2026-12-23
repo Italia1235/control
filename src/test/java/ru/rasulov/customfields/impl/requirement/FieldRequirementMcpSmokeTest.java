@@ -139,10 +139,12 @@ public class FieldRequirementMcpSmokeTest {
         JiraAuthenticationContext authentication = mock(JiraAuthenticationContext.class);
         GlobalPermissionManager permissions = mock(GlobalPermissionManager.class);
         ApplicationUser admin = mock(ApplicationUser.class);
+        when(admin.isActive()).thenReturn(true);
         when(authentication.getLoggedInUser()).thenReturn(admin);
         when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
         when(admin.getKey()).thenReturn("admin-key");
-        AdministratorGuard guard = new AdministratorGuard(authentication, permissions);
+        AdministratorGuard guard = new AdministratorGuard(authentication, permissions,
+                ru.rasulov.common.impl.TestControlSettings.disabled());
         ChangeJournal journal = FieldJournalTestSupport.journal("admin-key");
         ActionPlanStore plans = InMemoryActionPlans.create();
         FieldLayoutCopyFactory copies = mock(FieldLayoutCopyFactory.class);

@@ -1,6 +1,7 @@
 package ru.rasulov.workflow.impl.edit;
 
 import com.atlassian.crowd.embedded.api.Group;
+import com.atlassian.jira.avatar.AvatarService;
 import com.atlassian.jira.bc.ServiceOutcome;
 import com.atlassian.jira.bc.ServiceResult;
 import com.atlassian.jira.bc.config.StatusService;
@@ -14,6 +15,7 @@ import com.atlassian.jira.issue.resolution.Resolution;
 import com.atlassian.jira.issue.status.Status;
 import com.atlassian.jira.issue.status.category.StatusCategory;
 import com.atlassian.jira.ofbiz.OfBizDelegator;
+import com.atlassian.jira.security.GlobalPermissionManager;
 import com.atlassian.jira.security.groups.GroupManager;
 import com.atlassian.jira.security.roles.ProjectRole;
 import com.atlassian.jira.security.roles.ProjectRoleManager;
@@ -21,10 +23,13 @@ import com.atlassian.jira.user.ApplicationUser;
 import com.atlassian.jira.workflow.JiraWorkflow;
 import com.atlassian.jira.workflow.WorkflowManager;
 import com.atlassian.jira.workflow.WorkflowUtil;
+import com.atlassian.sal.api.pluginsettings.PluginSettings;
+import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory;
 import com.opensymphony.workflow.loader.WorkflowDescriptor;
 import org.ofbiz.core.entity.GenericValue;
 import ru.rasulov.common.impl.ActionPlanCodec;
 import ru.rasulov.common.impl.PreviewPlanExecutor;
+import ru.rasulov.common.impl.settings.ControlSettingsService;
 import ru.rasulov.common.impl.undo.UndoTestFixture;
 import ru.rasulov.workflow.api.dto.StatusDefinition;
 import ru.rasulov.workflow.api.dto.TransitionDefinition;
@@ -59,6 +64,11 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
     public final StatusManager statusManager=mock(StatusManager.class);
     public final StatusCategoryManager categoryManager=mock(StatusCategoryManager.class);
     public final StepOccupancy occupancy=mock(StepOccupancy.class);
+    public final PluginSettingsFactory settingsFactory=mock(PluginSettingsFactory.class);
+    public final PluginSettings pluginSettings=mock(PluginSettings.class);
+    public final Map<String,Object> salStore=new LinkedHashMap<>();
+    public final AtomicReference<RuntimeException> settingsReadFailure=new AtomicReference<>();
+    public final ControlSettingsService controlSettings;
     public final StatusCatalog catalog;
     public final WorkflowConfigurationPlanner planner;
     public final WorkflowConfigurationWriter writer;
@@ -142,8 +152,17 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
             Group group=mock(Group.class);when(group.getName()).thenReturn("admins");when(groups.getGroup("admins")).thenReturn(group);when(groups.getUsersInGroupCount(group)).thenReturn(1);
             ProjectRole role=mock(ProjectRole.class);when(role.getId()).thenReturn(10000L);when(role.getName()).thenReturn("Developers");when(roles.getProjectRole(10000L)).thenReturn(role);when(roles.getProjectRoles()).thenReturn(List.of(role));
             catalog=new StatusCatalog(statusManager,statusService,categoryManager);
+            when(settingsFactory.createGlobalSettings()).thenReturn(pluginSettings);
+            when(pluginSettings.get(anyString())).thenAnswer(c->{
+                RuntimeException err=settingsReadFailure.get();
+                if(err!=null && ControlSettingsService.COMMENT_REQUIRED_SCREEN_KEY.equals(c.getArgument(0))) throw err;
+                return salStore.get(c.getArgument(0));
+            });
+            when(pluginSettings.put(anyString(),any())).thenAnswer(c->salStore.put(c.getArgument(0),c.getArgument(1)));
+            when(pluginSettings.remove(anyString())).thenAnswer(c->salStore.remove(c.getArgument(0)));
+            controlSettings=new ControlSettingsService(settingsFactory,mock(GlobalPermissionManager.class),groups,users,mock(AvatarService.class),screens);
             ActionPlanCodec codec=new ActionPlanCodec();
-            planner=new WorkflowConfigurationPlanner(manager,inspector,new WorkflowRequestValidator(catalog,new TransitionScreenCatalog(screens),constants),new WorkflowDescriptorBuilder(),new ExistingWorkflowMatcher(),catalog,constants,fields,screens,new TransitionScreenCatalog(screens),groups,roles,gate,placement,codec,occupancy,users);
+            planner=new WorkflowConfigurationPlanner(manager,inspector,new WorkflowRequestValidator(catalog,new TransitionScreenCatalog(screens),constants),new WorkflowDescriptorBuilder(),new ExistingWorkflowMatcher(),catalog,constants,fields,screens,new TransitionScreenCatalog(screens),groups,roles,gate,placement,codec,occupancy,users,controlSettings);
             writer=new WorkflowConfigurationWriter(manager,inspector,statusService,catalog,screenFactory,screens,delegator,journalFixture.journal);
             configurer=new WorkflowConfigurerImpl(journalFixture.guard,journalFixture.locks,planner,writer,new PreviewPlanExecutor(journalFixture.plans,codec),journalFixture.journal);
             WorkflowDescriptor template=WorkflowUtil.convertXMLtoWorkflowDescriptor("<?xml version=\"1.0\"?><!DOCTYPE workflow PUBLIC \"-//OpenSymphony Group//DTD OSWorkflow 2.8//EN\" \"http://www.opensymphony.com/osworkflow/workflow_2_8.dtd\"><workflow><initial-actions><action id=\"1\" name=\"Create\"><results><unconditional-result old-status=\"null\" status=\"open\" step=\"1\"/></results></action></initial-actions><steps><step id=\"1\" name=\"Open\"><meta name=\"jira.status.id\">1</meta></step></steps></workflow>");
@@ -232,5 +251,8 @@ public final class WorkflowConfigurationFixture implements AutoCloseable {
     private void after(String key){afterNative.accept(key);}
     private JiraWorkflow jw(String name,WorkflowDescriptor descriptor,boolean draft){JiraWorkflow workflow=mock(JiraWorkflow.class);when(workflow.getName()).thenReturn(name);when(workflow.getDescription()).thenReturn((String)descriptor.getMetaAttributes().get("jira.description"));when(workflow.getDescriptor()).thenReturn(descriptor);when(workflow.isDraftWorkflow()).thenReturn(draft);return workflow;}
     public static WorkflowDescriptor copy(WorkflowDescriptor descriptor){try{return WorkflowUtil.convertXMLtoWorkflowDescriptor(WorkflowUtil.convertDescriptorToXML(descriptor));}catch(Exception e){throw new IllegalStateException(e);}}
+    public void setCommentRequiredScreen(Object rawValue){settingsReadFailure.set(null);salStore.put(ControlSettingsService.COMMENT_REQUIRED_SCREEN_KEY,rawValue);}
+    public void clearCommentRequiredScreen(){settingsReadFailure.set(null);salStore.remove(ControlSettingsService.COMMENT_REQUIRED_SCREEN_KEY);}
+    public void failCommentRequiredScreenRead(RuntimeException error){settingsReadFailure.set(error);}
     @Override public void close(){journalFixture.close();}
 }

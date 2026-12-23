@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -904,8 +905,9 @@ public class PostFunctionConfigureTest {
     public void theValueOfASensitiveArgumentIsNeverShown() {
         try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
             ConfigureWorkflowResponse preview = f.preview(request(f, rule(32, copy(f, "inactive", 21, 2, Map.of("apiToken", "new-token-2")))));
-            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
-            assertEquals(preview.getDiff().toString(), 1, lines(preview, "ADD_POST_FUNCTION: 32 copy_existing GroovyFunctionPlugin CustomScriptFunction copied from 21 position 2 at position 2, right before GenerateChangeHistoryFunction; argOverrides apiToken '[REDACTED]' -> '[REDACTED]'").size());
+            assertEquals(preview.getMessage(), "VALIDATION_ERROR", preview.getErrorCode());
+            assertNull(preview.getPlanId());
+            assertTrue(preview.getMessage(), preview.getMessage().contains("apiToken"));
             String all = String.valueOf(preview.getDiff()) + preview.getWarnings() + preview.getMessage();
             assertFalse(all, all.contains("old-token-1") || all.contains("new-token-2"));
             assertNoScript(preview);
@@ -1056,6 +1058,155 @@ public class PostFunctionConfigureTest {
         try (WorkflowConfigurationFixture f = new WorkflowConfigurationFixture()) {
             refused(f, new ConfigureWorkflowRequest(true, f.createGraph("Fresh"), null, null, List.of(new TransitionRule("start", null, null, null, null, null,
                     null, null, null, List.of(copyWith(31, 2, "0".repeat(64), null)))), null), "VALIDATION_ERROR", "existing");
+        }
+    }
+
+    // ---- GH-68: the argOverrides white list and the full preview ----------------------------------------------------
+
+    private static WorkflowConfigurationFixture copyWorldWith(String reopenFunction) {
+        WorkflowConfigurationFixture f = new WorkflowConfigurationFixture();
+        f.putWorkflow("W", copyWorkflow(reopenFunction), false);
+        return f;
+    }
+
+    private static com.opensymphony.workflow.loader.FunctionDescriptor reopenFunction(WorkflowDescriptor d) {
+        return DescriptorFacts.postFunctions(action(d, 31).getUnconditionalResult()).get(1);
+    }
+
+    private static ConfigureWorkflowResponse overriding(WorkflowConfigurationFixture f, Map<String, String> overrides) {
+        return f.preview(request(f, rule(32, copy(f, "inactive", 31, 2, overrides))));
+    }
+
+    private static String refusal(WorkflowConfigurationFixture f, Map<String, String> overrides, String... mentions) {
+        ConfigureWorkflowResponse result = overriding(f, overrides);
+        assertEquals(result.getMessage(), "VALIDATION_ERROR", result.getErrorCode());
+        assertNull(result.getPlanId());
+        assertTrue("nothing is written", f.nativeCalls.isEmpty());
+        for (String text : mentions) assertTrue(text + " in: " + result.getMessage(), result.getMessage().contains(text));
+        return result.getMessage();
+    }
+
+    private static String scriptFunction(String... extra) {
+        List<String> args = new ArrayList<String>(List.of("FIELD_FUNCTION_ID", SR_ID, "FIELD_SCRIPT_FILE_OR_SCRIPT", "TOP-SECRET-BODY"));
+        args.addAll(Arrays.asList(extra));
+        return EditFixtures.fn(SR_CLASS, args.toArray(new String[0]));
+    }
+
+    @Test
+    public void argumentsOfAFunctionOutsideTheWhiteListAreNeverReplaced() {
+        record Source(String xml, Consumer<com.opensymphony.workflow.loader.FunctionDescriptor> change, String key, String reason) { }
+        Consumer<com.opensymphony.workflow.loader.FunctionDescriptor> keep = x -> { };
+        List<Source> sources = List.of(
+                new Source(EditFixtures.ACME, keep, "channel", "com.acme.jira.NotifyFunction"),
+                new Source(UPDATE_EXTRA, keep, "field.value", PostFunctionDescriptors.UPDATE_CLASS),
+                new Source(scriptFunction("canned-script", "com.acme.OtherScript", "field", "customfield_11900"), keep, "field", "'com.acme.OtherScript'"),
+                new Source(scriptFunction("field", "customfield_11900"), keep, "field", "no canned-script"),
+                new Source(scriptFunction("canned-script", "", "field", "customfield_11900"), keep, "field", "no canned-script"),
+                new Source(SR_INLINE, x -> x.setType("spring"), "field", "type 'spring'"),
+                new Source(EditFixtures.ACME, x -> x.setType("spring"), "channel", "type 'spring'"),
+                new Source(SR_INLINE, x -> x.getArgs().remove("class.name"), "field", "no class.name"));
+        for (Source source : sources) {
+            try (WorkflowConfigurationFixture f = copyWorldWith(source.xml())) {
+                f.mutateWorkflowSource("W", d -> source.change().accept(reopenFunction(d)));
+                String message = refusal(f, Map.of(source.key(), "NEW-VALUE"), "'" + source.key() + "'", source.reason(), "without argOverrides");
+                for (String value : new String[]{"NEW-VALUE", "customfield_11900", "TOP-SECRET", "ops"}) assertFalse(message, message.contains(value));
+            }
+        }
+    }
+
+    @Test
+    public void aFunctionOutsideTheWhiteListIsStillCopiedWithoutOverrides() {
+        for (Map<String, String> none : Arrays.asList(null, Map.<String, String>of())) {
+            try (WorkflowConfigurationFixture f = copyWorldWith(EditFixtures.ACME)) {
+                Map<String, String> source = argsOf(f.main.get("W"), 31, 1);
+                saved(f, request(f, rule(32, copy(f, "inactive", 31, 2, none))));
+                assertEquals(source, argsOf(f.main.get("W"), 32, 1));
+            }
+        }
+    }
+
+    @Test
+    public void onlyTheFieldArgumentOfTheScriptFunctionIsReplacedAndTheFirstViolationIsReported() {
+        try (WorkflowConfigurationFixture f = copyWorldWith(scriptFunction("canned-script", SR_CANNED, "field", "customfield_11900", "mode", "strict"))) {
+            for (String key : new String[]{"mode", "Field", "class.name", "canned-script", "FIELD_NOTES", "nope"}) {
+                String message = refusal(f, Map.of(key, "NEW-VALUE"), "'" + key + "'", "can be replaced: field.");
+                for (String value : new String[]{"NEW-VALUE", "strict", "customfield_11900", "TOP-SECRET"}) assertFalse(message, message.contains(value));
+            }
+            refusal(f, Map.of("zzz", "x", "mode", "y"), "'mode'");
+            refusal(f, Map.of("field", "x".repeat(1001), "zzz", "x"), "'zzz'");
+        }
+        try (WorkflowConfigurationFixture f = copyWorldWith(scriptFunction("canned-script", SR_CANNED))) {
+            refusal(f, Map.of("field", "NEW-VALUE"), "'field' is not an argument of the source", "can be replaced: none.");
+        }
+        try (WorkflowConfigurationFixture f = copyWorldWith(EditFixtures.ACME)) {
+            refusal(f, Map.of("zzz", "x", "channel", "y"), "'channel'", "com.acme.jira.NotifyFunction");
+            String right = f.postFunction("W", "ACTIVE", 31, 2).getFingerprint();
+            List<ConfigureWorkflowRequest.ArgOverride> twice = List.of(new ConfigureWorkflowRequest.ArgOverride("channel", "a"), new ConfigureWorkflowRequest.ArgOverride("channel", "b"));
+            refused(f, request(f, rule(32, new PostFunction("copy_existing", new PostFunctionParameters(null, null, 31, 2, right, twice)))), "VALIDATION_ERROR", "more than once");
+        }
+    }
+
+    @Test
+    public void anOverrideKeyOfTheRequestIsEscapedAndCutInEveryRefusal() {
+        // The surrogate pair straddles the limit of 100 characters, so it is left out as a whole.
+        Map<String, String> shown = Map.of("a\n'b", "'a\\n\\'b'",
+                "k".repeat(99) + "\uD83D\uDE00" + "t".repeat(5000), "'" + "k".repeat(99) + "\u2026'",
+                "k".repeat(101), "'" + "k".repeat(100) + "\u2026'");
+        for (Map.Entry<String, String> key : shown.entrySet()) {
+            for (String xml : new String[]{EditFixtures.ACME, scriptFunction("canned-script", SR_CANNED, "field", "customfield_11900")}) {
+                try (WorkflowConfigurationFixture f = copyWorldWith(xml)) {
+                    String message = refusal(f, Map.of(key.getKey(), "NEW-VALUE"), "cannot replace " + key.getValue());
+                    assertFalse(message, message.contains("\n"));
+                    String right = f.postFunction("W", "ACTIVE", 31, 2).getFingerprint();
+                    List<ConfigureWorkflowRequest.ArgOverride> twice = List.of(new ConfigureWorkflowRequest.ArgOverride(key.getKey(), "a"),
+                            new ConfigureWorkflowRequest.ArgOverride(key.getKey(), "b"));
+                    refused(f, request(f, rule(32, new PostFunction("copy_existing", new PostFunctionParameters(null, null, 31, 2, right, twice)))),
+                            "VALIDATION_ERROR", "argOverrides key " + key.getValue() + " is listed more than once");
+                }
+            }
+        }
+    }
+
+    private static final String COPY_HEAD = "ADD_POST_FUNCTION: 32 copy_existing GroovyFunctionPlugin CustomScriptFunction copied from 31 position 2 at position 2, right before GenerateChangeHistoryFunction";
+
+    @Test
+    public void theOldAndTheNewValueOfAnOverrideAreShownInFull() {
+        String old = "customfield_" + "1".repeat(100), next = "n".repeat(999) + "Z";
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            f.mutateWorkflowSource("W", d -> reopenFunction(d).getArgs().put("field", old));
+            ConfigureWorkflowResponse preview = overriding(f, Map.of("field", next));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            assertEquals(List.of(COPY_HEAD + "; argOverrides field '" + old + "' -> '" + next + "'"), lines(preview, "ADD_POST_FUNCTION: "));
+        }
+    }
+
+    @Test
+    public void aCarriageReturnThatTheDescriptorCannotKeepGivesNoPlan() {
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            ConfigureWorkflowResponse preview = overriding(f, Map.of("field", "a\rb"));
+            assertEquals(preview.getMessage(), "FAILED", preview.getStatus());
+            assertTrue(preview.getMessage(), preview.getMessage().contains("Jira round-trip changes the final descriptor"));
+            assertNull(preview.getPlanId());
+            assertTrue("nothing is written", f.nativeCalls.isEmpty());
+        }
+    }
+
+    @Test
+    public void nothingOfAnOverrideIsHiddenInThePreviewAndTheRawValueIsWritten() {
+        String next = "a\nbc\td\\e'f\u202eg\u200bh\u00a0i\udb40\udc01j ы";
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            f.mutateWorkflowSource("W", d -> reopenFunction(d).getArgs().put("field", "o'ld\\x"));
+            ConfigureWorkflowResponse preview = overriding(f, Map.of("field", next));
+            assertEquals(preview.getMessage(), "WOULD_CHANGE", preview.getStatus());
+            assertEquals(List.of(COPY_HEAD + "; argOverrides field 'o\\'ld\\\\x' -> 'a\\nbc\\td\\\\e\\'f\\u202eg\\u200bh\\u00a0i\\udb40\\udc01j ы'"),
+                    lines(preview, "ADD_POST_FUNCTION: "));
+            ConfigureWorkflowResponse done = f.apply(preview);
+            assertEquals(done.getMessage(), "UPDATED_INACTIVE", done.getStatus());
+            assertEquals(next, argsOf(f.main.get("W"), 32, 1).get("field"));
+        }
+        try (WorkflowConfigurationFixture f = copyWorld("inactive")) {
+            String message = refusal(f, Map.of("field", "x secret=\"evil()\""), "'field'");
+            assertFalse(message, message.contains("evil"));
         }
     }
 }

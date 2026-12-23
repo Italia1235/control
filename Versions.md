@@ -2,6 +2,31 @@
 
 Before upgrading, wait until running operations finish. After upgrading, reconnect your MCP client so it reloads the tool catalog.
 
+## 1.5.0 — 2026-12-23
+
+### ScriptRunner
+
+- `get_listeners`: reads ScriptRunner listeners (state, events, projects); for a Custom Listener read by ID it returns the whole inline code with secrets masked.
+- `configure_listener`: creates, changes, enables and disables a ScriptRunner Custom Listener with inline Groovy code after a preview and confirmation; the syntax is checked before anything is written. There is no undo and no deletion. On a ScriptRunner version outside 9.46.x the preview warns; only an incompatible structure is refused.
+- `get_scheduled_jobs`: reads ScriptRunner Jobs (schedule, user, state); for a Custom scheduled job read by ID it returns the whole inline code with secrets masked.
+- `configure_scheduled_job`: creates, changes, enables and disables a ScriptRunner Custom scheduled job with a cron expression, user and inline Groovy code after a preview and confirmation. Jobs are not run or deleted and there is no undo. On a ScriptRunner version outside 9.46.x the preview warns; only an incompatible structure is refused.
+- `configure_behaviour_script`: creates a ScriptRunner Behaviour with inline Groovy, or edits any existing one, including those made by hand: replaces the Initialiser and field scripts, adds project and issue type mappings, turns it on and off. The syntax is checked before anything is written. There is no undo and no deletion.
+- `get_behaviours` accepts `id` (and optionally `field`) and then returns the whole inline code of that Behaviour with secrets masked.
+- `configure_behaviour` rules can check whether a field is filled with `IS_EMPTY` and `IS_NOT_EMPTY`, and combine checks in `ANY`/`ALL` groups up to two levels deep (for example: make a field required when any of several fields is filled). The number 0 counts as filled; a select set to None and text of only spaces count as empty. Behaviours with only the earlier rule kinds keep the same generated script, so existing managed Behaviours are not rewritten on upgrade.
+- When a Behaviour rule is not supported, `configure_behaviour` names the condition at fault and how to fix it instead of a generic error.
+- `get_behaviours` accepts the exact name of an issue type as well as its ID.
+- `get_behaviours` explains how to read a Behaviour script in full: an inline script shows its first 2,000 characters in a list and all of it when read by `id`, and a file script is read with `get_script_source` by its `scriptPath`. `unsupported: true` means Control does not manage that code, not that it cannot be read; only scripts of an unrecognized kind stay hidden.
+
+### Security
+
+- Added an optional Control administrator whitelist (`Manage apps -> Control -> Settings`, `/plugins/servlet/control/settings`, off by default) managed by active Jira system administrators (with WebSudo and XSRF/Origin checks) to restrict MCP, REST, Audit, and Drafts working access by user key without a `SYSTEM_ADMIN` bypass, failing closed if the stored policy is corrupted or unavailable.
+- Inactive Jira administrator accounts are now denied access to Control even when the administrator whitelist is disabled.
+
+### Workflows
+
+- `configure_workflow`: added a default `comment_required` transition screen setting on the Control Settings page (`/plugins/servlet/control/settings`, managed by Jira system administrators). When `addValidators` adds `comment_required` to a transition without a usable transition screen and the request does not explicitly set or clear a screen, Control automatically substitutes the configured screen (`screenSource: "SETTINGS"` and `SET_SCREEN` in preview, no new screen created) and checks that the setting and screen have not changed before apply (`PREVIEW_STALE`).
+- `configure_workflow` `copy_existing` (security): `argOverrides` now replaces only the `field` argument of a ScriptRunner `CustomScriptFunction`; any other function can still be copied, without overrides. The preview shows the old and the new value in full, with control and invisible characters escaped.
+
 ## 1.4.1 — 2026-12-18
 
 ### Workflows

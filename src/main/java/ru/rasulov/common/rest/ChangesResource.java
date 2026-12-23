@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import ru.rasulov.common.impl.tools.RequestBodies;
 import ru.rasulov.common.api.exception.InvalidRequestException;
+import ru.rasulov.common.impl.AdministratorGuard;
 import ru.rasulov.common.impl.tools.ChangeTools;
 import ru.rasulov.common.impl.tools.ToolCall;
 
@@ -32,17 +33,20 @@ public class ChangesResource {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private final Map<String, ToolCall> tools;
     private final BearerGate gate;
+    private final AdministratorGuard guard;
 
     @Inject
-    public ChangesResource(ChangeTools changes, BearerGate gate) {
+    public ChangesResource(ChangeTools changes, BearerGate gate, AdministratorGuard guard) {
         tools = changes.tools();
         this.gate = gate;
+        this.guard = guard;
     }
 
     @POST
     @Path("/sessions")
     public Object createSession(@Context HttpHeaders headers) {
         gate.require(headers);
+        guard.requireAdministrator();
         return call("create_change_session", MAPPER.createObjectNode());
     }
 
@@ -50,6 +54,7 @@ public class ChangesResource {
     @Path("/sessions")
     public Object sessions(@Context HttpHeaders headers) {
         gate.require(headers);
+        guard.requireAdministrator();
         return call("list_change_sessions", MAPPER.createObjectNode());
     }
 
@@ -57,6 +62,7 @@ public class ChangesResource {
     @Path("/sessions/{sessionId}/sets")
     public Object beginSet(@Context HttpHeaders headers, @PathParam("sessionId") String sessionId) {
         gate.require(headers);
+        guard.requireAdministrator();
         return call("begin_change_set", argument("sessionId", sessionId));
     }
 
@@ -64,6 +70,7 @@ public class ChangesResource {
     @Path("/sessions/{sessionId}/operations")
     public Object changes(@Context HttpHeaders headers, @PathParam("sessionId") String sessionId) {
         gate.require(headers);
+        guard.requireAdministrator();
         return call("list_session_changes", argument("sessionId", sessionId));
     }
 
@@ -71,6 +78,7 @@ public class ChangesResource {
     @Path("/sets/{changeSetId}/finish")
     public Object finishSet(@Context HttpHeaders headers, @PathParam("changeSetId") String changeSetId) {
         gate.require(headers);
+        guard.requireAdministrator();
         return call("finish_change_set", argument("changeSetId", changeSetId));
     }
 
@@ -78,6 +86,7 @@ public class ChangesResource {
     @Path("/operations")
     public Object start(@Context HttpHeaders headers, String body) {
         gate.require(headers);
+        guard.requireAdministrator();
         return call("start_operation", body(body));
     }
 
@@ -85,6 +94,7 @@ public class ChangesResource {
     @Path("/operations/{operationId}")
     public Object operation(@Context HttpHeaders headers, @PathParam("operationId") String operationId) {
         gate.require(headers);
+        guard.requireAdministrator();
         return call("get_operation", argument("operationId", operationId));
     }
 
@@ -92,6 +102,7 @@ public class ChangesResource {
     @Path("/operations/{operationId}/cancel")
     public Object cancel(@Context HttpHeaders headers, @PathParam("operationId") String operationId, String body) {
         gate.require(headers);
+        guard.requireAdministrator();
         ObjectNode args = body(body);
         ru.rasulov.common.impl.tools.ToolArguments.allowOnly(args, "rollback");
         args.put("operationId", operationId);
@@ -102,6 +113,7 @@ public class ChangesResource {
     @Path("/rollback")
     public Object rollback(@Context HttpHeaders headers, String body) {
         gate.require(headers);
+        guard.requireAdministrator();
         return call("rollback_changes", body(body));
     }
 

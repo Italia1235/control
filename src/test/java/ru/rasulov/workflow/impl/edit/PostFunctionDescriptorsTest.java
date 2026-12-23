@@ -190,6 +190,26 @@ public class PostFunctionDescriptorsTest {
                 action(single(updateKeyed("priority", "3") + update("priority", "3")), 10), Candidate.update("priority", "3")).outcome());
     }
 
+    private static String overridesText(String key, String old, String next) {
+        return new PostFunctionDescriptors.Copy(31, 2, "class", null, java.util.Map.of(), java.util.Map.of(key, next), java.util.Map.of(key, old)).overridesText();
+    }
+
+    @Test
+    public void anUnpairedSurrogateAndACarriageReturnAreShownAsCodes() {
+        assertEquals("; argOverrides field '\\ud800' -> 'a\\rb'", overridesText("field", "\ud800", "a\rb"));
+    }
+
+    @Test
+    public void hiddenCharactersOfVisibleCategoriesAreShownAsCodes() {
+        assertEquals("; argOverrides field '\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b\\u180f\\u2800\\u3164' -> '\\ufe00\\ufe0f\\uffa0\\udb40\\udd00\\udb40\\uddef e\u0301'",
+                overridesText("field", "\u034F\u115F\u1160\u17B4\u17B5\u180B\u180F\u2800\u3164", "\uFE00\uFE0F\uFFA0\uDB40\uDD00\uDB40\uDDEF e\u0301"));
+    }
+
+    @Test
+    public void bothValuesOfASensitiveArgumentAreRedacted() {
+        assertEquals("; argOverrides apiToken '[REDACTED]' -> '[REDACTED]'", overridesText("apiToken", "old-token-1", "new-token-2"));
+    }
+
     @Test
     public void theKeyedAndTheBareFormOfEveryTemplateAreTheSameFunction() {
         WorkflowDescriptor d = single(updateKeyed("priority", "3") + REPORTER_BARE);

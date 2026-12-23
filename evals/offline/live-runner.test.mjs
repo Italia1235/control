@@ -114,11 +114,11 @@ const model = call => call.args.find(arg => arg.startsWith('--model='))?.slice('
 test('CLI model flags override each corresponding environment independently at the omp boundary', async () => {
   const f = await fixture();
   try {
-    const result = await invoke(f, ['--assistant-model', 'anthropic/claude-sonnet-5-5', '--user-model', 'anthropic/claude-haiku-5-5', '--max-turns', '1'],
+    const result = await invoke(f, ['--assistant-model', 'anthropic/claude-sonnet-5-6', '--user-model', 'anthropic/claude-haiku-5-5', '--max-turns', '1'],
       { DIALOG_ASSISTANT_MODEL: 'env/assistant', DIALOG_USER_MODEL: 'env/user' });
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(result.calls.map(call => [call.role, model(call)]), [
-      ['assistant', 'anthropic/claude-sonnet-5-5'], ['user', 'anthropic/claude-haiku-5-5'],
+      ['assistant', 'anthropic/claude-sonnet-5-6'], ['user', 'anthropic/claude-haiku-5-5'],
     ]);
   } finally { await f.close(); }
 });

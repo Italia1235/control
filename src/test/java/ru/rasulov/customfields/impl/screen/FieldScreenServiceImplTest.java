@@ -85,6 +85,7 @@ public class FieldScreenServiceImplTest {
         permissions = mock(GlobalPermissionManager.class);
         admin = mock(ApplicationUser.class);
         when(admin.getKey()).thenReturn("admin");
+        when(admin.isActive()).thenReturn(true);
         when(authenticationContext.getLoggedInUser()).thenReturn(admin);
         when(permissions.hasPermission(GlobalPermissionKey.ADMINISTER, admin)).thenReturn(true);
 
@@ -101,7 +102,8 @@ public class FieldScreenServiceImplTest {
                 ru.rasulov.customfields.impl.FieldJournalTestSupport.journal("admin");
         plans = ru.rasulov.common.impl.InMemoryActionPlans.create();
         service = new FieldScreenServiceImpl(customFieldManager, fieldManager,
-                new AdministratorGuard(authenticationContext, permissions),
+                new AdministratorGuard(authenticationContext, permissions,
+                        ru.rasulov.common.impl.TestControlSettings.disabled()),
                 new NamedLock(JiraMocks.lockService(lock)), planner, new ScreenWriter(screenManager),
                 new ContextSummarizer(), new ru.rasulov.common.impl.PreviewPlanExecutor(plans,
                         new ru.rasulov.common.impl.ActionPlanCodec()),
